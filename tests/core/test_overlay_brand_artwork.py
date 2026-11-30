@@ -109,7 +109,7 @@ def test_loader_preserves_alpha_and_uses_lanczos_at_physical_size(monkeypatch) -
     )
     monkeypatch.setattr(midnight_overlay, "app_icon_path", lambda: Path("icon.ico"))
 
-    photo = midnight_overlay._load_brand_microphone_photo(canvas, render_scale=2.0)
+    photo = midnight_overlay.load_brand_microphone_photo(canvas, render_scale=2.0)
 
     assert photo is expected_photo
     assert events == [
@@ -128,7 +128,7 @@ def test_loader_failure_is_safe_and_returns_no_tk_image(monkeypatch) -> None:
         lambda _path: (_ for _ in ()).throw(OSError("undecodable icon")),
     )
 
-    assert midnight_overlay._load_brand_microphone_photo(
+    assert midnight_overlay.load_brand_microphone_photo(
         object(),
         render_scale=1.0,
     ) is None

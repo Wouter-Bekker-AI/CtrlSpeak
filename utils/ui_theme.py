@@ -51,8 +51,10 @@ def apply_modern_theme(root: tk.Misc) -> ttk.Style:
         root.configure(bg=BACKGROUND)
     try:
 
-        root.option_add("*Font", "{Segoe UI} 10")
-        root.option_add("*Label.Font", "{Segoe UI} 10")
+        # A catch-all *Font becomes an explicit widget option on ttk.Label
+        # and silently overrides every title, subheading and caption style.
+        for widget_class in ("Label", "Entry", "Text", "Button", "Menu", "Listbox"):
+            root.option_add(f"*{widget_class}.Font", "{Segoe UI} 10")
         root.option_add("*Background", BACKGROUND)
         root.option_add("*Foreground", TEXT_PRIMARY)
         root.option_add("*Entry*Foreground", TEXT_PRIMARY)

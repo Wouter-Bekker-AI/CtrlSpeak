@@ -4,6 +4,20 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.8.7 — 2026-11-30
+
+- Redesign Capture around three shortcut cards, session status, mic level
+  and the latest result. Stack the cards on narrow windows and keep shortcut
+  and audio preferences one click away.
+- Show relevant dictation and recovery actions in the native tray, and
+  open the requested destination from the quick panel.
+- Make listening, muted and editing states easier to distinguish on the
+  capsule. Show the current processing step without predicting the provider.
+- Restore the intended heading sizes and improve focus, tab and scrollbar
+  contrast. No change to recording keys, routing, cleanup or the API.
+
+See [the interface and release record](docs/V0.8.7_RELEASE.md).
+
 ## 0.8.6 — 2026-11-09
 
 - Open Midnight Signal directly with a single window. Remove the previous

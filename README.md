@@ -1,10 +1,10 @@
-# CtrlSpeak v0.8.6
+# CtrlSpeak v0.8.7
 
 CtrlSpeak records speech and inserts the transcript into the active text field.
 Use it on Windows or an Ubuntu **X11/Xorg** desktop, with local Whisper or a
-configured CtrlSpeak gateway. **0.8.6 polishes the Midnight Signal control
-centre** without changing dictation modes or the API. See the
-[release record](docs/V0.8.6_RELEASE.md).
+configured CtrlSpeak gateway. In **0.8.7**, the Midnight Signal Capture page
+puts your three dictation modes, configured shortcuts and mic level together.
+The tray shows actions for the current session. [See the new interface](docs/V0.8.7_RELEASE.md).
 
 ## Get started
 
@@ -35,7 +35,7 @@ at sign-in. A headless **server** does not have this desktop restriction.
 Tap **Left Ctrl** alone to mute or resume Hands-free or Live. Press **Esc** to
 cancel an active dictation; that cannot undo text already inserted. Open
 **Guide** in the control center to watch the configured shortcuts without
-recording. **Capture → Capture feedback** includes cue volume and the optional
+recording. **Capture → Show preferences → Capture feedback** includes cue volume and the optional
 **Show technical mic level (RMS dBFS)** setting. The default 0–100 readout is a
 display scale: 0 is −60 dBFS or quieter, 50 is −30 dBFS, and 100 is 0 dBFS.
 

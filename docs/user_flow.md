@@ -63,8 +63,11 @@ double-tap of Right Ctrl and ends with a single tap. Opt-in **Live** on
 Windows starts by pressing both Ctrl keys and releasing both, and ends with
 a Right Ctrl tap. In either continuous mode, tap Left Ctrl alone to mute or
 resume; audio while muted is not sent. Esc cancels without undoing inserted
-text. **Capture** shows/remaps the keys; **Guide** demonstrates them without
-recording or injecting anything.
+text. **Capture** shows the configured keys on three mode cards. Use **Show
+preferences** to change them, or **Animated keyboard guide** to practise without
+recording or injecting anything. During dictation the dashboard shows the
+relevant session controls. If a Live result is held, Copy/Discard appears below
+the session status; a failed recording has its own recovery actions.
 
 Hands-free sends the completed recording. Live sends bounded phrases after
 about 650 ms of silence or eight seconds of continuous speech. Its top-centred
@@ -78,7 +81,7 @@ held results, or synthesize Enter.
    selected/default PortAudio input device.
 3. Midnight Signal opens a compact, non-focus-stealing recording capsule on the
    active monitor. It shows a live waveform, elapsed time, microphone name, and
-   an RMS-derived level shown as 0–100 by default. **Capture → Capture feedback
+   an RMS-derived level shown as 0–100 by default. **Capture → Show preferences → Capture feedback
    → Show technical mic level (RMS dBFS)** changes only the readout. The packaged CtrlSpeak microphone mark,
    not a generic microphone glyph, identifies the recording phase. The meter is
    smoothed for readability; it is never presented as an acoustic SPL measurement.

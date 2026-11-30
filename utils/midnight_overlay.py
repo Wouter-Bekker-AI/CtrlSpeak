@@ -51,8 +51,8 @@ def brand_microphone_pixel_size(render_scale: float) -> int:
     return max(12, int(round(BRAND_MICROPHONE_LOGICAL_SIZE * scale)))
 
 
-def _load_brand_microphone_photo(
-    canvas: tk.Canvas,
+def load_brand_microphone_photo(
+    master: tk.Misc,
     *,
     render_scale: float,
 ) -> object | None:
@@ -69,7 +69,7 @@ def _load_brand_microphone_photo(
                     (size, size),
                     resample=Image.Resampling.LANCZOS,
                 )
-        return ImageTk.PhotoImage(artwork, master=canvas)
+        return ImageTk.PhotoImage(artwork, master=master)
     except Exception:
         # The status capsule must never be able to break dictation.  A compact
         # brand-colour silhouette remains available if an unexpected Tk/Pillow
@@ -656,7 +656,7 @@ class MidnightSignalOverlay:
         canvas.pack(fill=tk.BOTH, expand=True)
         self.window = window
         self.canvas = canvas
-        self._brand_microphone_photo = _load_brand_microphone_photo(
+        self._brand_microphone_photo = load_brand_microphone_photo(
             canvas,
             render_scale=self._render_scale,
         )
@@ -762,6 +762,14 @@ class MidnightSignalOverlay:
         width = max(1, canvas.winfo_width()) / render_scale
         height = max(1, canvas.winfo_height()) / render_scale
         canvas.delete("all")
+        provider = getattr(self, "dictation_status_provider", None)
+        presentation = dictation_presentation(provider() if provider else None)
+        self._dictation_presentation = presentation
+        # A quiet tint reinforces, but never replaces, the written state and
+        # crossed microphone. No flashing/pulsing when somebody mutes to talk.
+        persistent = presentation.active and presentation.mode != "hold"
+        paused = persistent and (presentation.muted or presentation.editing)
+        surface, outline = ("#211E19", "#665238") if paused else (SURFACE, OUTLINE)
         # Two quiet outlines give the capsule the instrument-panel depth from
         # the approved Midnight Signal concept without relying on OS shadows.
         _rounded_rectangle(
@@ -770,13 +778,10 @@ class MidnightSignalOverlay:
         )
         _rounded_rectangle(
             canvas, 4, 4, width - 4, height - 4, 22,
-            fill=SURFACE, outline=OUTLINE, width=1,
+            fill=surface, outline=outline, width=1,
         )
         phase = state.phase
-        provider = getattr(self, "dictation_status_provider", None)
-        presentation = dictation_presentation(provider() if provider else None)
-        self._dictation_presentation = presentation
-        if presentation.active and presentation.mode != "hold":
+        if persistent:
             self._draw_dictation_session(canvas, width, height, state, presentation)
         elif phase is UiPhase.RECORDING:
             self._draw_recording(canvas, width, height, state)
@@ -808,24 +813,45 @@ class MidnightSignalOverlay:
                 fill=AMBER, width=4, capstyle=tk.ROUND,
                 tags=("dictation-muted-microphone",),
             )
-        color = AMBER if presentation.muted or presentation.editing else CYAN
-        text_x = 62.0
-        text_width = max(60.0, width - text_x - 14)
-        headline = fit_overlay_text(presentation.headline, pixel_width=text_width - (0 if compact else 56))
+        color = AMBER if presentation.muted or presentation.editing else CORAL if presentation.notice else CYAN
+        text_x = 64.0
+        # At narrow widths preserve instructions ahead of optional telemetry.
+        # At full width reserve a separate instrument lane for the readout;
+        # a frozen microphone never presents a stale or imaginary level.
+        rail_left = width - 106.0
+        text_right = width - 14.0 if compact else rail_left - 12.0
+        text_width = max(1.0, text_right - text_x)
+        headline = fit_overlay_text(presentation.headline, pixel_width=text_width)
         self._text(canvas, text_x, height * 0.26, headline,
-                   fill=color, font=("Segoe UI Semibold", 9),
+                   fill=color, font=("Segoe UI", 10, "bold"),
+                   width=text_width,
                    tags=("dictation-mode-status",))
         self._text(canvas, text_x, height * 0.52,
-                   fit_overlay_text(presentation.hint, pixel_width=text_width),
-                   fill=TEXT, font=("Segoe UI Semibold", 9),
-                   tags=("dictation-shortcut-hint",))
-        self._text(canvas, text_x, height * 0.77,
                    fit_overlay_text(presentation.detail, pixel_width=text_width),
-                   fill=TEXT_MUTED, font=("Segoe UI", 8),
+                   fill=TEXT, font=("Segoe UI", 9), width=text_width,
                    tags=("dictation-pending-status",))
+        self._text(canvas, text_x, height * 0.77,
+                   fit_overlay_text(presentation.hint, pixel_width=text_width),
+                   fill=TEXT_MUTED, font=("Segoe UI", 9), width=text_width,
+                   tags=("dictation-shortcut-hint",))
         if not compact:
-            self._text(canvas, width - 16, height * 0.26, state.elapsed_label,
-                       anchor="e", fill=TEXT_MUTED, font=("Segoe UI", 9))
+            canvas.create_line(rail_left, 15, rail_left, height - 15, fill=OUTLINE)
+            right = width - 18
+            if presentation.freeze_waveform:
+                self._text(canvas, right, height * 0.38, "SESSION TIME", anchor="e",
+                           fill=TEXT_MUTED, font=("Segoe UI", 8))
+                self._text(canvas, right, height * 0.64, state.elapsed_label, anchor="e",
+                           fill=TEXT, font=("Segoe UI", 11, "bold"))
+            else:
+                level = getattr(state, "level_dbfs", None)
+                self._text(canvas, right, height * 0.25, state.elapsed_label, anchor="e",
+                           fill=TEXT_MUTED, font=("Segoe UI", 9))
+                self._text(canvas, right, height * 0.54,
+                           microphone_level_label(level) if level is not None else "—",
+                           anchor="e", fill=TEXT, font=("Segoe UI", 10, "bold"),
+                           tags=("dictation-input-level",))
+                self._draw_level_track(canvas, rail_left + 16, right, height * 0.76,
+                                       getattr(state, "level_fraction", 0.0))
         # A muted session never asks the waveform provider for microphone data.
         # Keep a fixed status bar, rather than animating a misleading live mic.
         if presentation.freeze_waveform:
@@ -851,15 +877,54 @@ class MidnightSignalOverlay:
                     tags=("dictation-listening-indicator", "dictation-waveform"),
                 )
 
-    @staticmethod
-    def _text(canvas: tk.Canvas, x: float, y: float, text: str, **kwargs) -> int:
+    def _text(self, canvas: tk.Canvas, x: float, y: float, text: str, **kwargs) -> int:
         options = {
             "anchor": "w",
             "fill": TEXT,
             "font": ("Segoe UI", 11),
         }
         options.update(kwargs)
+        if "width" in options and hasattr(canvas, "tk"):
+            # Canvas.scale moves anchors only; it does not scale the wrap
+            # width. At 150–200% DPI a single-line hint used to wrap halfway
+            # across its lane and overprint the next row. Use real glyph widths
+            # so the same lane also works with Linux font substitutions.
+            limit = max(1, round(options["width"] * getattr(self, "_render_scale", 1.0)))
+            options["width"] = limit
+            font = options["font"]
+            key = (text, font, limit)
+            cache = getattr(self, "_text_fit_cache", None)
+            if cache is None:
+                self._text_fit_cache = cache = {}
+            if key not in cache:
+                measure = lambda value: int(canvas.tk.call("font", "measure", font, "-displayof", canvas, value))
+                fitted = text
+                if measure(text) > limit:
+                    lo, hi = 0, len(text)
+                    while lo < hi:
+                        mid = (lo + hi + 1) // 2
+                        if measure(text[:mid] + "…") <= limit:
+                            lo = mid
+                        else:
+                            hi = mid - 1
+                    fitted = text[:lo].rstrip() + "…"
+                if len(cache) >= 48:
+                    cache.clear()
+                cache[key] = fitted
+            text = cache[key]
         return canvas.create_text(x, y, text=text, **options)
+
+    @staticmethod
+    def _draw_level_track(canvas: tk.Canvas, left: float, right: float, y: float,
+                          fraction: float) -> None:
+        """Matched to the numeric mic readout; a silent meter stays empty."""
+        fraction = min(1.0, max(0.0, fraction))
+        canvas.create_line(left, y, right, y, fill=OUTLINE, width=3,
+                           capstyle=tk.ROUND, tags=("input-level-track",))
+        if fraction > 0.0:
+            canvas.create_line(left, y, left + (right - left) * fraction, y,
+                               fill=CYAN, width=3, capstyle=tk.ROUND,
+                               tags=("input-level-fill",))
 
     def _draw_microphone(self, canvas: tk.Canvas, x: float, y: float) -> None:
         """Render the proper CtrlSpeak microphone in every active state."""
@@ -971,9 +1036,11 @@ class MidnightSignalOverlay:
                 anchor="e", fill=TEXT_MUTED, font=("Segoe UI", 8),
             )
             return
+        self._draw_level_track(canvas, layout.dbfs_x - 58, layout.dbfs_x, 44,
+                               state.level_fraction)
         self._text(
             canvas, layout.status_x, 31, "LISTENING",
-            fill=CYAN, font=("Segoe UI Semibold", 9),
+            fill=CYAN, font=("Segoe UI", 10, "bold"),
         )
         self._text(
             canvas, layout.status_x, 55, release_hint,
@@ -1011,8 +1078,10 @@ class MidnightSignalOverlay:
             angle = ((time.monotonic() - self._started) * 155.0) % 360.0
         radians = math.radians(angle)
         dot_x = cx + math.cos(radians) * rx
-        dot_y = cy + math.sin(radians) * ry
-        # Layered comet: a dim halo, bright core and two differently paced arcs.
+        # Tk arcs start at three o'clock and grow counterclockwise; screen Y
+        # increases downwards. Keep the glow attached to the tip of its trail.
+        dot_y = cy - math.sin(radians) * ry
+        # Layered comet: a dim halo, bright core and two curved trails.
         canvas.create_oval(
             dot_x - 7, dot_y - 7, dot_x + 7, dot_y + 7,
             fill="#173641", outline="", tags=("processing-comet",),
@@ -1023,7 +1092,7 @@ class MidnightSignalOverlay:
         )
         canvas.create_arc(
             cx - rx, cy - ry, cx + rx, cy + ry,
-            start=angle - 104, extent=88, style=tk.ARC, outline=CYAN, width=2,
+            start=angle - 88, extent=88, style=tk.ARC, outline=CYAN, width=2,
             tags=("processing-comet",),
         )
         canvas.create_arc(
@@ -1031,11 +1100,17 @@ class MidnightSignalOverlay:
             start=angle + 76, extent=74, style=tk.ARC, outline="#6EEAF5", width=1,
             tags=("processing-comet",),
         )
-        strategy_label = self._processing_strategy_label(state)
         stage_label = state.headline.upper()
+        captions = {
+            "PREPARING AUDIO": "Lossless compression",
+            "UPLOADING": "Sending to gateway",
+            "INSERTING TEXT": "Keep the target focused",
+            "RETRY QUEUED": "Focus destination now",
+        }
+        caption = captions.get(stage_label) or self._processing_strategy_label(state)
         if layout.compact:
             compact_status = fit_overlay_text(
-                f"{stage_label} · {strategy_label}",
+                f"{stage_label} · {caption}",
                 pixel_width=max(1.0, width - layout.status_x - 12.0),
             )
             self._text(
@@ -1050,11 +1125,11 @@ class MidnightSignalOverlay:
             return
         self._text(
             canvas, layout.status_x, 31, stage_label,
-            fill=CYAN, font=("Segoe UI Semibold", 9),
+            fill=CYAN, font=("Segoe UI", 10, "bold"),
         )
         self._text(
-            canvas, layout.status_x, 55, strategy_label,
-            font=("Segoe UI Semibold", 10),
+            canvas, layout.status_x, 55, caption,
+            font=("Segoe UI Semibold", 10), width=layout.elapsed_x - layout.status_x - 90,
         )
         self._text(
             canvas, layout.elapsed_x, 31, state.elapsed_label,
@@ -1073,9 +1148,13 @@ class MidnightSignalOverlay:
         try:
             from utils.transcription_backend import get_runtime_backend_config
 
-            strategy_id = get_runtime_backend_config().provider_strategy
+            config = get_runtime_backend_config()
+            if config.backend == "bundled":
+                # Bundled client mode can discover a peer on the LAN.
+                return "Bundled backend"
+            strategy_id = config.provider_strategy
         except Exception:
-            strategy_id = "server-default"
+            return "Preferred route"
         labels = {
             "server-default": "Gateway default",
             "ubuntu-gpu-preferred": "GPU preferred",
@@ -1184,6 +1263,7 @@ __all__ = [
     "WAVEFORM_BAR_COUNT",
     "active_monitor_bounds",
     "brand_microphone_pixel_size",
+    "load_brand_microphone_photo",
     "display_scale",
     "fit_overlay_text",
     "flyout_geometry",

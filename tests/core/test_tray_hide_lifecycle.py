@@ -201,7 +201,7 @@ def _make_headless_flyout(monkeypatch):
     flyout = midnight_ui.MidnightTrayFlyout(
         _FakeWidget(),
         object(),
-        open_control=lambda: None,
+        open_control=lambda _page: None,
         open_corrections=lambda: None,
         check_updates=lambda: None,
         quit_app=lambda: quit_calls.append(True),
@@ -211,6 +211,18 @@ def _make_headless_flyout(monkeypatch):
     flyout._refresh_capabilities = lambda: None
     flyout._apply_route_strategy_visuals = lambda: None
     return flyout, buttons, quit_calls, cancel_calls
+
+
+@pytest.mark.parametrize(("label", "page"), [
+    ("Routing", "Routing"), ("Audio controls", "Capture preferences"), ("Open CtrlSpeak", "Capture"),
+])
+def test_quick_links_close_panel_and_open_the_named_destination(monkeypatch, label, page):
+    flyout, buttons, _, _ = _make_headless_flyout(monkeypatch)
+    opened = []
+    flyout.open_control = lambda target: opened.append((target, flyout.is_open()))
+    flyout.toggle()
+    next(button for button in buttons if button.options.get("text") == label).options["command"]()
+    assert opened == [(page, False)]
 
 
 def test_quick_panel_escape_close_protocol_and_toggle_all_hide_without_exit(

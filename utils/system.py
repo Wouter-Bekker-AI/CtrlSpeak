@@ -45,7 +45,7 @@ from utils.version import APP_VERSION
 from utils.dictation_text import prepare_dictation_text
 from utils.transcript_audit import record_injection
 from utils.audio_cues import CueKind, CuePlayer, Pcm16Cue, cue_to_wav_bytes
-from utils.ui_state import TranscriptionUiSession, UiPhase
+from utils.ui_state import TranscriptionUiSession, UiPhase, dictation_presentation
 from utils.request_control import request_control, current_request_control
 from utils.recording_recovery import RecordingRecovery
 
@@ -1813,6 +1813,7 @@ def start_client_listener() -> None:
                     _dictation_controller.shutdown(timeout=0)
                 logger.warning("CtrlSpeak hotkey listener is unavailable: %s", exc)
                 notify(str(exc), title="CtrlSpeak desktop support")
+                _refresh_tray_menu()
                 return
             except Exception as exc:
                 client_enabled = False
@@ -1827,10 +1828,12 @@ def start_client_listener() -> None:
                     f"Xorg session and verify pynput dependencies. {exc}",
                     title="CtrlSpeak desktop support",
                 )
+                _refresh_tray_menu()
                 return
     from utils.transcription_backend import uses_bundled_runtime
     if uses_bundled_runtime():
         threading.Thread(target=_refresh_best_server_async, daemon=True).start()
+    _refresh_tray_menu()
     schedule_management_refresh()
 
 
@@ -1918,6 +1921,7 @@ def stop_client_listener() -> None:
             enqueue_management_task(hide_waveform_overlay)
         except Exception:
             logger.exception("Failed to hide waveform overlay when stopping listener")
+    _refresh_tray_menu()
     schedule_management_refresh()
 
 
@@ -1983,11 +1987,19 @@ def configure_dictation_keys(primary: str, secondary: str) -> None:
 def _start_mode_from_tray(mode: str) -> None:
     def schedule():
         from utils import gui
-        if gui.management_window is not None:
-            gui.management_window.close()
-        root = gui.ensure_management_ui_thread()
-        # The helper returns None; the module owns the actual Tk root.
-        root = root or gui.tk_root
+        gui.ensure_management_ui_thread()
+        root = gui.tk_root
+        # Dismiss the foreground panel only after any required consent; neither
+        # CtrlSpeak's menu nor its windows should be the dictation target.
+        panels = [panel for panel in (gui.tray_flyout, gui.management_window)
+                  if panel is not None and panel.is_open()]
+        if mode == "live":
+            from utils.midnight_signal_ui import confirm_live_dictation
+            if not confirm_live_dictation(panels[0].window if panels else root):
+                return
+        for panel in panels:
+            panel.close()
+        notify("Focus the destination. Dictation starts in 3 seconds.", title="CtrlSpeak dictation")
         root.after(3000, lambda: start_dictation_mode(mode))
     enqueue_management_task(schedule)
 
@@ -2157,25 +2169,81 @@ def open_tray_flyout(icon, item):
 
 
 def check_for_updates_from_tray(icon, item):
-    from utils.gui import _show_management_window
+    from utils.gui import _open_and_check_updates
 
-    def _open_and_check() -> None:
-        _show_management_window(icon)
-        try:
-            from utils.gui import management_window as active_window
-
-            if active_window is not None:
-                active_window.check_for_updates()
-        except Exception:
-            logger.exception("Failed to start update check from tray")
-
-    enqueue_management_task(_open_and_check)
+    enqueue_management_task(_open_and_check_updates, icon)
 
 
 def submit_correction_from_tray(icon, item):
     from utils.gui import _show_correction_submission_dialog
 
     enqueue_management_task(_show_correction_submission_dialog, icon)
+
+
+def _tray_status_label(_item) -> str:
+    session = dictation_presentation(get_dictation_status())
+    phase = transcription_ui_session.phase
+    if session.active:
+        state = session.headline.title()
+    elif phase in {UiPhase.RECORDING, UiPhase.PROCESSING}:
+        state = phase.value.title()
+    elif session.pending_count:
+        state = "Text waiting"
+    elif not client_enabled:
+        state = "Microphone shortcuts off"
+    elif phase == UiPhase.ERROR:
+        state = "Transcription failed"
+    else:
+        state = "Ready"
+    return f"CtrlSpeak {APP_VERSION} · {state}"
+
+
+def _build_native_tray_menu(pystray):
+    """Keep entry points stable, with session and recovery actions only when relevant."""
+    item = pystray.MenuItem
+    def active(_item):
+        return bool(get_dictation_status().get("active"))
+
+    def can_adjust(_item):
+        status = get_dictation_status()
+        return bool(status.get("active") and not status.get("finishing"))
+
+    def pending(_item):
+        return bool(get_dictation_status().get("pending_count"))
+
+    def can_start(_item):
+        return client_enabled and not pending(_item) and not is_transcription_busy()
+
+    groups = (
+        (item(_tray_status_label, None, enabled=False),
+         item("Show / hide quick panel", open_tray_flyout, default=True),
+         item("Open control centre", open_management_dialog)),
+        (item("Start hands-free (3 seconds)", lambda _i, _m: _start_mode_from_tray("hands_free"),
+              visible=lambda m: not is_transcription_busy(m), enabled=can_start),
+         item("Start live dictation (3 seconds)", lambda _i, _m: _start_mode_from_tray("live"),
+              visible=lambda m: sys.platform.startswith("win") and not is_transcription_busy(m), enabled=can_start),
+         item(lambda _m: "Unmute dictation" if get_dictation_status().get("muted") else "Mute dictation",
+              lambda _i, _m: toggle_dictation_mute(), visible=active, enabled=can_adjust),
+         item("Finish dictation", lambda _i, _m: finish_dictation_mode(), visible=active, enabled=can_adjust),
+         item("Cancel active transcription", cancel_active_transcription, visible=is_transcription_busy)),
+        (item("Copy pending text", lambda _i, _m: enqueue_management_task(copy_pending_dictation), visible=pending),
+         item("Discard pending text", lambda _i, _m: discard_pending_dictation(), visible=pending),
+         item("Retry failed recording…", request_retry_failed_recording,
+              visible=has_failed_recording, enabled=can_retry_failed_recording),
+         item("Discard failed recording", discard_failed_recording, visible=has_failed_recording)),
+        (item("Copy last transcript", request_copy_last_transcript_from_tray, enabled=has_last_transcript),
+         item("Submit correction…", submit_correction_from_tray)),
+        (item("Check for updates", check_for_updates_from_tray),
+         item("Quit", on_exit)),
+    )
+    separator = getattr(pystray.Menu, "SEPARATOR", None)
+    items = []
+    for group in groups:
+        if items and separator is not None:
+            items.append(separator)
+        items.extend(group)
+    # pystray filters invisible rows and adjacent separators on each update.
+    return pystray.Menu(*items)
 
 
 def run_tray():
@@ -2219,54 +2287,11 @@ def run_tray():
         run_management_ui_loop()
         return
 
-    def tray_status_label(_item) -> str:
-        phase = transcription_ui_session.phase
-        state = "Ready" if phase in {UiPhase.IDLE, UiPhase.SUCCESS} else phase.value.title()
-        return f"CtrlSpeak {APP_VERSION} · {state}"
-
-    menu_items = [
-        pystray.MenuItem(tray_status_label, lambda _icon, _item: None, enabled=False),
-        pystray.MenuItem("Show / hide quick panel", open_tray_flyout, default=True),
-        pystray.MenuItem("Open control centre", open_management_dialog),
-        pystray.MenuItem("Submit correction…", submit_correction_from_tray),
-        pystray.MenuItem("Start hands-free (3 seconds)", lambda _i, _m: _start_mode_from_tray("hands_free"),
-                         enabled=lambda _m: not is_transcription_busy()),
-        pystray.MenuItem("Start live dictation (3 seconds)", lambda _i, _m: _start_mode_from_tray("live"),
-                         enabled=lambda _m: not is_transcription_busy()),
-        pystray.MenuItem(lambda _m: "Unmute dictation" if get_dictation_status().get("muted") else "Mute dictation",
-                         lambda _i, _m: toggle_dictation_mute(),
-                         enabled=lambda _m: get_dictation_status().get("active", False)),
-        pystray.MenuItem("Finish dictation", lambda _i, _m: finish_dictation_mode(),
-                         enabled=lambda _m: get_dictation_status().get("active", False)),
-        pystray.MenuItem("Copy pending text", lambda _i, _m: enqueue_management_task(copy_pending_dictation),
-                         enabled=lambda _m: bool(get_dictation_status().get("pending_count"))),
-        pystray.MenuItem("Discard pending text", lambda _i, _m: discard_pending_dictation(),
-                         enabled=lambda _m: bool(get_dictation_status().get("pending_count"))),
-        pystray.MenuItem(
-            "Copy last transcript",
-            request_copy_last_transcript_from_tray,
-            enabled=has_last_transcript,
-        ),
-        pystray.MenuItem(
-            "Cancel active transcription",
-            cancel_active_transcription,
-            enabled=is_transcription_busy,
-        ),
-        pystray.MenuItem("Retry failed recording…", request_retry_failed_recording,
-                         enabled=can_retry_failed_recording),
-        pystray.MenuItem("Discard failed recording", discard_failed_recording,
-                         enabled=has_failed_recording),
-        pystray.MenuItem("Check for updates", check_for_updates_from_tray),
-    ]
-    separator = getattr(pystray.Menu, "SEPARATOR", None)
-    if separator is not None:
-        menu_items.append(separator)
-    menu_items.append(pystray.MenuItem("Quit", on_exit))
     icon = pystray.Icon(
         "CtrlSpeak",
         create_icon_image(),
         f"CtrlSpeak {APP_VERSION} ({tray_mode})",
-        menu=pystray.Menu(*menu_items),
+        menu=_build_native_tray_menu(pystray),
     )
     _tray_icon = icon
     def _run_icon() -> None:

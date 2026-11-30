@@ -1379,12 +1379,24 @@ def _show_tray_flyout(icon: pystray.Icon) -> None:
         tray_flyout = MidnightTrayFlyout(
             tk_root,
             icon,
-            open_control=lambda: _show_management_window(icon),
-            open_corrections=lambda: _show_management_page(icon, "Corrections"),
+            open_control=lambda page: _show_flyout_destination(icon, page),
+            open_corrections=lambda: (
+                _show_correction_submission_dialog(icon) if get_runtime_backend_config().backend == "api"
+                else _show_management_page(icon, "Corrections")
+            ),
             check_updates=lambda: _open_and_check_updates(icon),
             quit_app=lambda: sysmod.on_exit(icon, None),
         )
     tray_flyout.toggle()
+
+
+def _show_flyout_destination(icon: pystray.Icon, page: str) -> None:
+    if page == "Capture preferences":
+        _show_management_window(icon)
+        if management_window is not None:
+            management_window.show_capture_preferences()
+    else:
+        _show_management_page(icon, page)
 
 
 def _open_and_check_updates(icon: pystray.Icon) -> None:

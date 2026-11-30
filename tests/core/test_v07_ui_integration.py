@@ -1822,7 +1822,7 @@ def test_legacy_theme_helper_uses_windows_safe_braced_font_descriptors(
     assert returned is style
     assert style.theme == "clam"
     assert root.configured["bg"] == ui_theme.BACKGROUND
-    assert ("*Font", "{Segoe UI} 10") in root.options
+    assert not any(pattern == "*Font" for pattern, _ in root.options)
     assert ("*Label.Font", "{Segoe UI} 10") in root.options
     configured_names = {name for name, _values in style.configurations}
     assert {"Modern.TFrame", "Accent.TButton", "Modern.TCombobox"} <= configured_names

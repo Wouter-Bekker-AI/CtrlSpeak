@@ -7,6 +7,7 @@ import queue
 import sys
 import threading
 import time
+from functools import partial
 from typing import Callable, Mapping, Sequence
 
 import tkinter as tk
@@ -15,7 +16,7 @@ from tkinter import messagebox, ttk
 from utils import system as sysmod
 from utils.config_paths import settings, settings_lock, save_settings
 from utils.languages import language_choices
-from utils.midnight_overlay import active_monitor_bounds, display_scale, flyout_geometry
+from utils.midnight_overlay import active_monitor_bounds, display_scale, flyout_geometry, load_brand_microphone_photo
 from utils.transcription_backend import (
     ApiTranscriptionClient,
     get_backend_config,
@@ -345,7 +346,9 @@ def apply_midnight_signal_theme(window: tk.Misc) -> None:
     style.configure("MS.Metric.TLabel", background=CARD, foreground=CYAN, font=("Segoe UI Semibold", 16))
     style.configure("MS.CompactMetric.TLabel", background=CARD, foreground=CYAN, font=("Segoe UI Semibold", 10))
     style.configure("MS.Number.TLabel", background=CARD, foreground=CYAN, font=("Segoe UI Semibold", 12))
-    style.configure("MS.Ready.TLabel", background=INK, foreground=MINT, font=("Segoe UI Semibold", 9))
+    style.configure("MS.Ready.TLabel", background=SURFACE, foreground=MINT, padding=(10, 5), font=("Segoe UI Semibold", 9))
+    style.configure("MS.Eyebrow.TLabel", background=CARD, foreground=MINT, font=("Segoe UI Semibold", 8))
+    style.configure("MS.CaptureState.TLabel", background=CARD, foreground=TEXT, font=("Segoe UI Semibold", 19))
     style.configure("MS.Warn.TLabel", background=CARD, foreground=AMBER, font=("Segoe UI Semibold", 9))
     style.configure("MS.Error.TLabel", background=CARD, foreground=CORAL, font=("Segoe UI Semibold", 9))
     style.configure("MS.TButton", background=CARD_ALT, foreground=TEXT, bordercolor=OUTLINE, lightcolor=OUTLINE, darkcolor=OUTLINE, focuscolor=OUTLINE, padding=(14, 9), font=("Segoe UI Semibold", 9))
@@ -360,17 +363,38 @@ def apply_midnight_signal_theme(window: tk.Misc) -> None:
     style.configure("MS.TRadiobutton", background=CARD, foreground=TEXT, font=("Segoe UI", 9))
     style.configure("MS.TNotebook", background=INK, bordercolor=OUTLINE, lightcolor=OUTLINE, darkcolor=OUTLINE, borderwidth=1, tabmargins=(0, 8, 0, 0))
     style.configure("MS.TNotebook.Tab", background=INK, foreground=MUTED, bordercolor=OUTLINE, lightcolor=OUTLINE, darkcolor=OUTLINE, focuscolor=OUTLINE, borderwidth=1, padding=(12, 10), font=("Segoe UI Semibold", 9))
-    style.map("MS.TNotebook.Tab", background=[("selected", SURFACE), ("active", CARD)], foreground=[("selected", CYAN), ("active", TEXT)], bordercolor=[("selected", OUTLINE), ("active", OUTLINE)], lightcolor=[("selected", OUTLINE), ("active", OUTLINE)], darkcolor=[("selected", OUTLINE), ("active", OUTLINE)])
+    style.map("MS.TNotebook.Tab", padding=[("selected", (12, 10))], background=[("selected", CARD_ALT), ("active", CARD)], foreground=[("selected", CYAN), ("active", TEXT)], bordercolor=[("selected", OUTLINE), ("active", OUTLINE)], lightcolor=[("selected", OUTLINE), ("active", OUTLINE)], darkcolor=[("selected", OUTLINE), ("active", OUTLINE)])
+    for orientation in ("Vertical", "Horizontal"):
+        name = f"MS.{orientation}.TScrollbar"
+        style.configure(name, background=OUTLINE, troughcolor=SURFACE, bordercolor=SURFACE,
+                        arrowcolor=TEXT, lightcolor=OUTLINE, darkcolor=OUTLINE)
+        style.map(name, background=[("active", "#496070")])
     style.configure("MS.Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT, rowheight=32, bordercolor=OUTLINE, font=("Segoe UI", 9))
     style.configure("MS.Treeview.Heading", background=CARD_ALT, foreground=MUTED, relief="flat", font=("Segoe UI Semibold", 9))
     style.map("MS.Treeview", background=[("selected", "#244752")], foreground=[("selected", TEXT)])
     style.configure("MS.Horizontal.TProgressbar", troughcolor=CARD_ALT, background=CYAN, bordercolor=CARD_ALT, lightcolor=CYAN, darkcolor=CYAN)
     style.configure("MS.TEntry", fieldbackground=CARD_ALT, foreground=TEXT, insertcolor=TEXT, bordercolor=OUTLINE, padding=7)
     style.configure("MS.TCombobox", fieldbackground=CARD_ALT, background=CARD_ALT, foreground=TEXT, arrowcolor=CYAN, bordercolor=OUTLINE, padding=6)
+    for name in ("MS.TButton", "MS.Compact.TButton", "MS.Primary.TButton", "MS.Danger.TButton"):
+        # Disabled actions should not look actionable; keyboard focus must be
+        # distinguishable from hover, including on the cyan primary button.
+        primary = name == "MS.Primary.TButton"
+        style.map(name, foreground=[("disabled", MUTED)],
+                  background=[("disabled", SURFACE), ("pressed", "#34C1D2" if primary else "#20303B"),
+                              ("active", "#78E5F0" if primary else "#263744")],
+                  focuscolor=[("focus", INK if primary else CYAN)])
+    style.map("MS.TCombobox", fieldbackground=[("readonly", CARD_ALT)], foreground=[("readonly", TEXT)])
 
 
 def _card(parent: tk.Misc, *, padding=(20, 18)) -> ttk.Frame:
     return ttk.Frame(parent, style="MS.OutlinedCard.TFrame", padding=padding)
+
+
+def _scroll_extent(bar: ttk.Scrollbar, first: str, last: str) -> None:
+    bar.set(first, last)
+    needed = float(first) > 0 or float(last) < 1
+    if needed != bool(bar.winfo_manager()):
+        (bar.grid if needed else bar.grid_remove)()
 
 
 def _label(parent: tk.Misc, text: str, *, muted: bool = False, **kwargs) -> ttk.Label:
@@ -416,7 +440,7 @@ class MidnightSignalManagementMixin:
         self.refresh_status()
         self._update_coordinator.add_listener(self._on_update_event)
         self._apply_update_event(self._update_coordinator.snapshot())
-        self._shell_poll_job = self.window.after(100, self._poll_midnight_state)
+        self._poll_midnight_state()
         self._startup_jobs = (
             self.window.after(180, self._refresh_gateway_capabilities),
             self.window.after(240, self._refresh_corrections),
@@ -424,14 +448,18 @@ class MidnightSignalManagementMixin:
         self.bring_to_front()
 
     def _build_shell(self) -> None:
-        root = ttk.Frame(self.window, style="MS.Root.TFrame", padding=(28, 22))
+        root = ttk.Frame(self.window, style="MS.Root.TFrame", padding=(20, 14))
         root.pack(fill=tk.BOTH, expand=True)
         header = ttk.Frame(root, style="MS.Root.TFrame")
         header.pack(fill=tk.X, pady=(0, 12))
         left = ttk.Frame(header, style="MS.Root.TFrame")
         left.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ttk.Label(left, text="CTRLSPEAK", style="MS.Hero.TLabel").pack(side=tk.LEFT)
-        ttk.Label(left, text=f"  {sysmod.APP_VERSION}  ·  MIDNIGHT SIGNAL", style="MS.TLabel", foreground=MUTED).pack(side=tk.LEFT, pady=(7, 0))
+        self._header_mark = load_brand_microphone_photo(left, render_scale=display_scale(left))
+        if self._header_mark is not None:
+            ttk.Label(left, image=self._header_mark, style="MS.TLabel").pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(left, text="CtrlSpeak", style="MS.Hero.TLabel").pack(side=tk.LEFT)
+        ttk.Label(left, text=f"MIDNIGHT SIGNAL   /   {sysmod.APP_VERSION}", style="MS.TLabel",
+                  foreground=MUTED, font=("Segoe UI Semibold", 9)).pack(side=tk.LEFT, padx=12, pady=(6, 0))
         ttk.Button(
             header,
             text="Hide to tray",
@@ -439,7 +467,8 @@ class MidnightSignalManagementMixin:
             command=self.close,
         ).pack(side=tk.RIGHT, padx=(10, 0))
         self.ms_ready_var = tk.StringVar(value="● READY")
-        ttk.Label(header, textvariable=self.ms_ready_var, style="MS.Ready.TLabel").pack(side=tk.RIGHT, pady=(8, 0))
+        self.ms_ready_badge = ttk.Label(header, textvariable=self.ms_ready_var, style="MS.Ready.TLabel")
+        self.ms_ready_badge.pack(side=tk.RIGHT)
 
         self.ms_notebook = ttk.Notebook(root, style="MS.TNotebook")
         self.ms_notebook.pack(fill=tk.BOTH, expand=True)
@@ -457,16 +486,14 @@ class MidnightSignalManagementMixin:
                 highlightthickness=0,
                 borderwidth=0,
             )
-            scrollbar = ttk.Scrollbar(tab, orient=tk.VERTICAL, command=canvas.yview)
-            horizontal = ttk.Scrollbar(tab, orient=tk.HORIZONTAL, command=canvas.xview)
-            canvas.configure(
-                yscrollcommand=scrollbar.set,
-                xscrollcommand=horizontal.set,
-            )
+            scrollbar = ttk.Scrollbar(tab, orient=tk.VERTICAL, command=canvas.yview, style="MS.Vertical.TScrollbar")
+            horizontal = ttk.Scrollbar(tab, orient=tk.HORIZONTAL, command=canvas.xview, style="MS.Horizontal.TScrollbar")
+            canvas.configure(yscrollcommand=partial(_scroll_extent, scrollbar),
+                             xscrollcommand=partial(_scroll_extent, horizontal))
             canvas.grid(row=0, column=0, sticky="nsew")
             scrollbar.grid(row=0, column=1, sticky="ns")
             horizontal.grid(row=1, column=0, sticky="ew")
-            page = ttk.Frame(canvas, style="MS.Surface.TFrame", padding=(22, 20))
+            page = ttk.Frame(canvas, style="MS.Surface.TFrame", padding=(16, 14))
             content_id = canvas.create_window((0, 0), window=page, anchor="nw")
 
             def sync_scroll_region(_event=None, *, target=canvas) -> None:
@@ -478,12 +505,13 @@ class MidnightSignalManagementMixin:
                 target=canvas,
                 item=content_id,
                 content=page,
+                capture=name == "Capture",
             ) -> None:
+                if capture:
+                    self._reflow_capture(int(event.width))
                 target.itemconfigure(
                     item,
-                    width=management_content_width(
-                        content.winfo_reqwidth(), int(event.width)
-                    ),
+                    width=int(event.width) if capture else management_content_width(content.winfo_reqwidth(), int(event.width)),
                 )
 
             page.bind("<Configure>", sync_scroll_region)
@@ -492,7 +520,7 @@ class MidnightSignalManagementMixin:
             self.ms_page_tabs[name] = tab
             self.ms_page_canvases[name] = canvas
             self.ms_page_horizontal_scrollbars[name] = horizontal
-            self.ms_notebook.add(tab, text=name.upper())
+            self.ms_notebook.add(tab, text=name)
         self._build_capture_page(self.ms_pages["Capture"])
         self._build_keyboard_guide_page(self.ms_pages["Guide"])
         self._build_transcription_page(self.ms_pages["Transcription"])
@@ -503,10 +531,32 @@ class MidnightSignalManagementMixin:
         self.ms_notebook.bind("<<NotebookTabChanged>>", self._keyboard_guide_visibility, add="+")
         self.window.bind("<MouseWheel>", self._scroll_management_wheel, add="+")
         self.window.bind("<Shift-MouseWheel>", self._scroll_management_horizontal, add="+")
+        self.window.bind("<FocusIn>", self._reveal_management_focus, add="+")
         self.window.bind("<Button-4>", lambda _event: self._scroll_active_management_page(-3), add="+")
         self.window.bind("<Button-5>", lambda _event: self._scroll_active_management_page(3), add="+")
         for key in ("Prior", "Next", "Home", "End"):
             self.window.bind(f"<{key}>", self._scroll_management_key, add="+")
+
+    def _reveal_management_focus(self, event) -> None:
+        """When tabbing into an offscreen control, scroll just enough to show it."""
+        self._scroll_control_into_view(event.widget)
+
+    def _scroll_control_into_view(self, widget) -> None:
+        canvas = self._active_management_canvas()
+        if canvas is None or not isinstance(widget, tk.Widget) or not str(widget).startswith(str(canvas) + "."):
+            return
+        for axis in ("x", "y"):
+            extent = canvas.winfo_width() if axis == "x" else canvas.winfo_height()
+            size = widget.winfo_width() if axis == "x" else widget.winfo_height()
+            if extent <= 1 or size >= extent:
+                continue
+            offset = ((widget.winfo_rootx() - canvas.winfo_rootx()) if axis == "x"
+                      else (widget.winfo_rooty() - canvas.winfo_rooty()))
+            delta = min(0, offset - 4) if offset < 0 else max(0, offset + size - extent + 4)
+            if delta:
+                view = canvas.xview() if axis == "x" else canvas.yview()
+                (canvas.xview_moveto if axis == "x" else canvas.yview_moveto)(
+                    view[0] + delta * (view[1] - view[0]) / extent)
 
     def _active_management_canvas(self) -> tk.Canvas | None:
         selected = self.ms_notebook.select()
@@ -559,139 +609,236 @@ class MidnightSignalManagementMixin:
         return "break"
 
     def _build_capture_page(self, page: ttk.Frame) -> None:
-        hero = _card(page, padding=(26, 22))
-        hero.pack(fill=tk.X)
-        ttk.Label(hero, text="Your voice, three ways", style="MS.Section.TLabel").pack(anchor=tk.W)
-        ttk.Button(hero, text="Animated keyboard guide →", style="MS.Compact.TButton",
-                   command=lambda: self.ms_notebook.select(self.ms_page_tabs["Guide"])).pack(anchor=tk.E)
-        self.ms_capture_detail_var = tk.StringVar(value="Ready · release the key when you finish")
-        ttk.Label(hero, textvariable=self.ms_capture_detail_var, style="MS.CardMuted.TLabel", wraplength=880,
-                  justify=tk.LEFT).pack(anchor=tk.W, pady=(6, 0))
-        meter_row = ttk.Frame(hero, style="MS.Card.TFrame")
-        meter_row.pack(fill=tk.X, pady=(18, 0))
-        self.ms_level_var = tk.DoubleVar(value=0.0)
-        ttk.Progressbar(meter_row, variable=self.ms_level_var, maximum=100, style="MS.Horizontal.TProgressbar").pack(side=tk.LEFT, fill=tk.X, expand=True)
+        # The landing page is a work surface. Keep configuration and recovery
+        # within reach without letting inactive controls compete with recording.
+        from utils.keyboard_guide import effective_keys
+        with settings_lock:
+            primary, secondary = effective_keys(str(settings.get("dictation_primary_key", "ctrl_r")),
+                                                str(settings.get("dictation_secondary_key", "ctrl_l")))
+            live_enabled = settings.get("dictation_live_enabled") is True
+        self.ms_primary_key_var = tk.StringVar(value=DICTATION_KEY_LABELS[primary])
+        self.ms_secondary_key_var = tk.StringVar(value=DICTATION_KEY_LABELS[secondary])
+        self.ms_live_enabled_var = tk.BooleanVar(value=live_enabled)
+        self.ms_shortcut_vars = {mode: tk.StringVar() for mode in ("hold", "hands_free", "live")}
+        self._refresh_dictation_guide()
+        page.columnconfigure(0, weight=1)
+
+        hero = _card(page, padding=(18, 12))
+        hero.grid(row=0, column=0, sticky="ew")
+        hero.columnconfigure(0, weight=1)
+        ttk.Label(hero, text="CAPTURE  /  SESSION", style="MS.Eyebrow.TLabel").grid(row=0, column=0, sticky="w")
+        self.ms_dictation_status_var = tk.StringVar(value="Ready to dictate")
+        self.ms_dictation_label = ttk.Label(hero, textvariable=self.ms_dictation_status_var, style="MS.CaptureState.TLabel")
+        self.ms_dictation_label.grid(row=1, column=0, sticky="w")
+        self.ms_capture_detail_var = tk.StringVar(value=f"Hold {self._applied_record_key} to start speaking.")
+        self.ms_capture_detail = ttk.Label(hero, textvariable=self.ms_capture_detail_var, style="MS.CardMuted.TLabel", justify=tk.LEFT)
+        self.ms_capture_detail.grid(row=2, column=0, sticky="w", pady=(3, 0))
+        meter = ttk.Frame(hero, style="MS.Card.TFrame")
+        meter.grid(row=0, column=1, rowspan=3, sticky="e", padx=(12, 0))
+        ttk.Label(meter, text="MIC LEVEL", style="MS.Eyebrow.TLabel").pack(anchor="e")
+        self.ms_level_var = tk.DoubleVar(value=0)
         self.ms_dbfs_var = tk.StringVar(value=microphone_level_label(-60))
-        ttk.Label(meter_row, textvariable=self.ms_dbfs_var, style="MS.Card.TLabel", width=13, anchor=tk.E).pack(side=tk.RIGHT, padx=(16, 0))
-        self._build_dictation_controls(hero)
+        ttk.Label(meter, textvariable=self.ms_dbfs_var, style="MS.Card.TLabel").pack(anchor="e")
+        ttk.Progressbar(meter, variable=self.ms_level_var, maximum=100, length=104,
+                        style="MS.Horizontal.TProgressbar").pack(fill="x", pady=(4, 0))
 
-        columns = ttk.Frame(page, style="MS.Surface.TFrame")
-        columns.pack(fill=tk.BOTH, expand=True, pady=(16, 0))
-        left = _card(columns)
-        left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
-        right = _card(columns)
-        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0))
-        ttk.Label(left, text="Last transcription", style="MS.Section.TLabel").pack(anchor=tk.W)
-        self.ms_last_provider_var = tk.StringVar(value="No transcription in this session")
-        ttk.Label(left, textvariable=self.ms_last_provider_var, style="MS.Metric.TLabel", wraplength=410, justify=tk.LEFT).pack(anchor=tk.W, pady=(16, 4))
-        self.ms_last_route_var = tk.StringVar(value="Provider and route telemetry will appear here.")
-        ttk.Label(left, textvariable=self.ms_last_route_var, style="MS.CardMuted.TLabel", wraplength=410, justify=tk.LEFT).pack(anchor=tk.W)
-        actions = ttk.Frame(left, style="MS.Card.TFrame")
-        actions.pack(fill=tk.X, side=tk.BOTTOM, pady=(20, 0))
-        ttk.Button(actions, text="Copy last", style="MS.TButton", command=sysmod.copy_last_transcript_from_tray).pack(side=tk.LEFT)
-        ttk.Button(actions, text="Cancel active", style="MS.Danger.TButton", command=sysmod.cancel_active_transcription).pack(side=tk.LEFT, padx=(10, 0))
-        recovery = ttk.Frame(left, style="MS.Card.TFrame")
-        recovery.pack(fill=tk.X, side=tk.BOTTOM, pady=(12, 0))
-        self.ms_recovery_var = tk.StringVar(value=sysmod.failed_recording_status())
-        ttk.Label(recovery, textvariable=self.ms_recovery_var, style="MS.CardMuted.TLabel", wraplength=410).pack(anchor=tk.W)
-        recovery_actions = ttk.Frame(recovery, style="MS.Card.TFrame")
-        recovery_actions.pack(fill=tk.X, pady=(8, 0))
+        self.ms_session_actions = ttk.Frame(hero, style="MS.Card.TFrame")
+        self.ms_session_actions.grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.ms_mute_btn = ttk.Button(self.ms_session_actions, text="Mute mic", style="MS.TButton", command=sysmod.toggle_dictation_mute)
+        self.ms_mute_btn.pack(side="left")
+        self.ms_finish_btn = ttk.Button(self.ms_session_actions, text="Finish", style="MS.Primary.TButton", command=sysmod.finish_dictation_mode)
+        self.ms_finish_btn.pack(side="left", padx=8)
+        ttk.Button(self.ms_session_actions, text="Cancel session", style="MS.Danger.TButton", command=sysmod.cancel_active_transcription).pack(side="left")
+        self.ms_session_actions.grid_remove()
+
+        self.ms_held_panel = ttk.Frame(hero, style="MS.Card.TFrame")
+        self.ms_held_panel.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.ms_pending_var = tk.StringVar()
+        _label(self.ms_held_panel, "", textvariable=self.ms_pending_var, foreground=AMBER).pack(anchor="w")
+        held = ttk.Frame(self.ms_held_panel, style="MS.Card.TFrame")
+        held.pack(anchor="w", pady=(4, 0))
+        self.ms_copy_pending_btn = ttk.Button(held, text="Copy pending", style="MS.Compact.TButton", command=sysmod.copy_pending_dictation)
+        self.ms_copy_pending_btn.pack(side="left")
+        self.ms_discard_pending_btn = ttk.Button(held, text="Discard pending", style="MS.Compact.TButton", command=sysmod.discard_pending_dictation)
+        self.ms_discard_pending_btn.pack(side="left", padx=8)
+        self.ms_held_panel.grid_remove()
+
+        modes_title = ttk.Frame(page, style="MS.Surface.TFrame")
+        modes_title.grid(row=1, column=0, sticky="ew", pady=(14, 6))
+        ttk.Label(modes_title, text="Dictation modes", style="MS.Surface.TLabel",
+                  font=("Segoe UI Semibold", 13)).pack(side="left")
+        ttk.Button(modes_title, text="Animated keyboard guide", style="MS.Compact.TButton",
+                   command=lambda: self.ms_notebook.select(self.ms_page_tabs["Guide"])).pack(side="right")
+        self.ms_modes_grid = ttk.Frame(page, style="MS.Surface.TFrame")
+        self.ms_modes_grid.grid(row=2, column=0, sticky="ew")
+        self.ms_mode_tiles = []
+        windows = sys.platform.startswith("win")
+        for index, (mode, name, description, action) in enumerate((
+            ("hold", "Hold to Talk", "Release to insert your text.", "See how it works"),
+            ("hands_free", "Hands-free", "Record until you finish.", "Start hands-free"),
+            ("live", "Live Dictation", "Insert phrases as you speak." if windows else "Requires Windows.", "Start live…"),
+        )):
+            tile = _card(self.ms_modes_grid, padding=(13, 10))
+            tile.columnconfigure(0, weight=1)
+            ttk.Label(tile, text=f"0{index + 1}   /   {name.upper()}", style="MS.Eyebrow.TLabel").grid(row=0, column=0, sticky="w")
+            _label(tile, "", textvariable=self.ms_shortcut_vars[mode],
+                   font=("Segoe UI Semibold", 11)).grid(row=1, column=0, sticky="w", pady=(4, 0))
+            _label(tile, description, muted=True).grid(row=2, column=0, sticky="w", pady=(2, 0))
+            command = self._show_hold_guide if mode == "hold" else lambda m=mode: self._start_dictation_mode(m)
+            button = ttk.Button(tile, text=action, style="MS.Primary.TButton" if mode == "hands_free" else "MS.TButton", command=command)
+            self.ms_mode_tiles.append((tile, button))
+            if mode == "hands_free":
+                self.ms_hands_free_btn = button
+            elif mode == "live":
+                self.ms_live_btn = button
+                if not windows:
+                    button.state(["disabled"])
+
+        self.ms_secondary_grid = ttk.Frame(page, style="MS.Surface.TFrame")
+        self.ms_secondary_grid.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        last = _card(self.ms_secondary_grid, padding=(14, 10))
+        ttk.Label(last, text="LATEST RESULT", style="MS.Eyebrow.TLabel").pack(anchor="w")
+        self.ms_last_provider_var = tk.StringVar(value="No provider result yet")
+        _label(last, "", textvariable=self.ms_last_provider_var, font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(4, 0))
+        self.ms_last_route_var = tk.StringVar(value="Provider and timing appear after transcription.")
+        self.ms_last_detail = _label(last, "", textvariable=self.ms_last_route_var, muted=True, justify="left")
+        self.ms_last_detail.pack(anchor="w")
+        last_actions = ttk.Frame(last, style="MS.Card.TFrame")
+        last_actions.pack(anchor="w", pady=(8, 0))
+        self.ms_copy_last_btn = ttk.Button(last_actions, text="Copy last text", style="MS.Compact.TButton", command=sysmod.copy_last_transcript_from_tray)
+        self.ms_copy_last_btn.pack(side="left")
+        self._set_button_enabled(self.ms_copy_last_btn, sysmod.has_last_transcript())
+        ttk.Button(last_actions, text="View routing", style="MS.Compact.TButton",
+                   command=lambda: self.ms_notebook.select(self.ms_page_tabs["Routing"])).pack(side="left", padx=(6, 0))
+
+        setup = _card(self.ms_secondary_grid, padding=(14, 10))
+        ttk.Label(setup, text="CAPTURE SETUP", style="MS.Eyebrow.TLabel").pack(anchor="w")
+        _label(setup, "Shortcuts & feedback", font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(4, 0))
+        _label(setup, "Keys, overlay, audio cues and mic meter.", muted=True).pack(anchor="w")
+        self.ms_preferences_toggle = ttk.Button(setup, text="Show preferences", style="MS.Compact.TButton",
+                                                command=self._toggle_capture_preferences)
+        self.ms_preferences_toggle.pack(anchor="w", pady=(8, 0))
+        self.ms_summary_cards = (last, setup)
+
+        self.ms_recovery_panel = _card(page, padding=(14, 10))
+        self.ms_recovery_panel.grid(row=4, column=0, sticky="ew", pady=(12, 0))
+        self.ms_recovery_var = tk.StringVar()
+        _label(self.ms_recovery_panel, "", textvariable=self.ms_recovery_var, foreground=AMBER, wraplength=500).pack(anchor="w")
+        recovery_actions = ttk.Frame(self.ms_recovery_panel, style="MS.Card.TFrame")
+        recovery_actions.pack(anchor="w", pady=(6, 0))
         self.ms_retry_btn = ttk.Button(recovery_actions, text="Retry failed recording…", style="MS.TButton", command=sysmod.request_retry_failed_recording)
-        self.ms_retry_btn.pack(side=tk.LEFT)
+        self.ms_retry_btn.pack(side="left")
         self.ms_discard_btn = ttk.Button(recovery_actions, text="Discard", style="MS.TButton", command=sysmod.discard_failed_recording)
-        self.ms_discard_btn.pack(side=tk.LEFT, padx=(8, 0))
+        self.ms_discard_btn.pack(side="left", padx=8)
+        self.ms_recovery_panel.grid_remove()
 
-        ttk.Label(right, text="Capture feedback", style="MS.Section.TLabel").pack(anchor=tk.W)
+        self.ms_capture_preferences = _card(page, padding=(16, 12))
+        self.ms_capture_preferences.grid(row=5, column=0, sticky="ew", pady=(12, 0))
+        self._build_capture_preferences(self.ms_capture_preferences)
+        self.ms_capture_preferences.grid_remove()
+        self._capture_compact = None
+        self._capture_scale = display_scale(self.window)
+        self._reflow_capture(self.window.winfo_screenwidth())
+
+    def _show_hold_guide(self) -> None:
+        self.ms_keyboard_guide.select_mode("hold")
+        self.ms_notebook.select(self.ms_page_tabs["Guide"])
+
+    def _reflow_capture(self, viewport: int) -> None:
+        """Use the viewport (not content requests) so a resized page can shrink again."""
+        compact = viewport < 780 * self._capture_scale
+        self.ms_capture_detail.configure(wraplength=max(160, viewport - round(210 * self._capture_scale)))
+        self.ms_last_detail.configure(wraplength=max(150, (viewport if compact else viewport // 2) - 72))
+        if compact == self._capture_compact:
+            return
+        self._capture_compact = compact
+        for idx, (tile, button) in enumerate(self.ms_mode_tiles):
+            self.ms_modes_grid.columnconfigure(idx, weight=int(not compact or idx == 0),
+                                               uniform="" if compact else "mode")
+            tile.grid(row=idx if compact else 0, column=0 if compact else idx, sticky="nsew",
+                      padx=(0 if compact or idx == 0 else 8, 0), pady=(0 if not compact or idx == 0 else 4, 0))
+            button.grid(row=0 if compact else 3, column=1 if compact else 0, rowspan=3 if compact else 1,
+                        sticky="e" if compact else "ew", padx=(8 if compact else 0, 0), pady=(0 if compact else 8, 0))
+        for idx, card in enumerate(self.ms_summary_cards):
+            self.ms_secondary_grid.columnconfigure(idx, weight=int(not compact or idx == 0),
+                                                   uniform="" if compact else "summary")
+            card.grid(row=idx if compact else 0, column=0 if compact else idx, sticky="nsew",
+                      padx=(0 if compact or idx == 0 else 8, 0), pady=(6 if compact and idx else 0, 0))
+
+    def _toggle_capture_preferences(self) -> None:
+        panel = self.ms_capture_preferences
+        if panel.winfo_manager():
+            panel.grid_remove()
+            self.ms_preferences_toggle.configure(text="Show preferences")
+            self.ms_preferences_toggle.focus_set()
+        else:
+            self.show_capture_preferences()
+
+    def show_capture_preferences(self) -> None:
+        """Open Capture settings from the panel or tray, even if already expanded."""
+        self.ms_notebook.select(self.ms_page_tabs["Capture"])
+        self.ms_capture_preferences.grid()
+        self.ms_preferences_toggle.configure(text="Hide preferences")
+        self.ms_capture_preferences.update_idletasks()
+        # A tray deep link may run before the window receives OS focus.
+        self._scroll_control_into_view(self.ms_primary_key_combo)
+        self.ms_primary_key_combo.focus_set()
+
+    def _build_capture_preferences(self, parent: ttk.Frame) -> None:
         with settings_lock:
             cues = bool(settings.get("audio_cues_enabled", True))
             volume = int(settings.get("audio_cue_volume", 30))
             overlay = bool(settings.get("overlay_enabled", True))
             reduced = bool(settings.get("reduced_motion", False))
             technical_meter = settings.get("microphone_level_dbfs") is True
+        ttk.Label(parent, text="Keyboard shortcuts", style="MS.Section.TLabel").pack(anchor="w")
+        keys = ttk.Frame(parent, style="MS.Card.TFrame")
+        keys.pack(fill="x", pady=(8, 6))
+        for col, (name, variable) in enumerate((("Record / finish key", self.ms_primary_key_var),
+                                                 ("Mute / live modifier", self.ms_secondary_key_var))):
+            _label(keys, name, muted=True).grid(row=0, column=col, sticky="w", padx=(0, 8))
+            combo = ttk.Combobox(keys, textvariable=variable, values=tuple(DICTATION_KEY_LABELS.values()),
+                                 state="readonly", style="MS.TCombobox", width=12)
+            combo.grid(row=1, column=col, sticky="w", padx=(0, 8))
+            if col == 0:
+                self.ms_primary_key_combo = combo
+        ttk.Button(keys, text="Apply keys", style="MS.Compact.TButton", command=self._apply_dictation_keys).grid(row=1, column=2, sticky="w")
+        ttk.Checkbutton(parent, text="Allow Live Dictation (Windows)", variable=self.ms_live_enabled_var,
+                        style="MS.TCheckbutton", command=self._set_live_dictation_enabled).pack(anchor="w")
+        _label(parent, "Starting from the panel gives you 3 seconds to focus your text field. In hands-free or live mode, "
+                       "tap the modifier to mute or resume and the record key to finish.", muted=True,
+               wraplength=520, justify="left").pack(anchor="w", pady=(2, 10))
+        ttk.Label(parent, text="Capture feedback", style="MS.Section.TLabel").pack(anchor="w")
         self.ms_cues_enabled_var = tk.BooleanVar(value=cues)
         self.ms_cue_volume_var = tk.IntVar(value=volume)
         self.ms_overlay_enabled_var = tk.BooleanVar(value=overlay)
         self.ms_reduced_motion_var = tk.BooleanVar(value=reduced)
         self.ms_meter_dbfs_var = tk.BooleanVar(value=technical_meter)
-        ttk.Checkbutton(right, text="Show Hold to Talk capsule", variable=self.ms_overlay_enabled_var, style="MS.TCheckbutton", command=self._save_experience_preferences).pack(anchor=tk.W, pady=(14, 6))
-        _label(right, "Hands-free and Live always show their listening/mute status.", muted=True, wraplength=410).pack(anchor=tk.W)
-        ttk.Checkbutton(right, text="Use reduced motion", variable=self.ms_reduced_motion_var, style="MS.TCheckbutton", command=self._save_experience_preferences).pack(anchor=tk.W, pady=6)
-        ttk.Checkbutton(right, text="Show technical mic level (RMS dBFS)", variable=self.ms_meter_dbfs_var,
-                        style="MS.TCheckbutton", command=self._save_meter_preference).pack(anchor=tk.W, pady=6)
-        _label(right, "Default: 0–100 mic level. This changes the display, not microphone gain or recording volume.",
-               muted=True, wraplength=410, justify=tk.LEFT).pack(anchor=tk.W, pady=(0, 6))
-        ttk.Checkbutton(right, text="Play short audio cues", variable=self.ms_cues_enabled_var, style="MS.TCheckbutton", command=self._save_experience_preferences).pack(anchor=tk.W, pady=6)
-        _label(right, "Cue volume", muted=True).pack(anchor=tk.W, pady=(16, 3))
-        scale = ttk.Scale(right, from_=0, to=100, variable=self.ms_cue_volume_var)
-        scale.pack(fill=tk.X)
+        for title, var, callback in (
+            ("Show Hold to Talk capsule", self.ms_overlay_enabled_var, self._save_experience_preferences),
+            ("Use reduced motion", self.ms_reduced_motion_var, self._save_experience_preferences),
+            ("Show technical mic level (RMS dBFS)", self.ms_meter_dbfs_var, self._save_meter_preference),
+            ("Play short audio cues", self.ms_cues_enabled_var, self._save_experience_preferences),
+        ):
+            ttk.Checkbutton(parent, text=title, variable=var, style="MS.TCheckbutton", command=callback).pack(anchor="w", pady=(4, 0))
+        volume_row = ttk.Frame(parent, style="MS.Card.TFrame")
+        volume_row.pack(fill="x", pady=(8, 0))
+        _label(volume_row, "Cue volume", muted=True).pack(side="left")
+        scale = ttk.Scale(volume_row, from_=0, to=100, variable=self.ms_cue_volume_var)
+        scale.pack(side="left", fill="x", expand=True, padx=10)
         scale.bind("<ButtonRelease-1>", lambda _event: self._save_experience_preferences())
         scale.bind("<KeyRelease>", lambda _event: self._save_experience_preferences())
-        buttons = ttk.Frame(right, style="MS.Card.TFrame")
-        buttons.pack(fill=tk.X, pady=(14, 0))
-        ttk.Button(buttons, text="Preview", style="MS.TButton", command=lambda: sysmod.play_ui_cue(CueKind.SUCCESS)).pack(side=tk.LEFT)
-        _label(right, "Cues are low/mid frequency, peak-limited to −12 dBFS, and never loop.", muted=True, wraplength=410, justify=tk.LEFT).pack(anchor=tk.W, pady=(14, 0))
-
-    def _build_dictation_controls(self, parent: ttk.Frame) -> None:
-        self.ms_dictation_status_var = tk.StringVar(value="READY")
-        self.ms_dictation_label = ttk.Label(parent, textvariable=self.ms_dictation_status_var,
-                                           style="MS.Metric.TLabel", foreground=CYAN)
-        self.ms_dictation_label.pack(anchor=tk.W, pady=(14, 4))
-        with settings_lock:
-            primary = str(settings.get("dictation_primary_key", "ctrl_r"))
-            secondary = str(settings.get("dictation_secondary_key", "ctrl_l"))
-            live_enabled = settings.get("dictation_live_enabled") is True
-        self.ms_primary_key_var = tk.StringVar(value=DICTATION_KEY_LABELS.get(primary, "Right Ctrl"))
-        self.ms_secondary_key_var = tk.StringVar(value=DICTATION_KEY_LABELS.get(secondary, "Left Ctrl"))
-        self.ms_live_enabled_var = tk.BooleanVar(value=live_enabled)
-        self.ms_dictation_guide_var = tk.StringVar()
-        self._refresh_dictation_guide()
-        _label(parent, "Hold to Talk · Hands-free Dictation · Live Dictation", muted=True).pack(anchor=tk.W)
-        ttk.Label(parent, textvariable=self.ms_dictation_guide_var, style="MS.CardMuted.TLabel",
-                  wraplength=880, justify=tk.LEFT).pack(anchor=tk.W, pady=(4, 8))
-        actions = ttk.Frame(parent, style="MS.Card.TFrame")
-        actions.pack(fill=tk.X)
-        self.ms_hands_free_btn = ttk.Button(actions, text="Start hands-free", style="MS.TButton",
-                                            command=lambda: self._start_dictation_mode("hands_free"))
-        self.ms_hands_free_btn.pack(side=tk.LEFT)
-        self.ms_live_btn = ttk.Button(actions, text="Start live…", style="MS.Primary.TButton",
-                                      command=lambda: self._start_dictation_mode("live"))
-        self.ms_live_btn.pack(side=tk.LEFT, padx=(8, 0))
-        self.ms_mute_btn = ttk.Button(actions, text="Mute", style="MS.TButton", command=sysmod.toggle_dictation_mute)
-        self.ms_mute_btn.pack(side=tk.LEFT, padx=(8, 0))
-        self.ms_finish_btn = ttk.Button(actions, text="Finish", style="MS.TButton", command=sysmod.finish_dictation_mode)
-        self.ms_finish_btn.pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(actions, text="Cancel", style="MS.Danger.TButton", command=sysmod.cancel_active_transcription).pack(side=tk.LEFT, padx=(8, 0))
-        held = ttk.Frame(parent, style="MS.Card.TFrame")
-        held.pack(fill=tk.X, pady=(10, 0))
-        self.ms_pending_var = tk.StringVar(value="No held text")
-        ttk.Label(held, textvariable=self.ms_pending_var, style="MS.CardMuted.TLabel").pack(side=tk.LEFT)
-        self.ms_copy_pending_btn = ttk.Button(held, text="Copy pending", style="MS.Compact.TButton", command=sysmod.copy_pending_dictation)
-        self.ms_copy_pending_btn.pack(side=tk.LEFT, padx=(12, 6))
-        self.ms_discard_pending_btn = ttk.Button(held, text="Discard pending", style="MS.Compact.TButton", command=sysmod.discard_pending_dictation)
-        self.ms_discard_pending_btn.pack(side=tk.LEFT)
-        _label(parent, "Held results are never inserted automatically after you edit. Copy clears the held queue only after clipboard success; inspect the target and paste deliberately.", muted=True,
-               wraplength=880, justify=tk.LEFT).pack(anchor=tk.W, pady=(6, 8))
-        keys = ttk.Frame(parent, style="MS.Card.TFrame")
-        keys.pack(fill=tk.X)
-        _label(keys, "Record / finish key", muted=True).pack(side=tk.LEFT)
-        ttk.Combobox(keys, textvariable=self.ms_primary_key_var, values=tuple(DICTATION_KEY_LABELS.values()),
-                     state="readonly", width=12).pack(side=tk.LEFT, padx=(8, 16))
-        _label(keys, "Mute / live modifier", muted=True).pack(side=tk.LEFT)
-        ttk.Combobox(keys, textvariable=self.ms_secondary_key_var, values=tuple(DICTATION_KEY_LABELS.values()),
-                     state="readonly", width=12).pack(side=tk.LEFT, padx=(8, 8))
-        ttk.Button(keys, text="Apply keys", style="MS.Compact.TButton", command=self._apply_dictation_keys).pack(side=tk.LEFT)
-        ttk.Checkbutton(parent, text="Allow Live Dictation (Windows; phrase-by-phrase; uses the selected provider route)",
-                        variable=self.ms_live_enabled_var, style="MS.TCheckbutton",
-                        command=self._set_live_dictation_enabled).pack(anchor=tk.W, pady=(10, 0))
-        _label(parent, "Live starts in 3 seconds from these buttons. Focus your destination. Shortcuts only act on isolated taps; Ctrl+C/V remain editing shortcuts.",
-               muted=True, wraplength=880, justify=tk.LEFT).pack(anchor=tk.W, pady=(6, 0))
+        ttk.Button(volume_row, text="Preview", style="MS.Compact.TButton", command=lambda: sysmod.play_ui_cue(CueKind.SUCCESS)).pack(side="right")
+        _label(parent, "Hands-free and Live always show their listening or mute status. The mic meter changes "
+                       "the display only, not your microphone gain.", muted=True, wraplength=520,
+               justify="left").pack(anchor="w", pady=(8, 0))
 
     def _refresh_dictation_guide(self) -> None:
         primary, secondary = self.ms_primary_key_var.get(), self.ms_secondary_key_var.get()
-        self.ms_dictation_guide_var.set(
-            f"Hold {primary}: Hold to Talk  ·  Double-tap {primary}: Hands-free\n"
-            f"{secondary} + {primary}: Live  ·  During hands-free/live, tap {secondary}: mute/resume; tap {primary}: finish"
-        )
+        self._applied_record_key = primary
+        self.ms_shortcut_vars["hold"].set(f"Hold {primary}")
+        self.ms_shortcut_vars["hands_free"].set(f"Double-tap {primary}")
+        self.ms_shortcut_vars["live"].set(f"{secondary} + {primary}")
         self._sync_keyboard_guide()
 
     def _build_keyboard_guide_page(self, page: ttk.Frame) -> None:
@@ -1606,38 +1753,57 @@ class MidnightSignalManagementMixin:
         if not self.is_open():
             return
         snapshot = sysmod.transcription_ui_session.snapshot()
-        ready = snapshot.phase in {UiPhase.IDLE, UiPhase.SUCCESS}
-        if hasattr(self, "ms_recovery_var"):
+        status = read_dictation_status()
+        presentation = dictation_presentation(status)
+        retained = sysmod.has_failed_recording()
+        if retained:
             self.ms_recovery_var.set(sysmod.failed_recording_status())
             self._set_button_enabled(self.ms_retry_btn, sysmod.can_retry_failed_recording())
-            self._set_button_enabled(self.ms_discard_btn, sysmod.has_failed_recording())
-        self.ms_ready_var.set("● READY" if ready else f"● {snapshot.phase.value.upper()}")
-        self.ms_capture_detail_var.set(f"{snapshot.headline} · {snapshot.detail}")
+        for section, visible in (
+            (self.ms_recovery_panel, retained),
+            (self.ms_held_panel, presentation.pending_count > 0),
+            (self.ms_session_actions, snapshot.can_cancel or presentation.active),
+        ):
+            if bool(section.winfo_manager()) != visible:
+                (section.grid if visible else section.grid_remove)()
+        busy = sysmod.is_transcription_busy() or presentation.active or snapshot.can_cancel or presentation.pending_count
+        persistent = presentation.active and presentation.mode != "hold" and not status.get("finishing")
+        self._set_button_enabled(self.ms_hands_free_btn, not busy)
+        self._set_button_enabled(self.ms_live_btn, not busy and sys.platform.startswith("win"))
+        self._set_button_enabled(self.ms_mute_btn, persistent)
+        self.ms_mute_btn.configure(text="Resume mic" if presentation.muted else "Mute mic")
+        self._set_button_enabled(self.ms_finish_btn, persistent)
+        self._set_button_enabled(self.ms_copy_last_btn, sysmod.has_last_transcript())
+        self.ms_pending_var.set(f"{presentation.pending_count} held · inspect your target before pasting.")
+        headline = snapshot.headline
+        detail = snapshot.detail
+        badge = snapshot.phase.value.upper()
+        colour = {UiPhase.ERROR: CORAL, UiPhase.CANCELLED: AMBER, UiPhase.RECORDING: CYAN,
+                  UiPhase.PROCESSING: CYAN}.get(snapshot.phase, MINT)
+        if snapshot.phase == UiPhase.IDLE:
+            headline, detail, badge = "Ready to dictate", f"Hold {self._applied_record_key} to start speaking.", "READY"
+        elif snapshot.phase == UiPhase.RECORDING:
+            detail = f"Release {self._applied_record_key} to transcribe."
+        elif snapshot.phase == UiPhase.SUCCESS:
+            badge = "READY"
+        if presentation.active or presentation.pending_count or presentation.notice:
+            headline, detail, badge = presentation.headline.capitalize(), presentation.detail, presentation.headline
+            if presentation.active:
+                detail += f"   ·   {presentation.hint}"
+            colour = AMBER if presentation.freeze_waveform or presentation.notice else CYAN
+        self.ms_ready_var.set(f"● {badge}")
+        self.ms_ready_badge.configure(foreground=colour)
+        self.ms_dictation_status_var.set(headline)
+        self.ms_capture_detail_var.set(detail)
         self.ms_level_var.set(snapshot.level_fraction * 100)
         self.ms_dbfs_var.set(microphone_level_label(snapshot.level_dbfs))
         self.ms_route_level_var.set(snapshot.level_fraction * 100)
         self.ms_route_dbfs_var.set(microphone_level_label(snapshot.level_dbfs))
-        presentation = dictation_presentation(read_dictation_status())
-        if hasattr(self, "ms_dictation_status_var"):
-            self.ms_dictation_status_var.set(presentation.headline)
-            self.ms_dictation_label.configure(foreground=AMBER if presentation.muted or presentation.editing else CYAN)
-            self.ms_pending_var.set(f"{presentation.pending_count} held · {presentation.queued_count} queued")
-            busy = sysmod.is_transcription_busy() or presentation.active
-            self._set_button_enabled(self.ms_hands_free_btn, not busy)
-            self._set_button_enabled(self.ms_live_btn, not busy)
-            self._set_button_enabled(self.ms_mute_btn, presentation.active and presentation.mode != "hold")
-            self.ms_mute_btn.configure(text="Resume mic" if presentation.muted else "Mute mic")
-            self._set_button_enabled(self.ms_finish_btn, presentation.active and presentation.mode != "hold")
-            self._set_button_enabled(self.ms_copy_pending_btn, presentation.pending_count > 0)
-            self._set_button_enabled(self.ms_discard_pending_btn, presentation.pending_count > 0)
-        if presentation.active or presentation.pending_count or presentation.notice:
-            self.ms_ready_var.set(presentation.headline)
-            self.ms_capture_detail_var.set(presentation.detail)
-            if presentation.freeze_waveform:
-                self.ms_level_var.set(0)
-                self.ms_dbfs_var.set("MUTED" if presentation.muted else "PAUSED")
-                self.ms_route_level_var.set(0)
-                self.ms_route_dbfs_var.set("MUTED" if presentation.muted else "PAUSED")
+        if (presentation.active or presentation.pending_count or presentation.notice) and presentation.freeze_waveform:
+            self.ms_level_var.set(0)
+            self.ms_dbfs_var.set("MUTED" if presentation.muted else "PAUSED")
+            self.ms_route_level_var.set(0)
+            self.ms_route_dbfs_var.set("MUTED" if presentation.muted else "PAUSED")
         if snapshot.provider:
             provider = snapshot.provider
             self.ms_last_provider_var.set(f"{provider.display_name} · {provider.latency_label}")
@@ -1707,7 +1873,7 @@ class MidnightTrayFlyout:
         root: tk.Misc,
         icon,
         *,
-        open_control: Callable[[], None],
+        open_control: Callable[[str], None],
         open_corrections: Callable[[], None],
         check_updates: Callable[[], None],
         quit_app: Callable[[], None],
@@ -1827,7 +1993,7 @@ class MidnightTrayFlyout:
             cue_volume = int(settings.get("audio_cue_volume", 30))
             cue_enabled = bool(settings.get("audio_cues_enabled", True))
         audio_label = f"Cues {cue_volume}%" if cue_enabled else "Cues muted"
-        ttk.Button(mic_header, text=audio_label, style="MS.Compact.TButton", command=self._open_control).pack(side=tk.RIGHT)
+        ttk.Button(mic_header, text=audio_label, style="MS.Compact.TButton", command=lambda: self._open_control("Capture preferences")).pack(side=tk.RIGHT)
         row = ttk.Frame(mic, style="MS.Card.TFrame")
         row.pack(fill=tk.X, pady=(6, 0))
         ttk.Progressbar(row, variable=self.level_var, maximum=100, style="MS.Horizontal.TProgressbar").pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -1906,8 +2072,8 @@ class MidnightTrayFlyout:
         actions.columnconfigure(0, weight=1)
         actions.columnconfigure(1, weight=1)
         ttk.Button(actions, text="＋  Add correction", style="MS.Primary.TButton", command=self._open_corrections).grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
-        ttk.Button(actions, text="Routing", style="MS.TButton", command=self._open_control).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
-        ttk.Button(actions, text="Audio controls", style="MS.TButton", command=self._open_control).grid(row=1, column=0, sticky="ew", padx=(0, 4), pady=(4, 0))
+        ttk.Button(actions, text="Routing", style="MS.TButton", command=lambda: self._open_control("Routing")).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
+        ttk.Button(actions, text="Audio controls", style="MS.TButton", command=lambda: self._open_control("Capture preferences")).grid(row=1, column=0, sticky="ew", padx=(0, 4), pady=(4, 0))
         ttk.Button(actions, text="Open CtrlSpeak", style="MS.TButton", command=self._open_control).grid(row=1, column=1, sticky="ew", padx=(4, 0), pady=(4, 0))
         self.recovery_var = tk.StringVar(value=sysmod.failed_recording_status())
         ttk.Label(actions, textvariable=self.recovery_var, style="MS.Muted.TLabel", wraplength=390).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(9, 3))
@@ -1930,9 +2096,9 @@ class MidnightTrayFlyout:
         self._poll()
         self._refresh_capabilities()
 
-    def _open_control(self) -> None:
+    def _open_control(self, page: str = "Capture") -> None:
         self.close()
-        self.open_control()
+        self.open_control(page)
 
     def _start_dictation(self, mode: str) -> None:
         if mode == "live" and not confirm_live_dictation(self.window):
@@ -1994,7 +2160,7 @@ class MidnightTrayFlyout:
                 get_runtime_backend_config().provider_strategy,
                 "Gateway default",
             )
-            self.route_var.set(f"{strategy} · Hold Right Ctrl to speak")
+            self.route_var.set(strategy)
         else:
             self.route_var.set(f"{snapshot.headline} · {snapshot.detail}")
         self.level_var.set(snapshot.level_fraction * 100)
@@ -2004,12 +2170,12 @@ class MidnightTrayFlyout:
         if hasattr(self, "dictation_var"):
             primary = status.get("primary_label", "Right Ctrl")
             primary = primary if primary in DICTATION_KEY_LABELS.values() else "Right Ctrl"
-            self.hold_guide_var.set(f"Hold {primary} to speak")
+            self.hold_guide_var.set(presentation.hint if presentation.active else f"Hold {primary} to speak")
             self.dictation_var.set(presentation.headline)
             self.dictation_label.configure(foreground=AMBER if presentation.muted or presentation.editing else CYAN)
-            busy = presentation.active or sysmod.is_transcription_busy()
+            busy = presentation.active or sysmod.is_transcription_busy() or presentation.pending_count
             self.hands_free_button.state(["disabled"] if busy else ["!disabled"])
-            self.live_button.state(["disabled"] if busy else ["!disabled"])
+            self.live_button.state(["disabled"] if busy or not sys.platform.startswith("win") else ["!disabled"])
             self.mute_button.state(["!disabled"] if presentation.active and presentation.mode != "hold" else ["disabled"])
             self.mute_button.configure(text="Resume" if presentation.muted else "Mute")
             self.finish_button.state(["!disabled"] if presentation.active and presentation.mode != "hold" else ["disabled"])

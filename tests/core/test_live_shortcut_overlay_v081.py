@@ -100,7 +100,7 @@ def make_overlay(monkeypatch, status, *, shown=False):
     monkeypatch.setattr(overlay_module, "_make_focus_safe", lambda _window: 7301)
     monkeypatch.setattr(overlay_module, "_place_windows_overlay_absolute",
                         lambda window, x, y, **kwargs: placements.append((x, y)) or True)
-    monkeypatch.setattr(overlay_module, "_load_brand_microphone_photo", lambda *a, **k: None)
+    monkeypatch.setattr(overlay_module, "load_brand_microphone_photo", lambda *a, **k: None)
     monkeypatch.setattr(overlay_module.tk, "Toplevel", Window, raising=False)
     monkeypatch.setattr(overlay_module.tk, "Canvas", Canvas)
     return overlay, placements, bounds
