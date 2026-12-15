@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from dataclasses import dataclass
 from typing import Callable, Mapping, Any
 
@@ -134,6 +135,58 @@ def key_name(key: Any) -> str:
     # Treat the generic left/default Control as the configured left key, not
     # as a third modifier that invalidates the two-Control Live chord.
     return "ctrl_l" if name == "ctrl" else name
+
+
+def held_windows_shortcuts(primary: str, secondary: str) -> set[str]:
+    """Only sample configured shortcut keys, never text or unrelated input."""
+    import ctypes
+    virtual = {"ctrl_r": 0xA3, "ctrl_l": 0xA2, "f8": 0x77, "f9": 0x78, "f10": 0x79}
+    return {key for key in (primary, secondary)
+            if ctypes.windll.user32.GetAsyncKeyState(virtual[key]) & 0x8000}
+
+
+def retire_observer(observer, timeout: float = 1.0) -> bool:
+    """Never replace a still-live hook, even when stop or join reports an error."""
+    if observer is None:
+        return True
+    deadline = time.monotonic() + max(0., timeout)
+    try:
+        # pynput 1.8.1's Win32 stop() itself waits without a deadline for
+        # MessageLoop.start(). Don't enter it if shutdown beat initialization.
+        if type(observer).__module__.startswith(("pynput.keyboard._win32", "pynput.mouse._win32")):
+            while observer.is_alive():
+                loop = getattr(observer, "_message_loop", None)
+                if loop is not None and loop._event.is_set():
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                time.sleep(min(.01, remaining))
+        if observer.is_alive():
+            observer.stop()
+            observer.join(timeout=max(0., deadline - time.monotonic()))
+    except Exception:
+        # pynput's join can re-raise the terminal exception from a dead hook.
+        logger.warning("Input observer reported an error during retirement", exc_info=True)
+    return not observer.is_alive()
+
+
+def windows_hook_installed(observer, stop, timeout: float = 1.0) -> bool:
+    """pynput 1.8.1 signals ready *before* SetWindowsHookExW and does not
+    raise on a NULL hook. Inspect only this thread's installation receipt;
+    no synthetic key, focus change, or unlimited Listener.wait().
+    """
+    from pynput._util.win32 import SystemHook
+    deadline = time.monotonic() + timeout
+    while observer.is_alive() and not stop.is_set():
+        receipt = SystemHook._HOOKS.get(observer.ident)
+        if receipt is not None and receipt._hook:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        stop.wait(min(remaining, .01))
+    return False
 
 
 def is_right_control(key: Any) -> bool:

@@ -1,10 +1,10 @@
-# CtrlSpeak API v0.8.7
+# CtrlSpeak API v0.8.8
 
-0.8.7 changes the desktop interface. Service, desktop and helper report the same
+0.8.8 fixes Windows desktop wake handling. Service, desktop and helper report the same
 release version; endpoints, authentication, language rules, corrections,
 transport, response schema and S1 selection are unchanged. Existing 0.7.7
 and 0.8.x clients remain compatible. The mic-meter setting, animated guide,
-and signed updater are desktop-only. See [the release record](V0.8.7_RELEASE.md).
+and signed updater are desktop-only. See [the release record](V0.8.8_RELEASE.md).
 
 ## Desktop dictation modes and compatibility (0.8.0)
 

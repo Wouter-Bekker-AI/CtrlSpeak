@@ -94,6 +94,7 @@ _management_thread_ident: Optional[int] = None
 _management_thread_lock = threading.Lock()
 _management_thread_ready = threading.Event()
 _management_queue_job: Optional[str] = None
+_windows_power_monitor = None
 
 logger = get_logger(__name__)
 _dpi_awareness_configured = False
@@ -1059,6 +1060,12 @@ def _process_management_queue() -> None:
 
     global _management_queue_job
 
+    if _windows_power_monitor is not None and _windows_power_monitor.edge.take():
+        try:
+            sysmod.request_windows_listener_recovery()
+        except Exception:
+            logger.exception("Could not request hotkey recovery after Windows resume")
+
     while True:
         try:
             func, args, kwargs = sysmod.management_ui_queue.get_nowait()
@@ -1084,7 +1091,7 @@ def _process_management_queue() -> None:
 def _initialize_management_ui_on_main_thread() -> None:
     """Create the hidden Tk root on the main thread."""
 
-    global tk_root, _management_thread_ident, _management_queue_job
+    global tk_root, _management_thread_ident, _management_queue_job, _windows_power_monitor
 
     if tk_root is not None and tk_root.winfo_exists():
         return
@@ -1104,6 +1111,13 @@ def _initialize_management_ui_on_main_thread() -> None:
         root.withdraw()
     except Exception:
         logger.exception("Failed to withdraw management UI root window")
+
+    if sys.platform == "win32":
+        try:
+            from utils.windows_power import WindowsPowerMonitor
+            _windows_power_monitor = WindowsPowerMonitor()
+        except Exception:
+            logger.exception("Windows suspend/resume notifications unavailable; normal hotkeys remain enabled")
 
     _management_thread_ident = threading.get_ident()
     _management_thread_ready.set()
@@ -1176,6 +1190,11 @@ def _teardown_management_ui() -> None:
     """Reset management UI globals after the loop exits."""
 
     global tk_root, management_window, tray_flyout, _management_thread_ident, _management_queue_job
+    global _windows_power_monitor
+
+    if _windows_power_monitor is not None:
+        _windows_power_monitor.close()
+        _windows_power_monitor = None
 
     root = tk_root
     if root is not None and _management_queue_job is not None:

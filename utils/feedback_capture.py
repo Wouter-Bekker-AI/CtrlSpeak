@@ -111,6 +111,11 @@ class FeedbackCaptureCoordinator:
                 feedback_target=result.feedback_target,
             )
 
+    def forget_target(self) -> None:
+        """After sleep a new bare Enter must not confirm a pre-sleep field."""
+        with self._lock:
+            self.pending = None
+
     def handle_key_event(self, event: KeyEvent) -> KeyHandlingOutcome:
         """Observe a bare Enter press without ever consuming or replaying it."""
         if event.action != "press" or event.key.lower() not in {"enter", "return"} or event.modifiers:

@@ -2,7 +2,7 @@ name: CtrlSpeak tests
 
 on:
   push:
-    branches: [stable, v0.7, 'codex/lossless-transport-*', 'codex/safe-dictation-*', 'codex/reliability-*', 'codex/dictation-modes-*', 'codex/differential-updates-*', 'codex/keyboard-guide-*', 'codex/mic-level-*', 'codex/cleanup-*', 'codex/control-centre-*']
+    branches: [stable, v0.7, 'codex/lossless-transport-*', 'codex/safe-dictation-*', 'codex/reliability-*', 'codex/dictation-modes-*', 'codex/differential-updates-*', 'codex/keyboard-guide-*', 'codex/mic-level-*', 'codex/cleanup-*', 'codex/control-centre-*', 'codex/resume-*']
   pull_request:
     branches: [stable, v0.7]
 
@@ -54,6 +54,8 @@ jobs:
           python scripts/verify_microphone_meter.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/verify_control_centre.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/verify_windows_resume.py
         timeout-minutes: 2
 
       - name: Native Linux UI smoke checks

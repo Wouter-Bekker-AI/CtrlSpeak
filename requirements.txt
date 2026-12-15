@@ -12,7 +12,9 @@ Pillow
 pyautogui
 pyaudio
 pyinstaller
-pynput
+# Windows recovery checks the native hook handle maintained by this backend.
+pynput==1.8.1; sys_platform == "win32"
+pynput; sys_platform != "win32"
 python-xlib; sys_platform == "linux"
 pystray
 requests

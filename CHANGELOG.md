@@ -4,6 +4,19 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.8.8 — 2026-12-15
+
+- Restore Windows keyboard and mouse observers when the desktop resumes from
+  sleep or hibernation, even with the Control Centre hidden. Clear missing key
+  releases without inventing a shortcut or starting a second listener.
+- Preserve and mute Live and Hands-free sessions during recovery. A fresh tap
+  of the record key can finish the session; an interrupted Hold to Talk is
+  cancelled rather than submitted on a guessed key release.
+- Automated deployment checks exercise the GPU, Tiny, and Nova helper without
+  billing OpenAI. This does not change normal transcription routing.
+
+See [the release record](docs/V0.8.8_RELEASE.md).
+
 ## 0.8.7 — 2026-11-30
 
 - Redesign Capture around three shortcut cards, session status, mic level

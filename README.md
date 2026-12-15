@@ -1,10 +1,11 @@
-# CtrlSpeak v0.8.7
+# CtrlSpeak v0.8.8
 
 CtrlSpeak records speech and inserts the transcript into the active text field.
 Use it on Windows or an Ubuntu **X11/Xorg** desktop, with local Whisper or a
-configured CtrlSpeak gateway. In **0.8.7**, the Midnight Signal Capture page
-puts your three dictation modes, configured shortcuts and mic level together.
-The tray shows actions for the current session. [See the new interface](docs/V0.8.7_RELEASE.md).
+configured CtrlSpeak gateway. **0.8.8 fixes Windows dictation shortcuts after
+sleep or hibernation.** A continuous session pauses on wake. Release any held
+keys, then tap your record key to finish or your mute key to resume.
+[Release notes](docs/V0.8.8_RELEASE.md) · [Desktop interface](docs/V0.8.7_RELEASE.md)
 
 ## Get started
 

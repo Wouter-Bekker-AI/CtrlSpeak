@@ -35,6 +35,11 @@ time. A native Tk verifier must use an isolated profile, never the installed
 app. CI also verifies the native Guide and meter widgets on Windows and Xvfb
 on Linux. These are not physical hotkey/microphone tests.
 
+On Windows, `python scripts/verify_windows_resume.py` exercises the tray
+startup path with real input hooks and simulated power messages. It does
+not put the PC to sleep. See the [wake recovery acceptance check](V0.8.8_RELEASE.md#verification-and-manual-acceptance)
+for the separate physical hibernation test.
+
 The core marker covers:
 
 - XDG configuration paths and user-only persistence permissions.

@@ -184,6 +184,24 @@ class DictationSession:
         self.changed()
         return self.muted
 
+    def pause_for_input_recovery(self) -> None:
+        """Lost physical edges invalidate the target and capture/delivery epochs.
+
+        Never flush/submit audio on wake. Keep held results, already queued jobs
+        and hands-free frames. Live starts a new phrase on explicit unmute.
+        """
+        with self.lock:
+            self.keys_held = False
+            if self.done.is_set():
+                return
+            self.editing = False
+            self.backlog_paused = False
+            self.segmenter.reset()
+            self._mute_locked()
+            if self.finishing:
+                self.stage = "finishing"
+        self.changed()
+
     def physical_edit(self) -> None:
         if self.mode != "live":
             return

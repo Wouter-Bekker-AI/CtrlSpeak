@@ -72,6 +72,9 @@ outside the executable and are not replaced. Transaction state is under
    those roles pass, then reconciles the Ubuntu desktop companion. A companion
    failure after publication requires separate reconciliation; check its
    actual result. Windows clients install through their GUI.
+   From 0.8.8, automated speech canaries target only the GPU and Tiny. The
+   helper check pins the GPU and sends no OpenAI key. A local provider failure
+   fails the gate rather than falling through to a billable request.
 6. Verify the public assets independently and test an upgrade from the prior
    release against an isolated copy. Run
    `python scripts/release.py verify --directory <assets> --tag v<version> --exact-assets`.

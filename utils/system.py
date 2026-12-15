@@ -141,6 +141,7 @@ recording_thread: Optional[threading.Thread] = None
 listener: Optional[object] = None
 recording_file_path: Optional[Path] = None
 listener_lock = threading.Lock()
+_client_stop_guard = threading.Lock()
 _client_state_lock = threading.RLock()
 # Lock ordering, whenever locks must be nested:
 #   _client_state_lock -> listener_lock or _transcription_state_lock
@@ -1783,12 +1784,49 @@ def _refresh_best_server_async():
     except Exception:
         pass
 
+def _new_keyboard_observer(controller):
+    # Fence late callbacks from retired hooks. Registration/replacement is
+    # serialized, but no global lock is held across feedback or recording.
+    def press(key):
+        if client_enabled and listener is candidate:
+            controller.press(key)
+
+    def release(key):
+        if client_enabled and listener is candidate:
+            controller.release(key)
+
+    candidate = create_global_listener(on_press=press, on_release=release)
+    return candidate
+
+
+def request_windows_listener_recovery() -> None:
+    """Signal the existing monitor; never join a hook on the OS/UI thread."""
+    owner = _dictation_controller
+    if sys.platform == "win32" and client_enabled and listener is not None and owner is not None and not owner.stop.is_set():
+        owner.resume_requested.set()
+
+
+def _replace_keyboard_after_resume(owner, previous):
+    global listener
+    with _client_state_lock, listener_lock:
+        if not client_enabled or _dictation_controller is not owner or listener is not previous or owner.stop.is_set():
+            return None  # Explicit stop/exit won. Do not resurrect this owner.
+        candidate = _new_keyboard_observer(owner)
+        listener = candidate
+        candidate.start()
+        return candidate
+
+
 def start_client_listener() -> None:
     global listener, client_enabled, _dictation_controller
     with _client_state_lock:
         with listener_lock:
-            if listener is not None:
+            if _client_stop_guard.locked():
                 return
+            if listener is not None:
+                if client_enabled or listener.is_alive():
+                    return
+                listener = None
             if _dictation_controller is not None and not _dictation_controller.shutdown(timeout=0):
                 notify("Previous dictation is still closing. Wait before re-enabling the client.")
                 return
@@ -1797,12 +1835,9 @@ def start_client_listener() -> None:
             try:
                 from utils.dictation_integration import DesktopDictationController
                 _dictation_controller = DesktopDictationController(sys.modules[__name__])
-                candidate = create_global_listener(
-                    on_press=_dictation_controller.press,
-                    on_release=_dictation_controller.release,
-                )
-                candidate.start()
+                candidate = _new_keyboard_observer(_dictation_controller)
                 listener = candidate
+                candidate.start()
                 _dictation_controller.start()
             except DesktopSessionError as exc:
                 client_enabled = False
@@ -1904,13 +1939,25 @@ def cancel_and_wait_for_active_transcription(timeout_seconds: float = 2.5) -> bo
 
 
 def stop_client_listener() -> None:
+    # Do not let Start publish a new owner between the old hook's join and
+    # the old controller's shutdown. Never join while holding _client_state_lock.
+    with _client_stop_guard:
+        _stop_client_and_release_workers()
+
+
+def _stop_client_and_release_workers() -> None:
     global listener, client_enabled
     with _client_state_lock:
         with listener_lock:
             _feedback_modifiers.clear()
             client_enabled = False
-            if listener is not None:
-                listener.stop(); listener = None
+            old = listener
+    if old is not None:
+        from utils.hotkeys import retire_observer
+        if retire_observer(old):
+            with _client_state_lock, listener_lock:
+                if listener is old and not client_enabled:
+                    listener = None
     had_active_work = is_transcription_busy()
     if _dictation_controller is not None:
         _dictation_controller.shutdown()
@@ -1939,7 +1986,7 @@ def start_dictation_mode(mode: str) -> bool:
 
 def toggle_dictation_mute() -> bool:
     if _dictation_controller and _dictation_controller.busy():
-        muted = _dictation_controller.session.toggle_mute()
+        muted = _dictation_controller.toggle_mute()
         _clear_waveform_buffers()
         return muted
     return False

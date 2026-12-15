@@ -15,7 +15,8 @@ from app.audio_transport import RELEASE_VERSION, prepare_audio, self_test
 from app.stt_response import write_result
 
 
-def transcribe(input_path: Path, language: str, output_path: Path, *, session=None):
+def transcribe(input_path: Path, language: str, output_path: Path, *, session=None, local_gpu_only=False):
+    """Normal callers retain fallback; a release canary pins the GPU and never loads a paid key."""
     base = os.environ.get("CTRLSPEAK_GATEWAY_URL", "http://127.0.0.1:8765").rstrip("/")
     parsed = urlsplit(base)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
@@ -25,13 +26,14 @@ def transcribe(input_path: Path, language: str, output_path: Path, *, session=No
     if token:
         headers["Authorization"] = "Bearer " + token
     key_path = os.environ.get("CTRLSPEAK_OPENAI_KEY_FILE", "")
-    if key_path:
+    if key_path and not local_gpu_only:
         with Path(key_path).open("r", encoding="utf-8") as handle:
             key = handle.read(4097).strip()
         if not key or len(key) > 4096 or any(c.isspace() for c in key):
             raise ValueError("invalid OpenAI key file")
         headers["X-CtrlSpeak-OpenAI-Key"] = key
-    data = {"strategy": "ubuntu-gpu-preferred", "cleanup": "true"}
+    data = {"provider": "ubuntu-gpu-large-v3-turbo"} if local_gpu_only else {"strategy": "ubuntu-gpu-preferred"}
+    data["cleanup"] = "true"
     if language:
         data["allowed_languages"] = language
     owned_session = session is None

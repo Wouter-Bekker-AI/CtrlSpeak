@@ -9,7 +9,7 @@ import wave
 
 from utils.dictation_modes import DictationGestures, GestureAction
 from utils.dictation_runtime import DictationSession
-from utils.hotkeys import gesture_key_name
+from utils.hotkeys import gesture_key_name, held_windows_shortcuts, retire_observer, windows_hook_installed
 from utils.request_control import request_control
 
 
@@ -77,7 +77,19 @@ class DesktopDictationController:
         self._closed = False
         self._started = False
         self._preserve_gesture_cancel = False
+        self.resume_requested = threading.Event()
+        self.keyboard_fault = False
+        self._await_release = set()
+        self._paused_for_resume = False
         self.monitor = threading.Thread(target=self._monitor, name="CtrlSpeakDictationControls", daemon=True)
+
+    def _start_mouse(self):
+        from pynput import mouse
+        self.mouse = mouse.Listener(on_click=self._click, on_scroll=self._scroll,
+                                    **({"win32_event_filter": lambda msg, data: not (data.flags & 1)}
+                                       if sys.platform.startswith("win") else {}))
+        self.mouse.start()
+        self.mouse_ready = not self.resume_requested.is_set()
 
     def start(self):
         with self.lock:
@@ -87,21 +99,11 @@ class DesktopDictationController:
                 return
             self._started = True
         try:
-            from pynput import mouse
-            self.mouse = mouse.Listener(on_click=self._click, on_scroll=self._scroll,
-                                        **({"win32_event_filter": lambda msg, data: not (data.flags & 1)}
-                                           if sys.platform.startswith("win") else {}))
-            self.mouse.start()
-            self.mouse_ready = True
+            self._start_mouse()
         except Exception:
             self.mouse_ready = False
-            if self.mouse is not None:
-                try:
-                    self.mouse.stop()
-                    if self.mouse is not threading.current_thread():
-                        self.mouse.join(timeout=0.25)
-                except Exception:
-                    self.host.logger.warning("Could not finish closing a failed mouse observer")
+            if not retire_observer(self.mouse, timeout=.25):
+                self.host.logger.warning("Could not finish closing a failed mouse observer")
             self.host.logger.warning("Live dictation unavailable: physical mouse observer could not start")
         try:
             self.monitor.start()
@@ -126,15 +128,19 @@ class DesktopDictationController:
         return "hold" if self.hold_committed and self.host.recording else None
 
     def press(self, key):
-        if self._closed:
+        if self._closed or self.resume_requested.is_set() or self.keyboard_fault:
             return
         if self.sending.is_set() and not sys.platform.startswith("win"):
             return
-        self.host._observe_pynput_press(key)
         name = gesture_key_name(key)
         with self.lock:
-            if self._closed or not self.host.client_enabled:
+            if self._closed or not self.host.client_enabled or self.resume_requested.is_set():
                 return
+            if self._await_release:
+                if name in (self.gestures.primary_key, self.gestures.secondary_key):
+                    self._await_release.add(name)
+                return
+            self.host._observe_pynput_press(key)
             actions = self.gestures.press(name, mode=self._mode())
             if self.busy():
                 self.session.set_keys_held(True)
@@ -152,15 +158,18 @@ class DesktopDictationController:
             self._actions(actions)
 
     def release(self, key):
-        if self._closed:
+        if self._closed or self.resume_requested.is_set() or self.keyboard_fault:
             return
         if self.sending.is_set() and not sys.platform.startswith("win"):
             return
-        self.host._observe_pynput_release(key)
         name = gesture_key_name(key)
         with self.lock:
-            if self._closed:
+            if self._closed or self.resume_requested.is_set():
                 return
+            if name in self._await_release:
+                self._await_release.discard(name)
+                return
+            self.host._observe_pynput_release(key)
             actions = self.gestures.release(name, mode=self._mode())
             if self.busy():
                 self.session.set_keys_held(bool(self.gestures.keys_down))
@@ -211,7 +220,7 @@ class DesktopDictationController:
                 self.hold_committed = False
             elif action == GestureAction.TOGGLE_MUTE:
                 if self.busy():
-                    self.session.toggle_mute()
+                    self.toggle_mute()
                     self.host._clear_waveform_buffers()
             elif action == GestureAction.ABORT_HOLD:
                 self._abort_hold()
@@ -231,9 +240,22 @@ class DesktopDictationController:
         self.host._refresh_tray_menu()
         self.host.schedule_management_refresh()
 
+    def toggle_mute(self):
+        with self.lock:
+            if not self.busy():
+                return False
+            if self.resume_requested.is_set() or self.keyboard_fault or (
+                self.session.mode == "live" and not self.mouse_ready
+            ):
+                return self.session.muted
+            muted = self.session.toggle_mute()
+            if not muted:
+                self._paused_for_resume = False
+            return muted
+
     def start_mode(self, mode):
         with self.lock:
-            if self._closed:
+            if self._closed or self.resume_requested.is_set() or self.keyboard_fault:
                 return False
             if mode not in {"hands_free", "live"}:
                 raise ValueError("Unknown dictation mode")
@@ -256,6 +278,7 @@ class DesktopDictationController:
             self.host._hold_gesture_tentative = False
             self.host._prepare_ui_session_for_recording()
             self.finished_notified = False
+            self._paused_for_resume = False
             self.session = DictationSession(mode, capture=self._capture, transcribe=self._transcribe,
                                             deliver=self._deliver, target=desktop_target,
                                             changed=self._changed, level=self._level)
@@ -373,18 +396,16 @@ class DesktopDictationController:
         self.stop.set()
         self.cancel()
         self.mouse_ready = False
-        if self.mouse is not None:
-            try:
-                self.mouse.stop()
-            except Exception:
-                self.host.logger.warning("Could not stop the physical mouse observer")
+        mouse_done = retire_observer(self.mouse, timeout=max(0., deadline - time.monotonic()))
+        if not mouse_done:
+            self.host.logger.warning("Could not stop the physical mouse observer")
         session_done = True
         if self.session:
             session_done = self.session.done.wait(max(0.0, deadline - time.monotonic()))
-        threads = [self.monitor, self.mouse]
+        threads = [self.monitor]  # mouse already joined against this same deadline.
         if self.session:
             threads.extend((self.session.reader, self.session.worker))
-        remaining_owners = False
+        remaining_owners = not mouse_done
         for thread in threads:
             if thread is None:
                 continue
@@ -406,16 +427,93 @@ class DesktopDictationController:
             self.host.logger.warning("Continuous dictation is still releasing its workers")
         return complete
 
+    def _reset_input_after_gap(self):
+        with self.lock:
+            self.gestures.reset()
+            self._await_release.clear()
+            self.pending_start = None
+            self.hold_committed = self.provisional = False
+            self.host._feedback_modifiers.clear()
+            if self.host._feedback_coordinator is not None:
+                self.host._feedback_coordinator.forget_target()
+            if self.busy():
+                self.session.pause_for_input_recovery()
+                self._paused_for_resume = True
+            elif self.host.recording:
+                # Never turn an unobserved physical release into an upload.
+                self.host.cancel_active_transcription()
+            self.host._hold_gesture_tentative = False
+
+    def _recover_windows_observers(self):
+        """Runs on this controller's existing monitor, not Tk or a hook callback."""
+        previous = self.host.listener
+        try:
+            if self._closed or not self.host.client_enabled or previous is None:
+                return
+            self._reset_input_after_gap()
+            self.keyboard_fault = True
+            self.mouse_ready = False
+            # Don't hold any lifecycle/controller lock while a hook's callback
+            # may be unwinding. No new observer of that kind until join proves exit.
+            if not retire_observer(previous):
+                raise RuntimeError("Previous keyboard observer is still stopping")
+            replacement = self.host._replace_keyboard_after_resume(self, previous)
+            if replacement is None:
+                return
+            if not windows_hook_installed(replacement, self.stop):
+                retire_observer(replacement)
+                raise RuntimeError("New keyboard hook did not register")
+            self.keyboard_fault = False
+            if not retire_observer(self.mouse):
+                raise RuntimeError("Previous mouse observer is still stopping")
+            with self.lock:
+                if self._closed or not self.host.client_enabled:
+                    return
+                self.mouse = None
+                self._start_mouse()
+                new_mouse = self.mouse
+            if not windows_hook_installed(new_mouse, self.stop):
+                retire_observer(new_mouse)
+                raise RuntimeError("New mouse hook did not register")
+            with self.lock:
+                if self._closed or not self.host.client_enabled:
+                    return
+                self.mouse_ready = True
+            self.host.logger.info("Windows input observers rearmed after resume")
+        except Exception:
+            self.host.logger.exception("Windows input recovery failed")
+            if not self._closed and self.host.client_enabled:
+                self.host.notify("Input recovery did not finish. Use System → Stop client, then Start client. "
+                                 "If shortcuts remain unavailable, restart CtrlSpeak.")
+        finally:
+            with self.lock:
+                try:
+                    if not self._closed and self.host.client_enabled and not self.keyboard_fault:
+                        self._await_release = held_windows_shortcuts(self.gestures.primary_key, self.gestures.secondary_key)
+                except Exception:
+                    self.keyboard_fault = True
+                    self.host.logger.exception("Could not confirm shortcut key state after resume")
+                    self.host.notify("Shortcuts are paused. Use System → Stop client, then Start client.")
+                finally:
+                    self.resume_requested.clear()
+            self._changed()
+
     def _monitor(self):
         last = time.monotonic()
         next_target_poll = last
         while not self.stop.wait(0.02):
             try:
                 now = time.monotonic()
+                recovered = self.resume_requested.is_set()
+                if recovered:
+                    self._recover_windows_observers()
                 with self.lock:
-                    if now - last > 5:
-                        self.cancel()
-                        self.gestures.reset()
+                    if not recovered and now - last > 5:
+                        if sys.platform == "win32":
+                            self._reset_input_after_gap()
+                        else:
+                            self.cancel()
+                            self.gestures.reset()
                     last = now
                     self._actions(self.gestures.tick(mode=self._mode()))
                     if self.pending_start:
@@ -434,7 +532,11 @@ class DesktopDictationController:
                             # identity is a more expensive, bounded 10 Hz poll.
                             # Delivery independently rechecks its target per batch.
                             keyboard_observer = getattr(self.host, "listener", None)
-                            if keyboard_observer is not None and not keyboard_observer.is_alive():
+                            if self._paused_for_resume and session.muted:
+                                # A locked desktop is expected after wake. The mic
+                                # and delivery are already gated until explicit unmute.
+                                pass
+                            elif keyboard_observer is not None and not keyboard_observer.is_alive():
                                 self.mouse_ready = False
                                 session.abort()
                                 self.host.notify("Dictation stopped because its keyboard observer disconnected. Restart CtrlSpeak before dictating again.")
