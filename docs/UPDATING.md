@@ -1,5 +1,18 @@
 # Updating and releasing CtrlSpeak
 
+## 0.9.0 development status
+
+Aurora Glass is an unreleased branch candidate. The published stable release
+remains 0.8.8. A branch push is for review and CI only; it does not install
+0.9.0 or authorize a release tag, fleet deployment or client replacement.
+
+The PySide6/Qt Quick migration changes update presentation, not its trust or
+transaction model. The existing coordinator still owns discovery, transfer,
+verification and handoff. Qt controls must reflect its real state through
+queued GUI updates and must not enable installation from a source checkout.
+The candidate's [verification record](V0.9.0_RELEASE.md) is separate from the
+future signed-release workflow below.
+
 ## End-user update flow
 
 Use the tray's **Check for updates** or the control center's **Updates** page.
@@ -59,8 +72,8 @@ outside the executable and are not replaced. Transaction state is under
 2. Run the [test gates](TESTING.md) and the native Windows/Linux checks relevant
    to the change. Validate the tag before pushing:
    `python scripts/release.py check-version --tag v<version>`.
-3. Push reviewed source and create an immutable `v<version>` tag on the exact
-   tested commit. The tag starts the
+3. Push reviewed source. Only when release/deployment is explicitly in scope,
+   create an immutable `v<version>` tag on the exact tested commit. The tag starts the
    [signed release workflow](../.github/workflows/release.yml); it is not a
    dry run. Preflight the configured fleet and ensure rollback is available.
 4. CI builds natively, checks packaged health, generates and roundtrips

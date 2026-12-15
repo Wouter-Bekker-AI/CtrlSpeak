@@ -1,0 +1,239 @@
+"""Verify the real Aurora Qt Quick pages without audio, hooks or network calls."""
+from __future__ import annotations
+
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+PAGES = ("Capture", "Guide", "Transcription", "Routing", "Corrections", "Updates", "System")
+SIZES = ((1280, 820), (1000, 720))
+
+
+def _forbidden(*_args, **_kwargs):
+    raise AssertionError("Aurora UI verification must not capture audio or connect to a host")
+
+
+def _verify_startup(output: Path | None) -> dict:
+    """Follow main -> run_tray -> the normal queued Open control centre action."""
+    from utils import qt_gui as gui, qt_bridge, system, transcription_backend
+    import main as entry
+
+    stopped = threading.Event()
+    observed = {"listener_requested": False, "tray_run": False, "window_opened": False}
+    errors = []
+
+    def inspect_window():
+        try:
+            owner = gui.management_window
+            assert owner is not None and owner.window.isVisible()
+            assert owner.window.property("currentPage") == "Capture"
+            frame = owner.window.grabWindow()
+            assert not frame.isNull(), "Normal startup did not render a frame"
+            if output:
+                assert frame.save(str(output / "startup-capture.png"))
+            owner.close()
+            assert not owner.window.isVisible()
+            system.open_management_dialog(icon_holder[0], None)
+            gui.scheduler.after(150, inspect_reopen)
+            observed["window_opened"] = True
+        except Exception as exc:
+            errors.append(exc)
+            gui.application.quit()
+
+    def inspect_reopen():
+        try:
+            assert gui.management_window.window.isVisible(), "Tray callback did not reopen the same window"
+            observed["tray_reopened"] = True
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            gui.application.quit()
+
+    icon_holder = []
+
+    class QuietIcon:
+        def __init__(self, *_args, **_kwargs):
+            icon_holder.append(self)
+
+        def run(self):
+            observed["tray_run"] = True
+            system.open_management_dialog(self, None)
+            system.enqueue_management_task(lambda: gui.scheduler.after(250, inspect_window))
+            stopped.wait(25)
+
+        def stop(self):
+            stopped.set()
+
+        def update_menu(self):
+            pass
+
+    real_bridge_init = qt_bridge.AuroraBridge.__init__
+
+    def offline_bridge(self, *args, **kwargs):
+        kwargs["offline"] = True
+        return real_bridge_init(self, *args, **kwargs)
+
+    def quiet_listener():
+        observed["listener_requested"] = True
+
+    with ExitStack() as scope:
+        scope.enter_context(patch.dict(os.environ, {
+            "CTRLSPEAK_BACKEND": "api", "CTRLSPEAK_API_URL": "http://127.0.0.1:1",
+            "PYSTRAY_BACKEND": "dummy",
+        }))
+        import pystray
+        scope.enter_context(patch.object(pystray, "Icon", QuietIcon))
+        scope.enter_context(patch.object(qt_bridge.AuroraBridge, "__init__", offline_bridge))
+        scope.enter_context(patch.object(transcription_backend, "initialize_openai_api_key_from_secure_storage", lambda: False))
+        scope.enter_context(patch.object(system, "start_client_listener", quiet_listener))
+        scope.enter_context(patch.object(system, "record_audio", _forbidden))
+        scope.enter_context(patch.object(system, "on_press", _forbidden))
+        scope.enter_context(patch.object(system, "play_ui_cue", lambda *_args, **_kwargs: None))
+        try:
+            assert entry.main(["ctrlspeak"]) == 0, "Normal application startup failed"
+            if errors:
+                raise errors[0]
+            assert all(observed.values()) and observed.get("tray_reopened"), observed
+        finally:
+            stopped.set()
+            system.shutdown_all()
+            system.release_single_instance_lock()
+    return {"ok": True, "entry": "main.main -> system.run_tray -> Open control centre", **observed,
+            "scope": "Real startup and Qt rendering; native tray shell and microphone/hook adapters isolated"}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, help="Save native page screenshots and a JSON receipt here")
+    parser.add_argument("--keep-open", action="store_true", help="Keep the isolated, offline Capture window open after checks")
+    parser.add_argument("--startup-check", action="store_true", help="Check the normal main/tray entry in an isolated process")
+    args = parser.parse_args()
+    output = args.output_dir.resolve() if args.output_dir else None
+    if output:
+        output.mkdir(parents=True, exist_ok=True)
+
+    # Isolation must precede imports that configure logging or read settings.
+    with tempfile.TemporaryDirectory(prefix="ctrlspeak-aurora-check-") as profile, ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, {"APPDATA": profile, "XDG_CONFIG_HOME": profile}))
+        stack.enter_context(patch("socket.socket.connect", _forbidden))
+        stack.enter_context(patch("socket.socket.connect_ex", _forbidden))
+        stack.enter_context(patch("pyaudio.PyAudio", _forbidden))
+
+        from PySide6.QtCore import Qt, qInstallMessageHandler, qVersion
+        from PySide6.QtQuick import QQuickWindow
+        from PySide6.QtTest import QTest
+        from utils.config_paths import load_settings
+        from utils.qt_gui import ManagementWindow, ensure_management_ui_thread, get_application
+
+        messages = []
+        qml_errors = []
+
+        def message_handler(kind, context, message):
+            text = str(message)
+            messages.append(text)
+            if ".qml:" in text or any(part in text for part in (
+                "ReferenceError", "TypeError", "SyntaxError", "Binding loop",
+                "Unable to assign", "Cannot assign", "is not a type",
+                "is not installed", "failed to load component", "Error loading",
+                "Cannot open", "Cannot read property", "is not defined", "Required property",
+            )):
+                qml_errors.append(text)
+            print(text, file=sys.stderr)
+
+        previous = qInstallMessageHandler(message_handler)
+        stack.callback(qInstallMessageHandler, previous)
+        if args.startup_check:
+            receipt = _verify_startup(output)
+            assert not qml_errors, "Startup QML errors:\n" + "\n".join(qml_errors)
+            if output:
+                (output / "startup-verification.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps(receipt, sort_keys=True))
+            return 0
+        load_settings()
+        ensure_management_ui_thread()
+        app = get_application()
+        owner = ManagementWindow(icon=None, offline=True)
+        window = owner.window
+        try:
+            assert isinstance(window, QQuickWindow), "The normal management surface must be a Qt Quick window"
+            assert owner.engine.rootObjects(), "The real QML application did not create a root"
+            assert window.contentItem() is not None, "Qt Quick scene root is missing"
+            screenshot_names = []
+            for width, height in SIZES:
+                owner.bring_to_front()
+                assert QTest.qWaitForWindowExposed(window, 3000), "Native window was not exposed"
+                QTest.qWait(180)
+                window.resize(width, height)
+                for page in PAGES:
+                    assert window.setProperty("currentPage", page), "Main.qml must expose currentPage"
+                    owner.bridge.refresh()
+                    QTest.qWait(120)
+                    assert window.isVisible(), f"{page} unexpectedly hid the window"
+                    assert window.property("currentPage") == page, f"Navigation did not select {page}"
+                    assert (window.width(), window.height()) == (width, height), (
+                        f"Requested layout {width}x{height} was not applied: {window.width()}x{window.height()}"
+                    )
+                    frame = window.grabWindow()
+                    assert not frame.isNull(), f"{page} produced an empty native frame"
+                    assert frame.width() > 0 and frame.height() > 0
+                    if output:
+                        name = f"{page.lower()}-{width}x{height}.png"
+                        assert frame.save(str(output / name)), f"Unable to save {name}"
+                        screenshot_names.append(name)
+
+            window.setProperty("currentPage", "Capture")
+            owner.bring_to_front()
+            QTest.qWait(80)
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            QTest.qWait(80)
+            assert not window.isVisible(), "Escape must hide the management window"
+            owner.bring_to_front()
+            QTest.qWait(80)
+            assert window.isVisible(), "Hidden management window did not reopen"
+            owner.close()
+            QTest.qWait(80)
+            assert not window.isVisible(), "Close must hide the management window"
+            owner.bring_to_front()
+            QTest.qWait(80)
+            assert window.isVisible(), "Close/reopen created an unusable management window"
+            assert len(owner.engine.rootObjects()) == 1, "Reopening must reuse one management QML root"
+            assert not qml_errors, "QML errors:\n" + "\n".join(qml_errors)
+
+            startup = [sys.executable, str(Path(__file__).resolve()), "--startup-check"]
+            if output:
+                startup.extend(("--output-dir", str(output)))
+            subprocess.run(startup, cwd=ROOT, check=True, timeout=40)
+
+            receipt = {
+                "ok": True, "toolkit": "Qt Quick", "qt_version": qVersion(),
+                "platform": app.platformName(), "offline": True,
+                "pages": list(PAGES), "sizes": [list(size) for size in SIZES],
+                "qml_errors": qml_errors, "messages": messages,
+                "hide_reopen": True, "normal_startup": True, "screenshots": screenshot_names,
+                "scope": "Native pages and lifecycle only; no microphone, provider, physical key or Windows wake test",
+            }
+            if output:
+                (output / "aurora-verification.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps(receipt, sort_keys=True))
+            if args.keep_open:
+                window.resize(*SIZES[0])
+                owner.bring_to_front()
+                app.exec()
+            return 0
+        finally:
+            owner.dispose()
+            app.processEvents()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

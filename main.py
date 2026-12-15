@@ -77,6 +77,8 @@ def main(argv: list[str]) -> int:
             differential_updates = delta_self_test()
             keyboard_guide = guide_self_test()
             microphone_meter = microphone_meter_self_test()
+            from utils.qt_gui import presentation_self_test
+            presentation = presentation_self_test()
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(
                 json.dumps(
@@ -91,6 +93,7 @@ def main(argv: list[str]) -> int:
                         "differential_updates": differential_updates,
                         "keyboard_guide": keyboard_guide,
                         "microphone_meter": microphone_meter,
+                        "presentation": presentation,
                     },
                     sort_keys=True,
                 )

@@ -1,10 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Maintained cross-platform CtrlSpeak spec; its historical filename is stable."""
 import os
+import ssl
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, copy_metadata
 
 
 block_cipher = None
@@ -58,12 +59,27 @@ for pkg in (
 ):
     third_party_datas.extend(_collect_or_empty(collect_data_files, pkg))
 
+# Preserve Qt/PySide distribution metadata. Qt's supported
+# PyInstaller hooks collect its shared libraries, platform plugins and QML modules.
+for pkg in ('PySide6_Essentials', 'shiboken6'):
+    third_party_datas.extend(copy_metadata(pkg))
+
+# Some managed Python distributions load a companion CA policy file directly
+# from ssl.py. Preserve that runtime policy when freezing such an interpreter.
+runtime_ca_policy = Path(ssl.__file__).with_name('codex-rejected-cas.pem')
+if runtime_ca_policy.is_file():
+    third_party_datas.append((str(runtime_ca_policy), '.'))
+
 icon_name = 'icon.ico' if IS_WINDOWS else 'icon.png'
 asset_datas = [
     (str(PROJECT_ROOT / 'assets' / icon_name), 'assets'),
     (str(PROJECT_ROOT / 'assets' / 'test.wav'), 'assets'),
     (str(PROJECT_ROOT / 'assets' / 'fun_facts.txt'), 'assets'),
     (str(PROJECT_ROOT / 'assets' / 'TrueAI_Intro_Video.mp4'), 'assets'),
+    (str(PROJECT_ROOT / 'assets' / 'aurora'), 'assets/aurora'),
+    (str(PROJECT_ROOT / 'ui' / 'aurora'), 'ui/aurora'),
+    (str(PROJECT_ROOT / 'packaging' / 'THIRD_PARTY_NOTICES.md'), 'licenses'),
+    (str(PROJECT_ROOT / 'packaging' / 'licenses' / 'qt'), 'licenses/qt'),
 ]
 patch_tool_root = PROJECT_ROOT / '.codex-tools' / 'xdelta3' / ('windows' if IS_WINDOWS else 'linux')
 patch_tool = patch_tool_root / ('xdelta3.exe' if IS_WINDOWS else 'xdelta3')
@@ -78,6 +94,13 @@ for pkg in ('ctranslate2', 'ffpyplayer', 'faster_whisper', 'cryptography', 'av',
 binaries = _dedupe(third_party_binaries)
 
 common_hiddenimports = [
+    'PySide6.QtCore',
+    'PySide6.QtGui',
+    'PySide6.QtQml',
+    'PySide6.QtQuick',
+    'PySide6.QtQuickControls2',
+    'PySide6.QtWidgets',
+    'PySide6.QtSvg',
     'aiohttp',
     'aiodns',
     'pycares',
@@ -102,11 +125,12 @@ common_hiddenimports = [
     'utils.dictation_health',
     'utils.keyboard_guide',
     'utils.keyboard_guide_ui',
-    'utils.midnight_overlay',
-    'utils.midnight_signal_ui',
     'utils.ui_state',
     'utils.ui_preferences',
     'utils.ui_theme',
+    'utils.qt_gui',
+    'utils.qt_bridge',
+    'utils.qt_overlay',
     'utils.update_manager',
     'utils.update_helper',
     'utils.binary_delta',
@@ -121,7 +145,7 @@ if IS_WINDOWS:
         'utils.windows_input',
         'winsound',
     ]
-    excludes = ['astroid', 'bs4', 'utils.linux_input']
+    excludes = ['astroid', 'bs4', 'utils.linux_input', 'PyQt5', 'PyQt6', 'PySide2']
 else:
     platform_hiddenimports = [
         'pystray._appindicator',
@@ -133,7 +157,7 @@ else:
         'utils.hotkeys',
         'utils.linux_input',
     ]
-    excludes = ['astroid', 'bs4', 'utils.windows_input']
+    excludes = ['astroid', 'bs4', 'utils.windows_input', 'PyQt5', 'PyQt6', 'PySide2']
 
 a = Analysis(
     [str(PROJECT_ROOT / 'main.py')],

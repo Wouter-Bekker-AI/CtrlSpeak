@@ -2,7 +2,7 @@ name: CtrlSpeak tests
 
 on:
   push:
-    branches: [stable, v0.7, 'codex/lossless-transport-*', 'codex/safe-dictation-*', 'codex/reliability-*', 'codex/dictation-modes-*', 'codex/differential-updates-*', 'codex/keyboard-guide-*', 'codex/mic-level-*', 'codex/cleanup-*', 'codex/control-centre-*', 'codex/resume-*']
+    branches: [stable, v0.7, 'codex/lossless-transport-*', 'codex/safe-dictation-*', 'codex/reliability-*', 'codex/dictation-modes-*', 'codex/differential-updates-*', 'codex/keyboard-guide-*', 'codex/mic-level-*', 'codex/cleanup-*', 'codex/control-centre-*', 'codex/resume-*', 'codex/aurora-glass-*']
   pull_request:
     branches: [stable, v0.7]
 
@@ -28,7 +28,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-tk portaudio19-dev libportaudio2 xclip libx11-6 libxtst6 libxinerama1 libxrandr2 libxi6 xvfb
+          sudo apt-get install -y python3-tk portaudio19-dev libportaudio2 xclip libx11-6 libxtst6 libxinerama1 libxrandr2 libxi6 xvfb libegl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0
 
       - name: Install Python dependencies
         run: |
@@ -48,23 +48,81 @@ jobs:
 
       - name: Native Windows UI smoke checks
         if: runner.os == 'Windows'
+        env:
+          QT_QUICK_BACKEND: software
         run: |
-          python scripts/preview_keyboard_guide.py --verify
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/verify_microphone_meter.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/verify_control_centre.py
+          python scripts/verify_aurora.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/verify_windows_resume.py
         timeout-minutes: 2
 
       - name: Native Linux UI smoke checks
         if: runner.os == 'Linux'
+        env:
+          QT_QUICK_BACKEND: software
         run: |
-          xvfb-run -a python scripts/preview_keyboard_guide.py --verify
-          xvfb-run -a python scripts/verify_microphone_meter.py
-          xvfb-run -a python scripts/verify_control_centre.py
+          xvfb-run -a python scripts/verify_aurora.py
         timeout-minutes: 2
+
+      - name: Build Aurora feature-branch candidate
+        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-')
+        run: python -m utils.build_exe
+        timeout-minutes: 15
+
+      - name: Verify packaged Aurora candidate
+        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-')
+        shell: bash
+        env:
+          QT_QUICK_BACKEND: software
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+          from utils.version import APP_VERSION
+
+          binary = (Path('dist') / ('CtrlSpeak.exe' if os.name == 'nt' else 'CtrlSpeak')).resolve()
+          receipt = Path(os.environ['RUNNER_TEMP']) / 'ctrlspeak-candidate-health.json'
+          with tempfile.TemporaryDirectory(prefix='ctrlspeak-package-check-') as profile:
+              env = dict(os.environ, APPDATA=profile, XDG_CONFIG_HOME=profile)
+              version = subprocess.run([str(binary), '--version'], env=env, capture_output=True, text=True, timeout=90, check=True)
+              # Windows GUI-subsystem builds do not always expose stdout.
+              if version.stdout.strip():
+                  assert version.stdout.strip() == APP_VERSION, version.stdout
+              subprocess.run([str(binary), '--health-check-file', str(receipt)], env=env, timeout=90, check=True)
+          health = json.loads(receipt.read_text(encoding='utf-8'))
+          assert health['product'] == 'ctrlspeak' and health['version'] == APP_VERSION and health['frozen'] is True
+          assert health['audio_transport']['bit_perfect'] is True
+          transport = health['request_transport']
+          assert transport['ok'] and transport['async_dns'] and transport['cancellable_http']
+          modes = health['dictation_modes']
+          assert modes['ok'] and modes['pcm_bit_perfect'] and modes['mute_capture_gate'] and modes['delivery_epoch_guard'] and modes['stable_key_identity']
+          delta = health['differential_updates']
+          assert delta['ok'] and delta['byte_identical']
+          guide = health['keyboard_guide']
+          assert guide['ok'] and guide['simulation_only'] and guide['modes'] == 3
+          meter = health['microphone_meter']
+          assert meter['ok'] and meter['default_scale'] == '0-100' and meter['dbfs_optional']
+          presentation = health['presentation']
+          assert presentation['ok'] and presentation['qml_loaded'] and presentation['toolkit'] == 'Qt Quick'
+          if os.name == 'nt':
+              assert transport['event_loop'] == 'ProactorEventLoop'
+          print(json.dumps(health, sort_keys=True))
+          PY
+        timeout-minutes: 4
+
+      - name: Keep Aurora candidate verification artifacts
+        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-')
+        uses: actions/upload-artifact@v4
+        with:
+          name: aurora-candidate-${{ runner.os }}-python312
+          path: |
+            dist/CtrlSpeak*
+            ${{ runner.temp }}/ctrlspeak-candidate-health.json
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Check diff whitespace
         run: git diff --check

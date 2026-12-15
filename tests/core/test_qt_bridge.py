@@ -1,0 +1,417 @@
+"""Contracts at the real Qt/QML boundary, without audio or network access."""
+from __future__ import annotations
+
+from dataclasses import replace
+import os
+from pathlib import Path
+import threading
+import time
+from types import SimpleNamespace
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import QCoreApplication, QThread
+from PySide6.QtWidgets import QApplication
+
+from utils import config_paths
+from utils import qt_bridge as module
+from utils.transcription_backend import BackendConfig
+from utils.ui_state import TranscriptionUiSession
+from utils.update_manager import UpdateEvent
+
+pytestmark = pytest.mark.core_headless
+
+
+class Coordinator:
+    def __init__(self):
+        self.listeners = []
+        self.checks = 0
+        self.downloads = []
+        self.cancelled = False
+
+    def add_listener(self, listener):
+        self.listeners.append(listener)
+
+    def remove_listener(self, listener):
+        self.listeners.remove(listener)
+
+    def snapshot(self):
+        return UpdateEvent(0, "idle", "Not checked")
+
+    def check_async(self):
+        self.checks += 1
+
+    def download_async(self, **kwargs):
+        self.downloads.append(kwargs)
+
+    def cancel(self):
+        self.cancelled = True
+
+
+@pytest.fixture(scope="module")
+def qt_app():
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+@pytest.fixture
+def bridge(monkeypatch, qt_app):
+    config = BackendConfig("api", "https://gateway.example", "gateway-secret", "disabled")
+    monkeypatch.setattr(module, "get_backend_config", lambda: config)
+    monkeypatch.setattr(module, "get_runtime_backend_config", lambda: config)
+    monkeypatch.setattr(module, "get_session_openai_api_key", lambda: "openai-secret")
+    monkeypatch.setattr(module, "secure_storage_available", lambda: False)
+    monkeypatch.setattr(module, "classify_runtime", lambda: "source_checkout")
+    monkeypatch.setattr(module, "latest_completed_transfer", lambda: None)
+    sysmod = SimpleNamespace(
+        transcription_ui_session=TranscriptionUiSession(), get_dictation_status=lambda: {},
+        has_failed_recording=lambda: False, failed_recording_status=lambda: "",
+        can_retry_failed_recording=lambda: False, has_last_transcript=lambda: True,
+        is_transcription_busy=lambda: False, client_enabled=False,
+        get_input_device_preference=lambda: None,
+        list_input_audio_devices=lambda: [("USB Microphone", "USB Microphone · host")],
+        set_input_device_preference=lambda name: None,
+        begin_update_handoff=lambda: True, end_update_handoff=lambda: None,
+    )
+    instance = module.AuroraBridge(system_module=sysmod, coordinator=Coordinator(), start_timer=False)
+    yield instance
+    instance.close()
+    qt_app.processEvents()
+
+
+def drain_until(predicate, app, timeout=2):
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(.005)
+    assert predicate(), "Qt worker result did not arrive"
+
+
+def test_state_is_public_copy_and_contains_no_credentials_or_transcript(bridge):
+    state = bridge.state
+    assert state["apiTokenPresent"] is True
+    assert state["openaiKeyPresent"] is True
+    assert "gateway-secret" not in repr(state)
+    assert "openai-secret" not in repr(state)
+    assert "apiToken" not in state and "openaiApiKey" not in state
+    assert "lastText" not in state
+    state["microphones"].append("changed externally")
+    assert "changed externally" not in bridge.state["microphones"]
+
+
+def test_stopped_client_idle_is_not_presented_as_ready(bridge):
+    assert bridge.state["clientEnabled"] is False
+    assert bridge.state["title"] == "Microphone shortcuts are off"
+    assert "Start the client in System" in bridge.state["detail"]
+    assert bridge.state["readinessLabel"] == "SHORTCUTS OFF"
+    bridge.system.client_enabled = True
+    bridge.poll()
+    assert bridge.state["title"] == "Ready to dictate"
+    assert bridge.state["readinessLabel"] == "READY"
+
+
+def test_stopped_client_does_not_replace_error_or_held_text_status(bridge):
+    bridge.system.transcription_ui_session.begin_recording()
+    bridge.system.transcription_ui_session.fail("providers_exhausted")
+    bridge.poll()
+    assert bridge.state["phase"] == "error"
+    assert bridge.state["title"] != "Microphone shortcuts are off"
+    bridge.system.transcription_ui_session.reset()
+    bridge.system.get_dictation_status = lambda: {"mode": "live", "active": False, "pending_count": 2}
+    bridge.poll()
+    assert bridge.state["pendingCount"] == 2
+    assert bridge.state["title"] != "Microphone shortcuts are off"
+
+
+def test_worker_result_is_queued_until_qt_event_delivery(bridge, qt_app):
+    observed = []
+    bridge.stateChanged.connect(lambda: observed.append(QThread.currentThread()))
+    bridge.refreshMicrophones()
+    assert bridge.state["microphones"] == [module.DEFAULT_MICROPHONE]
+    drain_until(lambda: len(bridge.state["microphones"]) == 2, qt_app)
+    assert all(thread == bridge.thread() for thread in observed)
+    errors = []
+    def illegal_write():
+        try:
+            bridge._publish(title="Unsafe")
+        except RuntimeError as error:
+            errors.append(str(error))
+    thread = threading.Thread(target=illegal_write)
+    thread.start()
+    thread.join()
+    assert errors and bridge.state["title"] != "Unsafe"
+
+
+def test_stale_capability_result_cannot_repopulate_new_config(bridge):
+    config = module.get_backend_config()
+    bridge._generation["capabilities"] = 4
+    bridge._invalidate_config()
+    bridge._finish_job(("capabilities", 4, 0, (config, {"providers": []}, 2), False))
+    assert bridge.state["providerProfiles"] == []
+    assert "Settings changed" in bridge.state["capabilitiesStatus"]
+
+
+def test_preferences_roll_back_on_save_failure(bridge, monkeypatch):
+    config_paths.settings["reduced_motion"] = False
+    monkeypatch.setattr(config_paths, "save_settings", lambda: False)
+    bridge.savePreferences({"reducedMotion": True})
+    assert config_paths.settings["reduced_motion"] is False
+    assert bridge.state["reducedMotion"] is False
+    assert "restored" in bridge.state["preferencesStatus"]
+
+
+def test_shortcuts_delegate_runtime_validation_and_guide_changes(bridge):
+    calls = []
+    def configure(primary, secondary):
+        calls.append((primary, secondary))
+        config_paths.settings.update(dictation_primary_key=primary, dictation_secondary_key=secondary)
+    bridge.system.configure_dictation_keys = configure
+    bridge.savePreferences({"primaryKey": "F8", "secondaryKey": "F9"})
+    assert calls == [("f8", "f9")]
+    bridge.selectGuide("live")
+    assert "F8" in bridge.state["guideLesson"]["shortcut"]
+    assert bridge.state["guideLesson"]["mode"] == "live"
+
+
+def test_enabling_live_requires_explicit_confirmation_and_windows(bridge, monkeypatch):
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    monkeypatch.setattr(config_paths, "save_settings", lambda: True)
+    bridge._read_preferences()
+    requested = []
+    bridge.requestAction.connect(requested.append)
+    bridge.savePreferences({"liveEnabled": True})
+    assert requested == ["confirm:enableLive"]
+    assert config_paths.settings["dictation_live_enabled"] is False
+    bridge.confirmAction("enableLive")
+    assert config_paths.settings["dictation_live_enabled"] is True
+    assert bridge.state["liveEnabled"] is True
+
+
+def test_start_is_delegated_for_focus_delay_instead_of_capturing(bridge):
+    requested = []
+    bridge.requestAction.connect(requested.append)
+    bridge.action("startHandsFree")
+    bridge.action("startLive")
+    assert requested == ["startHandsFree", "startLive"]
+
+
+def test_backend_omitted_secrets_preserve_existing_and_errors_do_not_echo(bridge, monkeypatch):
+    saved = []
+    monkeypatch.setattr(module, "save_backend_config", lambda **fields: saved.append(fields) or module.get_backend_config())
+    persisted = []
+    monkeypatch.setattr(module, "persist_openai_api_key", lambda *args, **kwargs: persisted.append((args, kwargs)))
+    bridge.saveBackend({"providerStrategy": "openai-only"})
+    assert saved[0]["api_token"] == "gateway-secret"
+    assert not persisted
+    def fail(**kwargs):
+        raise ValueError("raw exception contains gateway-secret and openai-secret")
+    monkeypatch.setattr(module, "save_backend_config", fail)
+    bridge.saveBackend({"apiToken": "replacement-secret"})
+    assert "secret" not in bridge.state["preferencesStatus"]
+
+
+def test_backend_unrelated_save_preserves_gpu_cleanup_and_formatting(bridge, monkeypatch):
+    current = replace(module.get_backend_config(), gpu_cleanup_enabled=True, gpu_cleanup_preserve_formatting=True)
+    monkeypatch.setattr(module, "get_backend_config", lambda: current)
+    monkeypatch.setattr(module, "get_runtime_backend_config", lambda: current)
+    saved = []
+    monkeypatch.setattr(module, "save_backend_config", lambda **fields: saved.append(fields) or current)
+    bridge.saveBackend({"providerStrategy": "ubuntu-gpu-only", "outputLanguages": ["en", "nl"]})
+    assert saved[0]["gpu_cleanup_enabled"] is True
+    assert saved[0]["gpu_cleanup_preserve_formatting"] is True
+    assert saved[0]["allowed_output_languages"] == ["en", "nl"]
+    assert saved[0]["provider_strategy"] == "ubuntu-gpu-only"
+    bridge.saveBackend({"gpuCleanupEnabled": False, "gpuCleanupPreserveFormatting": False})
+    assert saved[1]["gpu_cleanup_enabled"] is False
+    assert saved[1]["gpu_cleanup_preserve_formatting"] is False
+
+
+def test_microphone_preference_rolls_back_when_storage_fails(bridge, monkeypatch):
+    bridge._microphones["USB"] = "USB input device"
+    config_paths.settings["input_device"] = None
+    monkeypatch.setattr(config_paths, "save_settings", lambda: False)
+    bridge.savePreferences({"microphone": "USB"})
+    assert config_paths.settings["input_device"] is None
+    assert bridge.state["microphone"] == module.DEFAULT_MICROPHONE
+
+
+def test_corrections_target_active_gateway_after_saving_new_backend(bridge, monkeypatch, qt_app):
+    active = module.get_runtime_backend_config()
+    saved = replace(active, api_url="https://saved-but-inactive.example", api_token="different-secret")
+    monkeypatch.setattr(module, "get_backend_config", lambda: saved)
+    requested = []
+    class Client:
+        def __init__(self, config, **kwargs):
+            requested.append(config)
+        def list_corrections(self):
+            return []
+    bridge._client_factory = Client
+    bridge._read_backend()
+    bridge.refreshCorrections()
+    drain_until(lambda: not bridge.state["correctionsBusy"], qt_app)
+    assert requested == [active]
+    assert "gateway.example" in bridge.state["correctionsGatewayLabel"]
+    assert "Saved backend changes" in bridge.state["correctionsGatewayLabel"]
+    assert "different-secret" not in repr(bridge.state)
+
+
+def test_confirmation_cannot_execute_after_backend_invalidation(bridge):
+    accepted = []
+    bridge._ask("test", "Confirm", "Message", lambda: accepted.append(True))
+    bridge._invalidate_config()
+    bridge.confirmAction("test")
+    assert not accepted
+
+
+def test_signed_update_is_observed_but_source_checkout_cannot_install(bridge):
+    release = SimpleNamespace(version="0.9.1", notes="Release notes", release_url="https://github.com/example/release")
+    bridge._apply_update(UpdateEvent(3, "available", "Verified", release=release))
+    assert bridge.state["updateVersion"] == "0.9.1"
+    assert bridge.state["updateCanDownload"] is False
+    assert bridge.state["updateCanInstall"] is False
+    bridge.action("downloadUpdate")
+    assert not bridge._coordinator.downloads
+    bridge._apply_update(UpdateEvent(2, "failed", "Old failure"))
+    assert bridge.state["updateState"] == "available"
+
+
+def test_verified_download_waits_for_confirmation_and_exact_generation(bridge):
+    bridge._update_runtime = "packaged_user_writable"
+    release = SimpleNamespace(version="0.9.1", notes="Release notes", release_url="https://github.com/example/release", transfer_description="Full application download", download_size=1024)
+    bridge._apply_update(UpdateEvent(3, "available", "Verified", release=release))
+    bridge.action("downloadUpdate")
+    assert not bridge._coordinator.downloads
+    bridge.confirmAction("downloadUpdate")
+    assert bridge._coordinator.downloads == [{"installation_path": Path(module.sys.executable)}]
+    bridge.action("downloadUpdate")
+    bridge._apply_update(UpdateEvent(4, "checking", "Checking"))
+    bridge.confirmAction("downloadUpdate")
+    assert len(bridge._coordinator.downloads) == 1
+
+
+def prepare_install_state(bridge):
+    bridge._update_runtime = "packaged_user_writable"
+    release = SimpleNamespace(version="0.9.1", notes="Release notes", release_url="https://github.com/example/release")
+    transaction = SimpleNamespace(transaction_id="verified-test-transaction")
+    bridge._apply_update(UpdateEvent(5, "ready_to_install", "Verified update ready", release=release, transaction=transaction))
+    return transaction
+
+
+def test_install_hashing_runs_in_worker_and_success_survives_epoch_changes(bridge, monkeypatch, qt_app):
+    from utils import update_helper
+    transaction = prepare_install_state(bridge)
+    entered, finish = threading.Event(), threading.Event()
+    threads, requests = [], []
+    def handoff(received):
+        assert received is transaction
+        threads.append(threading.get_ident())
+        entered.set()
+        assert finish.wait(2)
+        return 12345
+    monkeypatch.setattr(update_helper, "prepare_update_handoff", handoff)
+    bridge.requestAction.connect(requests.append)
+    bridge.action("installUpdate")
+    assert requests == ["confirm:installUpdate"]
+    assert not entered.is_set()
+    bridge.confirmAction("installUpdate")
+    assert entered.wait(1)
+    assert threads == [threads[0]] and threads[0] != threading.get_ident()
+    assert bridge.state["updateBusy"] is True
+    assert bridge.state["captureBusy"] is True
+    assert bridge.state["updateCanInstall"] is False
+    for action in ("installUpdate", "checkUpdates", "cancelUpdate", "startHandsFree"):
+        bridge.action(action)
+    assert requests == ["confirm:installUpdate"]
+    assert bridge._coordinator.checks == 0 and bridge._coordinator.cancelled is False
+    # Backend saves and later coordinator notifications cannot orphan a helper.
+    bridge._invalidate_config()
+    bridge._apply_update(UpdateEvent(6, "checking", "Another notification"))
+    assert bridge.state["updateBusy"] is True
+    finish.set()
+    drain_until(lambda: requests[-1] == "updateShutdown", qt_app)
+    assert requests.count("updateShutdown") == 1
+
+
+def test_handoff_failure_restores_retry_without_exposing_raw_exception(bridge, monkeypatch, qt_app):
+    from utils import update_helper
+    prepare_install_state(bridge)
+    def fail(_transaction):
+        raise OSError("secret-token private exception details")
+    monkeypatch.setattr(update_helper, "prepare_update_handoff", fail)
+    gate_releases = []
+    bridge.system.end_update_handoff = lambda: gate_releases.append(True)
+    requests = []
+    bridge.requestAction.connect(requests.append)
+    bridge.action("installUpdate")
+    bridge.confirmAction("installUpdate")
+    drain_until(lambda: not bridge._update_handoff_pending, qt_app)
+    assert bridge.state["updateCanInstall"] is True
+    assert bridge.state["updateBusy"] is False
+    assert "could not be prepared" in bridge.state["updateStatus"]
+    assert "secret" not in bridge.state["updateStatus"]
+    assert "updateShutdown" not in requests
+    assert gate_releases == [True]
+
+
+def test_install_respects_atomic_runtime_gate(bridge, monkeypatch):
+    from utils import update_helper
+    prepare_install_state(bridge)
+    bridge.system.begin_update_handoff = lambda: False
+    called = []
+    monkeypatch.setattr(update_helper, "prepare_update_handoff", lambda _transaction: called.append(True))
+    bridge.action("installUpdate")
+    bridge.confirmAction("installUpdate")
+    assert called == []
+    assert bridge._update_handoff_pending is False
+    assert "Finish or cancel" in bridge.state["preferencesStatus"]
+
+
+def test_successful_handoff_is_not_dropped_after_bridge_close(bridge):
+    requests = []
+    bridge.requestAction.connect(requests.append)
+    bridge._update_handoff_pending = True
+    bridge.close()
+    bridge._finish_job(("updateHandoff", 5, None, 12345, False))
+    assert requests == ["updateShutdown"]
+
+
+def test_close_detaches_update_listener_and_ignores_delayed_results(bridge):
+    before = bridge.state
+    bridge.close()
+    assert bridge._coordinator.listeners == []
+    bridge._apply_update(UpdateEvent(9, "failed", "late error"))
+    bridge._finish_job(("microphones", 0, None, [("Late mic", "Late mic")], False))
+    assert bridge.state == before
+
+
+def test_offline_construction_and_refresh_never_start_io(bridge, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unexpected external I/O")
+    bridge._offline = True
+    bridge.system.list_input_audio_devices = forbidden
+    bridge._client_factory = forbidden
+    bridge.refreshMicrophones()
+    bridge.refreshCapabilities()
+    bridge.refreshCorrections()
+    bridge.action("checkUpdates")
+    bridge.refresh()
+    assert bridge._coordinator.checks == 0
+
+
+def test_offline_health_does_not_require_valid_user_backend(bridge, monkeypatch):
+    def invalid_config():
+        raise ValueError("user settings are not loaded")
+    monkeypatch.setattr(module, "get_backend_config", invalid_config)
+    config_paths.settings.clear()
+    offline = module.AuroraBridge(system_module=bridge.system, coordinator=Coordinator(), start_timer=False, offline=True)
+    try:
+        assert offline.state["backend"] == "bundled"
+        assert offline.state["apiTokenPresent"] is False
+        assert offline.state["offlinePresentation"] is True
+        assert offline.state["clientEnabled"] is True
+        assert offline.state["title"] == "Ready to dictate"
+        offline.savePreferences({"reducedMotion": True})
+        assert config_paths.settings == {}
+    finally:
+        offline.close()

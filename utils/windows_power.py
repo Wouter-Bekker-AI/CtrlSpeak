@@ -1,8 +1,8 @@
-"""Suspend/resume notification for the tray client, even with its Tk root hidden.
+"""Suspend/resume notification for the tray client, even with its management window hidden.
 
-Own a tiny invisible Win32 window on Tk's message-pump thread. Do not
-subclass Tk's own HWND: its wrapper can change independently of the tray.
-No Tk, keyboard, network, or blocking work runs in the native callback.
+Own a tiny invisible Win32 window on the GUI main message-pump thread. Do not
+subclass the toolkit's own HWND: its wrapper can change independently of the tray.
+No GUI, keyboard, network, or blocking work runs in the native callback.
 """
 from __future__ import annotations
 

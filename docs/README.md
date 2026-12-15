@@ -15,8 +15,10 @@ verified at that version, not instructions to redeploy those versions.
 | Update, publish, verify or roll back a release | [Update and release guide](UPDATING.md) |
 | See what changed in each version | [Changelog](../CHANGELOG.md) |
 
-The current release record is [0.8.8](V0.8.8_RELEASE.md).
-The design rationale for the desktop is preserved in the
+The current published release record is [0.8.8](V0.8.8_RELEASE.md).
+The [0.9.0 Aurora Glass candidate](V0.9.0_RELEASE.md) describes the approved
+Qt Quick migration and its verification status; it is not a published update.
+Earlier design rationale is preserved in the
 [Midnight Signal record](V0.7_MIDNIGHT_SIGNAL_RELEASE.md) and the
-[Handy investigation](HANDY_PROJECT_LESSONS.md). Use the latest API and
+[Handy investigation](HANDY_PROJECT_LESSONS.md). Use the current API and
 update guides, not old release handoff commands, for ongoing operations.

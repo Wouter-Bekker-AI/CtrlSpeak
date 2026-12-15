@@ -1,3 +1,27 @@
+# Qt for Python and Qt Quick
+
+Aurora Glass uses unmodified Qt 6.8.3 and PySide6 6.8.3 shared libraries from
+the Qt Project's official `PySide6-Essentials` wheels. Essentials contains the
+Qt Quick, Controls, Widgets and SVG modules used by this interface; unrelated
+Addons are not a runtime dependency. These components remain under their
+upstream licenses, including LGPL-3.0-only; CtrlSpeak's license does not
+replace them. Copyright belongs to The Qt Company Ltd. and the respective
+upstream contributors. The LGPLv3 and corresponding GPLv3 texts are included
+under `licenses/qt` in the application bundle and `packaging/licenses/qt` in
+source.
+
+- Qt source for this version: https://code.qt.io/cgit/qt/qtbase.git/?h=v6.8.3
+- Qt Quick/QML source: https://code.qt.io/cgit/qt/qtdeclarative.git/?h=v6.8.3
+- PySide/Shiboken source: https://code.qt.io/cgit/pyside/pyside-setup.git/?h=v6.8.3
+- Upstream module and third-party notices: https://doc.qt.io/qt-6.8/licenses.html
+- Qt for Python licensing: https://doc.qt.io/qtforpython-6/licenses.html
+
+The source distribution includes the build specification and dependencies;
+the application can be rebuilt with a compatible modified Qt/PySide library.
+These libraries are dynamically loaded, not statically linked into CtrlSpeak.
+Nothing in CtrlSpeak's terms restricts modification of these libraries or
+reverse engineering to debug those modifications.
+
 # Differential-update tool
 
 CtrlSpeak includes an unmodified Xdelta 3.2.2 executable by Joshua MacDonald,

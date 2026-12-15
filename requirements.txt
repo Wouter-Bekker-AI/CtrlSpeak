@@ -9,6 +9,9 @@ ffpyplayer
 huggingface-hub
 numpy
 Pillow
+# Includes the PySide6 Qt Quick/Widgets runtime without unrelated Addons.
+# x86-64 wheels support glibc 2.28+, including Ubuntu 22.04 release hosts.
+PySide6-Essentials==6.8.3
 pyautogui
 pyaudio
 pyinstaller

@@ -20,9 +20,11 @@
 - Every module must obtain loggers through `utils.config_paths.get_logger`. This seeds a rotating file handler under the platform CtrlSpeak config directory and wires global logging so warnings and exceptions are persisted. Never replace the logger wiring or redirect logs elsewhere.【F:utils/config_paths.py†L127-L163】
 - When errors occur (I/O, GUI, CUDA, networking, etc.), catch the exception and log via the project logger so the failure is captured in AppData. Existing code uses `logger.exception(...)` as the pattern—follow it for new code paths.【F:utils/config_paths.py†L73-L81】【F:utils/system.py†L781-L788】【F:utils/models.py†L62-L83】
 
-## Tkinter and UI threading
-- The hidden Tk root and all GUI windows are created on the **main thread** by `_initialize_management_ui_on_main_thread`. Do not create additional Tk roots or run `mainloop` outside the main thread.【F:utils/gui.py†L807-L870】
-- Background threads may request UI work only through the management queue helpers (for example `_call_on_management_ui`). Direct Tk calls from worker threads are forbidden, and `pump_management_events_once` enforces that by raising if called off-thread.【F:utils/gui.py†L780-L899】
+## Desktop UI ownership and threading
+- The approved 0.9.0 Aurora Glass migration replaces the Tk management interface with **PySide6 and Qt Quick**. One `QApplication` owns the desktop UI and its QML views on the **main thread**. Modal setup/confirmation dialogs share that Qt owner. Do not create a competing toolkit event loop, put GUI ownership on a worker thread or retain a Tk management-window fallback.
+- Background threads may request UI work only through queued signals or the management dispatcher. Window creation, widget/property mutation and overlay updates run on the GUI owner thread. Preserve generation checks so late worker results cannot overwrite current state.
+- The existing isolated Tk/X11 clipboard adapter is a compatibility implementation for clipboard restoration, not another management UI. It must remain withdrawn, process only its owned clipboard transaction and clean up its resources. Replacing that adapter is separate work and must preserve the X11 insertion contract below.
+- GUI initialization remains separate from maintenance, version and headless health commands. A missing graphical session must not prevent those commands from reporting their result.
 
 ## Mode selection and preference persistence
 - `DEFAULT_SETTINGS` codifies first-run behavior: mode unset, device preference `cpu`, and Whisper model `small`. Keep these defaults intact to ensure safe startup on machines without GPU support.【F:utils/config_paths.py†L19-L28】
@@ -60,7 +62,7 @@
 
 - Standard CtrlSpeak trusts only the hard-coded `Wouter-Bekker-AI/CtrlSpeak` stable channel, product `ctrlspeak`, variant `standard`, and embedded Ed25519 public key. These are not user-editable settings.
 - Never install from a tag alone, a loosely matched filename, an unsigned manifest, an invalid signature, an unexpected redirect, a wrong product/platform/architecture, or a size/hash mismatch.
-- Network, download, hashing, and update discovery run off the Tk thread. UI changes return through the management queue and stale worker generations are ignored.
+- Network, download, hashing, and update discovery run off the GUI owner thread. UI changes return through queued dispatch and stale worker generations are ignored.
 - Source checkouts are informational only. The GUI must never run Git or overwrite source with a packaged executable.
 - The external helper must wait for the current process to exit, preserve a verified old executable, replace atomically, demand a matching new-process health receipt, and roll back on launch/health failure.
 - Update journals, partials, backups, health markers, and updater logs live under the platform CtrlSpeak data directory. API tokens, transcripts, clipboard content, cookies, and signing secrets never enter updater logs.

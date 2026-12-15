@@ -28,7 +28,11 @@ def test_v07_pyinstaller_spec_uses_stable_artifact_and_platform_adapters() -> No
     assert "utils.ui_state" in spec
     assert "utils.audio_cues" in spec
     assert "loading.wav" not in spec  # the active cues are synthesized
-    assert "utils.midnight_overlay" in spec
+    assert "utils.qt_overlay" in spec
+    assert "utils.qt_gui" in spec
+    assert "utils.qt_bridge" in spec
+    assert "PySide6.QtQuick" in spec
+    assert "ui' / 'aurora" in spec
     assert "utils.ui_theme" in spec
     assert "'winsound'" in spec
     assert "cryptography" in spec

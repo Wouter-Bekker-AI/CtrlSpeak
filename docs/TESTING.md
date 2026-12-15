@@ -5,6 +5,45 @@ environment with `requirements-dev.txt` installed. The required core suite
 is headless and performs no model
 download, desktop installation, service operation, or firewall change.
 
+## Aurora Glass candidate checks
+
+0.9.0 uses PySide6 and Qt Quick for the desktop. Test the actual Qt entry path,
+Python bridge and QML windows, rather than treating legacy Tk construction as
+proof that Aurora works. Use a temporary profile, fake controller/provider
+responses and no real microphone or global hooks for automated GUI checks.
+
+Check that one main-thread Qt application owns all windows, worker results use
+queued dispatch, stale generations are ignored, and closing or hiding a panel
+does not stop dictation. Exercise Capture, Guide, Transcription, Routing,
+Corrections, Updates and System, first-open/reopen, resizing, keyboard focus,
+reduced motion, contextual session recovery, update button states and teardown.
+Live's Windows-only opt-in and source-mode install refusal must remain visible.
+
+Run the native Qt verifier after the headless suite:
+
+```bash
+python scripts/verify_aurora.py
+python -m pytest -q tests/core/test_qt_setup.py
+```
+
+On headless Linux use `xvfb-run -a python scripts/verify_aurora.py`; optional
+`--output-dir <directory>` saves screenshots for inspection. This is the
+current replacement for the Tk control-centre, Guide and meter verifiers.
+The setup test file includes a real offscreen Qt subprocess for responsive
+progress, cancellation and terminal-state validation, plus headless saved-mode
+and selected-model checks. Download workers and physical devices are not used.
+`QT_QPA_PLATFORM=offscreen` can support deterministic Qt rendering and bridge
+checks on Linux. A real X11 session or Xvfb is needed for window-system geometry
+checks. Neither is evidence of a physical global shortcut, microphone, native
+Windows wake event, remote-field receipt or installed update. Packaged health
+commands must retain a headless path and verify the GUI modules/assets without
+opening the user's application or contacting a provider.
+
+Candidate commands and measured results belong in the
+[0.9.0 verification record](V0.9.0_RELEASE.md). Historical test filenames below
+can retain `midnight` or version labels where they cover preserved contracts;
+they are not a second UI implementation or a reason to keep a Tk fallback.
+
 ## GPU S1 cleanup acceptance
 
 Run `tests/core/test_gpu_cleanup.py` and service `tests/test_gpu_cleanup.py`,
@@ -31,9 +70,9 @@ git diff --check
 
 The runner isolates configuration and temporary state, enforces a hard
 deadline and reaps the process tree. Run one local test-suite process at a
-time. A native Tk verifier must use an isolated profile, never the installed
-app. CI also verifies the native Guide and meter widgets on Windows and Xvfb
-on Linux. These are not physical hotkey/microphone tests.
+time. A native GUI verifier must use an isolated profile, never the installed
+app. CI also runs the native Aurora verifier on Windows and Xvfb on Linux.
+These are not physical hotkey/microphone tests.
 
 On Windows, `python scripts/verify_windows_resume.py` exercises the tray
 startup path with real input hooks and simulated power messages. It does
@@ -50,7 +89,7 @@ The core marker covers:
   user/global scope and non-blocking UI dispatch.
 - secure Windows Credential Manager persistence/forget behavior without
   writing the OpenAI key to application settings.
-- the Midnight Signal phase state machine, sanitized provider snapshots,
+- the shared UI phase state machine, sanitized provider snapshots,
   accurate dBFS calculation/smoothing, duration formatting, and rejection of
   arbitrary server error text.
 - audio-cue volume/mute persistence and bounded gain application without
@@ -108,7 +147,7 @@ Whisper native libraries.
 When changing the correction dialog, overlay artwork or clipboard path:
 
 1. Run the correction-dialog UI contract, overlay-brand-artwork, and feedback
-   capture suites. Confirm the correction form uses Midnight Signal styles,
+   capture suites. Confirm the correction form uses the current Aurora Glass styles,
    sizes to the active monitor work area, exposes a scrollable body, and keeps
    its status and actions outside that viewport.
 2. On Windows at 100%, 125%, 150%, and 200% scaling, open **Submit
@@ -137,7 +176,7 @@ When changing the correction dialog, overlay artwork or clipboard path:
 
 When changing panel dismissal, focus or tray lifecycle:
 
-1. Run the deterministic tray and Midnight Signal visual-contract tests. They
+1. Run the deterministic tray and current visual-contract tests. They
    must verify the visible quick-panel and control-center hide actions, Escape,
    idempotent close, and the native tray's static Show/Hide toggle label.
 2. Open the quick panel from the packaged tray. Confirm **Hide panel**, Escape,
@@ -153,7 +192,7 @@ When changing panel dismissal, focus or tray lifecycle:
    hide never invokes Quit, interrupts capture, or changes the v0.7.1 native
    audio-safety guarantees.
 6. Repeat against the exact one-file Windows candidate and on Ubuntu/X11 where
-   its tray backend is supported. Inspect logs for Tk cross-thread access,
+   its tray backend is supported. Inspect logs for cross-thread GUI access,
    duplicate-window, or native tray errors.
 
 ## v0.7.1 native-audio regression gates
@@ -185,31 +224,20 @@ When changing capture, native cues or PortAudio ownership:
    must remain usable, and shutdown/startup must remove bounded stale recording
    files without retaining audio content.
 
-For a read-only Windows visual pass that does not start a second hotkey listener
-or model, use the source harness:
+For current UI construction and screenshot checks, use
+`scripts/verify_aurora.py` with its isolated fixtures. Historical Midnight Signal
+screenshots and Tk harnesses do not certify the Qt Quick application. Synthetic
+provider/timing values belong only to explicit verifier fixtures and must never
+be substituted into the real interface.
 
-```powershell
-python scripts/ui_smoke_midnight_signal.py --page Capture --duration 120
-python scripts/ui_smoke_midnight_signal.py --page Routing --duration 120
-python scripts/ui_smoke_midnight_signal.py --page Corrections --duration 120
-python scripts/ui_smoke_midnight_signal.py --overlay recording --duration 30
-python scripts/ui_smoke_midnight_signal.py --overlay processing --duration 30
-python scripts/ui_smoke_midnight_signal.py --overlay success --duration 30
-python scripts/ui_smoke_midnight_signal.py --flyout --duration 30
-```
-
-The harness reads configured gateway capabilities/corrections but neither
-records audio nor transcribes. Its sample provider/timing data is confined to
-explicit overlay render states and is never used by the real application.
-
-## Physical Windows Midnight Signal acceptance
+## Physical Windows desktop acceptance
 
 Run these checks against both source and the exact packaged
 `dist/CtrlSpeak.exe` at 100%, 125%, 150%, and 200% display scaling where
 available:
 
 1. Open CtrlSpeak from the stable filename. Confirm the tray and control center
-   show the exact candidate version, render Midnight Signal cleanly, remain
+   show the exact candidate version, render Aurora Glass cleanly, remain
    readable at the supported scales, and expose visible keyboard focus.
 2. Left-click the tray icon and verify the branded quick surface; right-click
    and verify the dependable native fallback menu. Exercise Open control
@@ -220,8 +248,8 @@ available:
    waveform and mic level react to the microphone, and silence settles at the
    documented floor rather than displaying fake activity. Recording-start
    feedback must not crash, stall, or race the input stream.
-4. Release right Ctrl. Confirm the capsule transitions to the elongated
-   transcribing animation. It must not show providers arranged around the
+4. Release right Ctrl. Confirm the capsule transitions to its processing
+   animation. It must not show providers arranged around the
    microphone or claim a provider before a result arrives.
 5. Complete a direct GPU request and a controlled fallback request. Confirm the
    success state names only the provider returned by `provider_used`; the route
@@ -278,7 +306,7 @@ source environment and again against `dist/CtrlSpeak`:
 
 1. Sign into **Ubuntu on Xorg** and confirm `echo "$XDG_SESSION_TYPE"` reports
    `x11` and `DISPLAY` is set.
-2. Start CtrlSpeak and verify the Midnight Signal management window and tray
+2. Start CtrlSpeak and verify the Aurora Glass management window and tray
    surfaces. Confirm
    **Open control centre** reopens/raises the single management window,
    **Submit correction…** creates an immediately visible gateway rule, and

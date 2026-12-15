@@ -84,7 +84,8 @@ def test_native_live_start_respects_consent_and_destination_grace(monkeypatch, c
     def confirm(parent):
         asked.append(parent)
         return consent
-    monkeypatch.setitem(sys.modules, "utils.midnight_signal_ui", SimpleNamespace(confirm_live_dictation=confirm))
+    gui.confirm_live_dictation = confirm
+    monkeypatch.setitem(sys.modules, "utils.gui", gui)
     monkeypatch.setattr(system, "enqueue_management_task", lambda fn: fn())
     monkeypatch.setattr(system, "notify", lambda msg, **kw: notifications.append(msg))
     started = []
@@ -98,3 +99,73 @@ def test_native_live_start_respects_consent_and_destination_grace(monkeypatch, c
     if consent:
         timers[0][1]()
         assert started == ["live"]
+
+
+@pytest.fixture
+def delayed_start(monkeypatch):
+    import utils
+    scheduled, timers, started = [], [], []
+    gui = SimpleNamespace(
+        tk_root=SimpleNamespace(after=lambda delay, callback: timers.append((delay, callback))),
+        ensure_management_ui_thread=lambda: None, tray_flyout=None, management_window=None,
+        confirm_live_dictation=lambda _parent: True, request_management_ui_shutdown=lambda: None,
+    )
+    monkeypatch.setattr(utils, "gui", gui, raising=False)
+    monkeypatch.setitem(sys.modules, "utils.gui", gui)
+    monkeypatch.setattr(system, "enqueue_management_task", scheduled.append)
+    monkeypatch.setattr(system, "notify", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(system, "start_dictation_mode", started.append)
+    return SimpleNamespace(gui=gui, scheduled=scheduled, timers=timers, started=started)
+
+
+def test_newer_start_replaces_queued_request_before_any_timer_is_created(delayed_start):
+    system._start_mode_from_tray("hands_free")
+    system._start_mode_from_tray("live")
+    for callback in delayed_start.scheduled:
+        callback()
+    assert len(delayed_start.timers) == 1
+    delay, callback = delayed_start.timers[0]
+    assert delay == 3000
+    callback()
+    callback()  # A stale or repeated delivery cannot start a second session.
+    assert delayed_start.started == ["live"]
+
+
+def test_newer_start_invalidates_an_already_scheduled_focus_grace(delayed_start):
+    system._start_mode_from_tray("hands_free")
+    delayed_start.scheduled.pop()()
+    system._start_mode_from_tray("live")
+    delayed_start.scheduled.pop()()
+    assert [delay for delay, _ in delayed_start.timers] == [3000, 3000]
+    for _, callback in delayed_start.timers:
+        callback()
+    assert delayed_start.started == ["live"]
+
+
+@pytest.mark.parametrize("action", ["cancel_active_transcription", "finish_dictation_mode", "stop_client_listener", "shutdown_all"])
+@pytest.mark.parametrize("timer_created", [False, True])
+def test_cancel_finish_stop_and_shutdown_revoke_pending_start(delayed_start, monkeypatch, action, timer_created):
+    monkeypatch.setattr(system, "_dictation_controller", SimpleNamespace(cancel=lambda: True, busy=lambda: False))
+    monkeypatch.setattr(system, "_stop_client_and_release_workers", lambda: None)
+    monkeypatch.setattr(system, "shutdown_server", lambda: None)
+    monkeypatch.setattr(system, "stop_discovery_listener", lambda: None)
+    system._start_mode_from_tray("hands_free")
+    if timer_created:
+        delayed_start.scheduled.pop()()
+    getattr(system, action)()
+    for callback in delayed_start.scheduled:
+        callback()
+    for _, callback in delayed_start.timers:
+        callback()
+    assert delayed_start.started == []
+
+
+def test_denied_new_live_request_does_not_revive_previous_start(delayed_start):
+    system._start_mode_from_tray("hands_free")
+    delayed_start.scheduled.pop()()
+    delayed_start.gui.confirm_live_dictation = lambda _parent: False
+    system._start_mode_from_tray("live")
+    delayed_start.scheduled.pop()()
+    assert len(delayed_start.timers) == 1
+    delayed_start.timers[0][1]()
+    assert delayed_start.started == []

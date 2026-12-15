@@ -17,7 +17,8 @@ Typical Ubuntu packages are:
 
 ```bash
 sudo apt install python3-venv python3-dev python3-tk portaudio19-dev \
-  libportaudio2 xclip libx11-6 libxtst6 libxinerama1 libxrandr2 libxi6
+  libportaudio2 xclip libx11-6 libxtst6 libxinerama1 libxrandr2 libxi6 \
+  libegl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0 xvfb
 ```
 
 Create a clean environment and install Python dependencies:
@@ -39,8 +40,15 @@ python -m pip install -r requirements.txt
 ```
 
 Use `python -m pip install -r requirements-dev.txt` instead when running the
-tests or static analysis. OpenCV is not needed; active intro video playback
-uses `ffpyplayer`. Verify packaging in a clean environment.
+tests or static analysis. OpenCV is not needed. Verify packaging in a clean
+environment.
+
+The 0.9.0 desktop uses PySide6/Qt Quick through
+`PySide6-Essentials==6.8.3`. Install the pinned binding from
+`requirements.txt`; do not mix PyQt or a second Qt binding into the build
+environment. QML and graphical assets are local package resources, not a
+downloaded web interface. Tk remains available only for the isolated Linux
+clipboard compatibility adapter, not as a management-window fallback.
 
 `xclip` is preferred for clipboard-preserving paste and automatic active-field
 edit capture, but is not a hard runtime prerequisite. When it is absent, the
@@ -75,12 +83,16 @@ pyinstaller --noconfirm --clean packaging/CtrlSpeak_v0.7.spec
 
 The one-file spec uses `console=False`, includes the native icon and shipped
 test-audio/video/text assets, collects the Whisper/CTranslate2/HTTP runtime data,
-includes the Midnight Signal UI-state/audio-cue helpers, includes the X11
+includes the shared UI-state/audio-cue helpers, includes the X11
 `pynput` and Linux `pystray` backends, and explicitly excludes the irrelevant
 platform input adapter. Whisper weights and Linux system CUDA/cuDNN libraries
 are not bundled. Dictation gesture, segmentation, runtime, integration and pure
 health-check modules are explicitly included in the maintained spec. Runtime
 feedback cues are synthesized; the historical `loading.wav` is not packaged.
+Qt's PyInstaller hooks collect its native runtime. The spec also includes
+`ui/aurora`, `assets/aurora`, and the applicable Qt/PySide license texts. Check
+the frozen application, not just Python imports, for missing QML modules,
+platform plugins, artwork or graphics libraries.
 
 Expected artifact:
 
@@ -181,11 +193,19 @@ This proves bundling and pure safety logic, not real microphone quality,
 AnyDesk delivery, global shortcut compatibility or live end-to-end latency.
 
 Current packaged health also checks the simulation-only keyboard guide, the
-0–100/dBFS meter formatter and stable Windows gesture identity. Run the native
-UI verifiers `python scripts/preview_keyboard_guide.py --verify` and
-`python scripts/verify_microphone_meter.py` (prefix each with `xvfb-run -a`
-on headless Linux). These use isolated profiles and do not start a microphone
-or global hook. See [test coverage and physical checks](../docs/TESTING.md).
+0–100/dBFS meter formatter and stable Windows gesture identity. For Aurora
+Glass, run the Qt verifier:
+
+```bash
+python scripts/verify_aurora.py
+```
+
+On headless Linux, use `xvfb-run -a python scripts/verify_aurora.py`. Add
+`--output-dir <directory>` to retain screenshot evidence. This replaces the
+three Tk control-centre, Guide and meter verifiers for current GUI acceptance;
+use an isolated profile and no microphone or global hook. Offscreen or Xvfb
+success does not establish physical Windows/X11 input behavior. See
+[test coverage and physical checks](../docs/TESTING.md).
 
 The build helper stages the hash-pinned Xdelta tool and license from the
 [vendored upstream archives](vendor/xdelta3/README.md) using

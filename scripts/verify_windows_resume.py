@@ -90,21 +90,21 @@ def exercise():
             elif phase == 2 and session.done.is_set():
                 assert session.finishing and not session.cancel.is_set()
                 assert len(key_hooks) == 2
-                gui.tk_root.quit()
+                gui.application.quit()
                 return
-            gui.tk_root.after(40, check)
+            gui.scheduler.after(40, check)
         except Exception as exc:
             errors.append(exc)
-            gui.tk_root.quit()
+            gui.application.quit()
 
     ensure = gui.ensure_management_ui_thread
-    def prepare_hidden_root():
+    def prepare_qt_application():
         ensure()
-        gui.tk_root.after(80, check)
+        gui.scheduler.after(80, check)
 
     with ExitStack() as stack:
         for obj, attr, replacement in (
-            (app, "ensure_management_ui_thread", prepare_hidden_root), (app, "show_splash_screen", lambda *_: None),
+            (app, "ensure_management_ui_thread", prepare_qt_application), (app, "show_splash_screen", lambda *_: None),
             (backend, "initialize_openai_api_key_from_secure_storage", lambda: False),
             (pystray, "Icon", QuietIcon), (keyboard, "Listener", keyboard_factory), (mouse, "Listener", mouse_factory),
             (system, "play_ui_cue", lambda *_: None), (system, "_show_recording_overlay", lambda: None),

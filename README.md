@@ -1,11 +1,19 @@
-# CtrlSpeak v0.8.8
+# CtrlSpeak v0.9.0 · Aurora Glass
 
 CtrlSpeak records speech and inserts the transcript into the active text field.
 Use it on Windows or an Ubuntu **X11/Xorg** desktop, with local Whisper or a
-configured CtrlSpeak gateway. **0.8.8 fixes Windows dictation shortcuts after
-sleep or hibernation.** A continuous session pauses on wake. Release any held
-keys, then tap your record key to finish or your mute key to resume.
-[Release notes](docs/V0.8.8_RELEASE.md) · [Desktop interface](docs/V0.8.7_RELEASE.md)
+configured CtrlSpeak gateway. **0.9.0 is the unreleased Aurora Glass development
+line:** a light desktop interface built with PySide6 and Qt Quick, with clear
+session status, three familiar dictation actions and matching floating overlays.
+The recording engine, shortcuts, provider routing and signed updater retain
+their existing contracts.
+
+The latest published release remains **0.8.8**. Pushing this development branch
+does not publish an update or change an installed client.
+[Aurora Glass candidate](docs/V0.9.0_RELEASE.md) · [Published 0.8.8](docs/V0.8.8_RELEASE.md)
+
+[Actual Capture screenshot](docs/design/v0.9.0-aurora-glass/capture.png) ·
+[Actual Guide screenshot](docs/design/v0.9.0-aurora-glass/guide.png)
 
 ## Get started
 
@@ -36,8 +44,9 @@ at sign-in. A headless **server** does not have this desktop restriction.
 Tap **Left Ctrl** alone to mute or resume Hands-free or Live. Press **Esc** to
 cancel an active dictation; that cannot undo text already inserted. Open
 **Guide** in the control center to watch the configured shortcuts without
-recording. **Capture → Show preferences → Capture feedback** includes cue volume and the optional
-**Show technical mic level (RMS dBFS)** setting. The default 0–100 readout is a
+recording. **Capture → Preferences** includes cue volume and reduced motion.
+**System → Audio** includes **Show microphone level in dBFS**; **System → Capture
+preferences** holds shortcut changes and Live opt-in. The default 0–100 readout is a
 display scale: 0 is −60 dBFS or quieter, 50 is −30 dBFS, and 100 is 0 dBFS.
 
 Live sends one request per phrase, not a streaming connection. Editing or

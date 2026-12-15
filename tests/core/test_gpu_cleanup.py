@@ -52,18 +52,7 @@ def test_selection_and_request(tmp_path,enabled,provider,status,expected):
     assert result.raw_text=='raw'
 
 
-def test_ui_status_and_checkbox_contract():
+def test_ui_status_is_truthful_and_allowlisted():
     assert cleanup_result_label({'client_cleanup_requested':False})=='Cleanup off'
     assert cleanup_result_label({'client_cleanup_requested':True,'client_cleanup_applied':True})=='S1 GPU cleanup applied'
     assert 'secret' not in cleanup_result_label({'client_cleanup_requested':True,'normalization':{'status':'secret'}})
-    source=(Path(__file__).parents[2]/'utils/gui.py').read_text('utf-8')
-    assert 'gpu_cleanup_enabled=self.gpu_cleanup_var.get()' in source
-    visible=(Path(__file__).parents[2]/'utils/midnight_signal_ui.py').read_text('utf-8')
-    assert 'Use S1 Mini cleanup when using the Ubuntu GPU' in visible
-    assert 'variable=self.gpu_cleanup_var' in visible
-    assert 'variable=self.gpu_formatting_var' in visible
-    assert 'Preserve paragraphs and line breaks' in visible
-    assert 'formatting_options.grid_remove()' in visible
-    assert 'gpu_cleanup_preserve_formatting=self.gpu_formatting_var.get()' in source
-    assert 'ms_notebook.select(self.ms_pages[' not in visible
-    assert 'getattr(active, "ms_page_tabs", {})' in source

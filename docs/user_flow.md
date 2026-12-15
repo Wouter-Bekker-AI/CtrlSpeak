@@ -1,16 +1,21 @@
 # CtrlSpeak desktop workflow
 
+This guide describes the 0.9.0 Aurora Glass development candidate. The current
+published release is 0.8.8; see the [candidate record](V0.9.0_RELEASE.md) for
+verification and release status.
+
 ## 1. Launch and platform readiness
 
 1. CtrlSpeak parses maintenance/backend/update arguments, acquires the per-user
    instance lock, salvages and migrates `settings.json` field by field, validates
    the backend URL, and pins the effective backend for the process.
-2. The splash and hidden Tk root are created on the main thread.
+2. One main-thread Qt application owns the Aurora Glass management interface
+   and floating overlays. QML renders the interface through the Python bridge.
 3. When the tray runtime starts, the Linux path validates the desktop session
    before importing/starting `pynput`. X11 continues; Wayland or a missing
    `DISPLAY` leaves the client listener stopped and shows an actionable Xorg
    message.
-4. Tk remains the main UI loop while `pystray` runs its Linux backend in a
+4. Qt remains the main UI loop while `pystray` runs its Linux backend in a
    dedicated event thread. Tray failure reports the limitation and opens the
    management window so the user is not left with an unreachable background
    process.
@@ -24,10 +29,13 @@ are read-only.
 
 ### Embedded / local
 
-1. CtrlSpeak prompts once for the legacy **Client + Server** or **Client Only**
-   role if no mode is stored.
+1. CtrlSpeak prompts once to **Run a server on this computer** or **Connect to
+   another CtrlSpeak server** if no operating mode is stored. These retain the
+   existing Client + Server and Client Only settings.
 2. The selected Whisper model is stored below the per-user model directory. CPU and
-   `small` remain the safe defaults.
+   `small` remain the safe defaults. Missing files require confirmation;
+   a compact Qt progress dialog supports cancellation while its worker process
+   downloads the files. Setup shares the main Qt application owner.
 3. Client + Server loads the local model and starts the legacy HTTP/discovery
    threads. Client Only records locally and sends to the discovered or manually
    configured trusted-LAN CtrlSpeak server.
@@ -63,8 +71,8 @@ double-tap of Right Ctrl and ends with a single tap. Opt-in **Live** on
 Windows starts by pressing both Ctrl keys and releasing both, and ends with
 a Right Ctrl tap. In either continuous mode, tap Left Ctrl alone to mute or
 resume; audio while muted is not sent. Esc cancels without undoing inserted
-text. **Capture** shows the configured keys on three mode cards. Use **Show
-preferences** to change them, or **Animated keyboard guide** to practise without
+text. **Capture** shows the configured keys on three mode cards. Use **System →
+Capture preferences** to change them and opt into Live, or **Guide** to practise without
 recording or injecting anything. During dictation the dashboard shows the
 relevant session controls. If a Live result is held, Copy/Discard appears below
 the session status; a failed recording has its own recovery actions.
@@ -79,14 +87,14 @@ held results, or synthesize Enter.
 1. A non-suppressing global `pynput` listener observes the right Ctrl press.
 2. CtrlSpeak creates a unique WAV below the app-data `temp/` directory and opens the
    selected/default PortAudio input device.
-3. Midnight Signal opens a compact, non-focus-stealing recording capsule on the
+3. Aurora Glass opens a compact, non-focus-stealing recording capsule on the
    active monitor. It shows a live waveform, elapsed time, microphone name, and
-   an RMS-derived level shown as 0–100 by default. **Capture → Show preferences → Capture feedback
-   → Show technical mic level (RMS dBFS)** changes only the readout. The packaged CtrlSpeak microphone mark,
+   an RMS-derived level shown as 0–100 by default. **System → Audio → Show microphone
+   level in dBFS** changes only the readout. The packaged CtrlSpeak microphone mark,
    not a generic microphone glyph, identifies the recording phase. The meter is
    smoothed for readability; it is never presented as an acoustic SPL measurement.
 4. Releasing right Ctrl stops recording and transitions the same capsule into a
-   calm elongated/elliptical transcribing animation that retains the CtrlSpeak
+   calm processing animation that retains the CtrlSpeak
    brand mark. Providers are not arranged around the microphone and the UI does
    not predict which route will win.
 5. A finite generated processing cue plays at the saved volume if enabled.
@@ -134,7 +142,7 @@ failures and record them; single-provider routes return them. An offline Ubuntu
 worker is probed within 500 ms and then bypassed through a 30-second circuit
 instead of delaying every request.
 
-Midnight Signal labels each timing by its real scope. Gateway probe duration,
+Aurora Glass labels each timing by its real scope. Gateway probe duration,
 per-attempt duration, worker inference duration, and complete route duration
 remain separate. Unsupported or missing telemetry displays as unavailable;
 sample concept values are never substituted. The provider name and fallback
@@ -179,7 +187,7 @@ remains the dependable platform fallback.
 
 The quick panel always exposes **Hide panel**. Escape also dismisses it. The
 native tray action uses the truthful static label **Show / hide quick panel**,
-avoiding cross-thread native-menu and Tk state. Hiding is idempotent and never
+avoiding cross-thread native-menu and GUI state. Hiding is idempotent and never
 quits CtrlSpeak, so recording and transcription remain available and the panel
 can be reopened from the same tray icon.
 
@@ -204,7 +212,7 @@ actually available to paste.
 
 ### Correction submission
 
-**Submit correction…** opens one focused Midnight Signal form. Its body can
+**Submit correction…** opens one focused Aurora Glass form. Its body can
 scroll independently while the live status and **Hide** / **Submit correction**
 actions remain fixed and reachable on short or high-DPI work areas. Enter the
 phrase CtrlSpeak currently produces and the replacement it should return.
@@ -238,12 +246,13 @@ terminal, remote surface, password field, or multiline editor. Disable edit
 feedback in the management window when the workflow is unsuitable. Live
 phrases are not eligible for whole-field Enter feedback.
 
-## 7. Midnight Signal control center
+## 7. Aurora Glass control center
 
 The quick panel's **Open CtrlSpeak** button and native tray's **Open control
-centre** action raise one Midnight Signal management window. A calm graphite
-tabbed workspace separates daily controls from advanced
-configuration; detail is available without presenting every setting at once.
+centre** action raise one Aurora Glass management window. A light Qt Quick
+workspace separates daily controls from advanced configuration. Its sidebar
+opens Capture, Guide, Transcription, Routing, Corrections, Updates and System;
+detail is available without presenting every setting at once.
 The persistent header and System page each expose **Hide to tray**. Window-close
 and hide actions dismiss only this surface; **Quit CtrlSpeak** remains a
 separate, explicit application-exit action.
@@ -304,7 +313,7 @@ working files from the GUI. See [Updating and releasing](UPDATING.md).
 Quit stops the hotkey/recording path, signals the generation-local cancellation
 and recorder-stop events, waits a bounded time for active workers, attempts
 exact-path temporary-audio cleanup, hides overlays, stops embedded
-discovery/server threads, stops the tray, exits Tk, and releases the per-user
+discovery/server threads, stops the tray, exits the Qt event loop, and releases the per-user
 instance lock. A later locked startup removes a file that an unresponsive
 provider kept open beyond the shutdown bound. No service, firewall, desktop
 launcher, or remote API deployment is modified.

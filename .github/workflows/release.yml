@@ -72,7 +72,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-tk portaudio19-dev libportaudio2 xclip libx11-6 libxtst6 libxinerama1 libxrandr2 libxi6
+          sudo apt-get install -y python3-tk portaudio19-dev libportaudio2 xclip libx11-6 libxtst6 libxinerama1 libxrandr2 libxi6 xvfb libegl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0
 
       - name: Install clean release dependencies
         run: |
@@ -91,6 +91,23 @@ jobs:
 
       - name: Run required tests
         run: python scripts/run_bounded_tests.py --timeout 180 -m core_headless
+
+      - name: Verify native Windows Aurora UI and wake recovery
+        if: runner.os == 'Windows'
+        env:
+          QT_QUICK_BACKEND: software
+        run: |
+          python scripts/verify_aurora.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/verify_windows_resume.py
+        timeout-minutes: 2
+
+      - name: Verify native Linux Aurora UI
+        if: runner.os == 'Linux'
+        env:
+          QT_QUICK_BACKEND: software
+        run: xvfb-run -a python scripts/verify_aurora.py
+        timeout-minutes: 2
 
       - name: Build one-file application
         run: python -m utils.build_exe
@@ -117,6 +134,7 @@ jobs:
           if (-not $health.differential_updates.ok -or -not $health.differential_updates.byte_identical) { throw "Packaged differential-update roundtrip failed" }
           if (-not $health.keyboard_guide.ok -or -not $health.keyboard_guide.simulation_only -or $health.keyboard_guide.modes -ne 3) { throw "Packaged keyboard guide self-test failed" }
           if (-not $health.microphone_meter.ok -or $health.microphone_meter.default_scale -ne '0-100' -or -not $health.dictation_modes.stable_key_identity) { throw "Packaged meter/key identity self-test failed" }
+          if (-not $health.presentation.ok -or -not $health.presentation.qml_loaded -or $health.presentation.toolkit -ne 'Qt Quick') { throw "Packaged Aurora Qt/QML runtime failed" }
           if ($health.request_transport.event_loop -ne 'ProactorEventLoop') { throw "Windows packaged HTTP runtime must use its native network event loop" }
           $versionInfo = (Get-Item -LiteralPath .\dist\CtrlSpeak.exe).VersionInfo
           if ($versionInfo.FileVersion -ne $expectedVersion -or $versionInfo.ProductVersion -ne $expectedVersion) { throw "Invalid packaged Windows version resource" }
@@ -137,6 +155,7 @@ jobs:
           python -c "import json,os; p=json.load(open(os.environ['RUNNER_TEMP']+'/ctrlspeak-health.json'))['differential_updates']; assert p['ok'] and p['byte_identical']"
           python -c "import json,os; p=json.load(open(os.environ['RUNNER_TEMP']+'/ctrlspeak-health.json'))['keyboard_guide']; assert p['ok'] and p['simulation_only'] and p['modes']==3"
           python -c "import json,os; p=json.load(open(os.environ['RUNNER_TEMP']+'/ctrlspeak-health.json')); assert p['microphone_meter']['ok'] and p['microphone_meter']['default_scale']=='0-100' and p['dictation_modes']['stable_key_identity']"
+          python -c "import json,os; p=json.load(open(os.environ['RUNNER_TEMP']+'/ctrlspeak-health.json'))['presentation']; assert p['ok'] and p['qml_loaded'] and p['toolkit']=='Qt Quick'"
           cp dist/CtrlSpeak release/CtrlSpeak-linux-x86_64
           chmod 755 release/CtrlSpeak-linux-x86_64
 

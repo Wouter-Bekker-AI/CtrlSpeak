@@ -22,6 +22,9 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.9.0" type="development">
+      <description><p>Aurora Glass brings a light desktop interface with clear dictation modes and matching recording, processing and muted overlays.</p></description>
+    </release>
     <release version="0.8.8" date="2026-12-15">
       <description><p>Restores Windows dictation shortcuts after resuming from sleep or hibernation.</p></description>
     </release>

@@ -26,8 +26,8 @@ import traceback
 import numpy as np
 import pyaudio
 from PIL import Image
-import tkinter as tk
 from collections import deque
+from contextlib import nullcontext
 
 from utils.config_paths import (
     settings, settings_lock, load_settings, save_settings,
@@ -143,6 +143,9 @@ recording_file_path: Optional[Path] = None
 listener_lock = threading.Lock()
 _client_stop_guard = threading.Lock()
 _client_state_lock = threading.RLock()
+_pending_dictation_start_lock = threading.RLock()
+_pending_dictation_start_generation = 0
+_update_handoff_pending = False
 # Lock ordering, whenever locks must be nested:
 #   _client_state_lock -> listener_lock or _transcription_state_lock
 # Shutdown releases the client/listener locks before it waits for lifecycle
@@ -187,9 +190,9 @@ atexit.register(_failed_recording.discard)
 AUTO_MODE = False
 AUTO_MODE_PROFILE: Optional[str] = None
 
-# Tk management thread (GUI owns windows; system just queues tasks)
+# Qt owns windows and timers; system only queues management tasks.
 management_ui_queue: "Queue[tuple[Callable[..., None], tuple, dict]]" = Queue()
-tk_root: Optional[tk.Tk] = None
+tk_root: Optional[object] = None  # Compatibility slot for the Qt scheduler.
 management_window: Optional["ManagementWindow"] = None  # created in utils.gui
 
 if TYPE_CHECKING:
@@ -1164,6 +1167,8 @@ def _safe_error_category(exc: BaseException) -> str:
 
 
 def is_transcription_busy(_item=None) -> bool:
+    if _update_handoff_pending:
+        return True
     if _dictation_controller is not None and _dictation_controller.busy():
         return True
     with _transcription_state_lock:
@@ -1179,6 +1184,40 @@ def is_transcription_busy(_item=None) -> bool:
             or _active_transcription_generation is not None
             or transcription_ui_session.phase in {UiPhase.RECORDING, UiPhase.PROCESSING}
         )
+
+
+def begin_update_handoff() -> bool:
+    """Atomically claim an idle runtime before preparing the external updater.
+
+    Existing hold, continuous-mode, and retry start paths all check busy at
+    their final commit. The controller lock closes the continuous-start race;
+    the client/transcription locks close the legacy recording/retry race.
+    Never wait for the controller while holding the client lock, because a
+    physical-key callback can own the controller while entering the client.
+    """
+    global _update_handoff_pending
+    with _client_state_lock:
+        owner = _dictation_controller
+        owner_lock = owner.lock if owner is not None else None
+        if owner_lock is not None and not owner_lock.acquire(blocking=False):
+            return False
+        try:
+            with _transcription_state_lock:
+                if is_transcription_busy():
+                    return False
+                _update_handoff_pending = True
+                _invalidate_pending_dictation_start()
+                return True
+        finally:
+            if owner_lock is not None:
+                owner_lock.release()
+
+
+def end_update_handoff() -> None:
+    """Restore capture eligibility if the verified updater could not launch."""
+    global _update_handoff_pending
+    with _client_state_lock, _transcription_state_lock:
+        _update_handoff_pending = False
 
 
 def has_failed_recording(_item=None) -> bool:
@@ -1246,17 +1285,19 @@ def retry_failed_recording(_icon=None, _item=None) -> bool:
 
 def request_retry_failed_recording(_icon=None, _item=None) -> None:
     def confirm():
-        from tkinter import messagebox
+        from utils import gui
         if not can_retry_failed_recording():
             return
-        if not messagebox.askyesno("Retry failed recording?",
+        if not gui.ask_confirmation("Retry failed recording?",
                                   "Retrying sends this audio again and may incur another provider charge. "
                                   "After clicking Yes, focus the destination within three seconds. "
-                                  "No text will be inserted until transcription finishes.", parent=tk_root):
+                                  "No text will be inserted until transcription finishes.", parent=gui.tk_root):
             return
         # Hide our surfaces so they cannot accidentally receive retried text.
-        if management_window is not None:
-            management_window.close()
+        if gui.management_window is not None:
+            gui.management_window.close()
+        if gui.tray_flyout is not None:
+            gui.tray_flyout.close()
         retry_failed_recording()
     enqueue_management_task(confirm)
 
@@ -1278,6 +1319,7 @@ def cancel_active_transcription(_icon=None, _item=None) -> bool:
     """Stop capture/HTTP/insertion; retain busy ownership until it really exits."""
 
     global recording, transcription_thread
+    _invalidate_pending_dictation_start()
     if _dictation_controller is not None and _dictation_controller.cancel():
         return True
     _failed_recording.discard()
@@ -1939,6 +1981,7 @@ def cancel_and_wait_for_active_transcription(timeout_seconds: float = 2.5) -> bo
 
 
 def stop_client_listener() -> None:
+    _invalidate_pending_dictation_start()
     # Do not let Start publish a new owner between the old hook's join and
     # the old controller's shutdown. Never join while holding _client_state_lock.
     with _client_stop_guard:
@@ -1981,6 +2024,7 @@ def get_dictation_status() -> dict:
 
 
 def start_dictation_mode(mode: str) -> bool:
+    _invalidate_pending_dictation_start()
     return bool(_dictation_controller and _dictation_controller.start_mode(mode))
 
 
@@ -1993,6 +2037,7 @@ def toggle_dictation_mute() -> bool:
 
 
 def finish_dictation_mode() -> None:
+    _invalidate_pending_dictation_start()
     if _dictation_controller and _dictation_controller.busy():
         _dictation_controller.session.finish()
 
@@ -2031,8 +2076,39 @@ def configure_dictation_keys(primary: str, secondary: str) -> None:
             _dictation_controller.gestures = DictationGestures(primary_key=primary, secondary_key=secondary)
 
 
+def _invalidate_pending_dictation_start() -> int:
+    """Revoke queued focus-grace callbacks, including callbacks not scheduled yet."""
+    global _pending_dictation_start_generation
+    with _pending_dictation_start_lock:
+        _pending_dictation_start_generation += 1
+        return _pending_dictation_start_generation
+
+
 def _start_mode_from_tray(mode: str) -> None:
+    if mode not in {"hands_free", "live"}:
+        return
+    generation = _invalidate_pending_dictation_start()
+
+    def start_if_current():
+        # Keep claim + start atomic with Cancel/Stop. A concurrent cancellation
+        # must either prevent this start, or see the newly started session.
+        with _pending_dictation_start_lock:
+            if generation != _pending_dictation_start_generation:
+                return
+        controller = _dictation_controller
+        # Physical input can call Cancel while holding the controller lock.
+        # Always take that lock first, never wait for it with the token locked.
+        with controller.lock if controller is not None else nullcontext():
+            with _pending_dictation_start_lock:
+                if generation != _pending_dictation_start_generation or controller is not _dictation_controller:
+                    return
+                _invalidate_pending_dictation_start()
+                start_dictation_mode(mode)
+
     def schedule():
+        with _pending_dictation_start_lock:
+            if generation != _pending_dictation_start_generation:
+                return
         from utils import gui
         gui.ensure_management_ui_thread()
         root = gui.tk_root
@@ -2041,13 +2117,17 @@ def _start_mode_from_tray(mode: str) -> None:
         panels = [panel for panel in (gui.tray_flyout, gui.management_window)
                   if panel is not None and panel.is_open()]
         if mode == "live":
-            from utils.midnight_signal_ui import confirm_live_dictation
+            from utils.gui import confirm_live_dictation
             if not confirm_live_dictation(panels[0].window if panels else root):
+                return
+        # Consent is modal and may process another request or cancellation.
+        with _pending_dictation_start_lock:
+            if generation != _pending_dictation_start_generation:
                 return
         for panel in panels:
             panel.close()
         notify("Focus the destination. Dictation starts in 3 seconds.", title="CtrlSpeak dictation")
-        root.after(3000, lambda: start_dictation_mode(mode))
+        root.after(3000, start_if_current)
     enqueue_management_task(schedule)
 
 # ---------------- Server (HTTP) ----------------
@@ -2521,6 +2601,7 @@ def stop_discovery_listener() -> None:
         discovery_listener = None
 
 def shutdown_all():
+    _invalidate_pending_dictation_start()
     logger.info("Shutting down all CtrlSpeak services")
     _failed_recording.discard()
     stop_client_listener(); shutdown_server()

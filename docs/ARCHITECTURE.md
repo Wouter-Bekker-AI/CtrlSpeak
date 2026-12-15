@@ -11,18 +11,24 @@ desktop executable; the release workflow coordinates server-side selectors.
 | Startup and settings | [main.py](../main.py) parses maintenance arguments and pins backend config; [config_paths.py](../utils/config_paths.py) owns per-user paths, settings migration, and logging. [credential_store.py](../utils/credential_store.py) handles the native Windows vault. |
 | Capture lifecycle | [system.py](../utils/system.py) owns the listener, PortAudio arbitration, recording/transcription lifecycle, tray and shutdown. [hotkeys.py](../utils/hotkeys.py) adapts platform key events. |
 | Dictation modes | [dictation_modes.py](../utils/dictation_modes.py) recognizes gestures. [dictation_integration.py](../utils/dictation_integration.py) wires the controller to desktop owners. [dictation_runtime.py](../utils/dictation_runtime.py) owns continuous-session audio, queued results, mute and delivery guards. |
-| Presentation | [gui.py](../utils/gui.py) owns Tk lifecycle, shared settings/update controllers and corrections dialog. [midnight_signal_ui.py](../utils/midnight_signal_ui.py) supplies the visible control center/flyout, [midnight_overlay.py](../utils/midnight_overlay.py) the recording capsule, and [ui_state.py](../utils/ui_state.py) the display model. The Guide is a simulation separate from input handling. |
+| Presentation | [gui.py](../utils/gui.py) owns the main-thread Qt lifecycle and management dispatch. [qt_bridge.py](../utils/qt_bridge.py) exposes the existing controllers to the [Aurora QML interface](../ui/aurora), [qt_overlay.py](../utils/qt_overlay.py) owns the floating capsules, and [ui_state.py](../utils/ui_state.py) remains the display model. The Guide is a simulation separate from input handling. |
 | Audio feedback | [audio_cues.py](../utils/audio_cues.py) synthesizes bounded finite cues; playback goes through the native sink. PortAudio remains the capture and input-enumeration path, not the processing cue player. |
 | Transcription | [transcription_backend.py](../utils/transcription_backend.py) selects embedded or remote at runtime. [models.py](../utils/models.py) owns downloaded local Whisper models/CUDA. [cancellable_http.py](../utils/cancellable_http.py) handles cancellable remote requests; [recording_recovery.py](../utils/recording_recovery.py) bounds explicit retry audio. |
 | Text delivery | [dictation_text.py](../utils/dictation_text.py) prepares safe insertion text; [winio.py](../utils/winio.py) lazily selects the [Windows](../utils/windows_input.py) or [X11](../utils/linux_input.py) adapter. [feedback_capture.py](../utils/feedback_capture.py) observes user edits; [transcript_audit.py](../utils/transcript_audit.py) is private and may contain text. |
 | Signed updates | [update_manager.py](../utils/update_manager.py) verifies manifests/downloads; [binary_delta.py](../utils/binary_delta.py) reconstructs exact targets; [update_helper.py](../utils/update_helper.py) owns restart, health and rollback. |
 
-Midnight Signal is the only control-centre widget tree. Its settings and
-update controllers bind to those visible controls directly. Embedded LAN
-discovery and the local model path are separate from the Remote API gateway;
-removing the old UI did not remove those runtime modes.
-Tk changes must run on the owner thread; preserve the management queue and
-generation checks when touching lifecycle code.
+Aurora Glass is the sole management interface in the 0.9.0 candidate. PySide6
+hosts Qt Quick on the main thread; QML renders state and sends deliberate
+actions through the bridge. Capture, Guide, Transcription, Routing, Corrections,
+Updates and System remain accessible from the sidebar. No second Tk management
+window is used as a fallback.
+
+The capture engine, platform hooks, Windows power monitor and signed updater
+remain Python owners of their existing lifecycles. Background results return
+through queued GUI dispatch with stale-generation checks. Embedded LAN
+discovery and local models remain separate from the Remote API gateway. The
+isolated withdrawn Tk/X11 clipboard fallback remains an input-adapter detail;
+it does not own the control centre or overlay.
 
 ## Remote transcription
 
@@ -56,3 +62,7 @@ Deployment tooling lives in [deploy_fleet.py](../scripts/deploy_fleet.py) and
 [deploy_host.py](../scripts/deploy_host.py). Stable tags, not a mutable branch
 checkout, identify deployed code. Secrets, models, settings, installed binaries
 and production SQLite are not source files.
+
+The 0.9.0 branch is an unreleased candidate. Its synchronized source version
+does not establish a deployed fleet revision or a published signed artifact.
+See the [candidate record](V0.9.0_RELEASE.md) for current verification evidence.

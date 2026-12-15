@@ -1,0 +1,835 @@
+"""Qt's main-thread adapter for the existing CtrlSpeak runtime.
+
+QML receives an explicit public view model, never the settings dictionary,
+credentials, captured audio, or the last transcript. Background jobs return
+through a queued signal and are discarded when their configuration is stale.
+"""
+from __future__ import annotations
+
+from collections import deque
+from copy import deepcopy
+from dataclasses import replace
+import math
+from pathlib import Path
+import sys
+import threading
+import time
+from typing import Callable
+import webbrowser
+from urllib.parse import urlsplit
+
+from PySide6.QtCore import QObject, Property, QThread, QTimer, Qt, Signal, Slot
+
+from utils import config_paths
+from utils.keyboard_guide import KEY_LABELS, build_lesson, effective_keys
+from utils.languages import WHISPER_LANGUAGES
+from utils.transcription_backend import (
+    ApiTranscriptionClient, BackendConfig, forget_openai_api_key, get_backend_config,
+    get_backend_status, get_runtime_backend_config, get_session_openai_api_key,
+    persist_openai_api_key, save_backend_config, secure_storage_available,
+)
+from utils.ui_state import (
+    UiPhase, active_route_label, dictation_presentation, format_latency_ms,
+    providers_from_capabilities,
+)
+from utils.ui_preferences import microphone_level_label
+from utils.update_manager import (
+    UpdateEvent, classify_runtime, get_update_coordinator,
+    latest_completed_transfer, sanitize_release_notes, utc_now_iso,
+)
+from utils.version import APP_VERSION
+
+DEFAULT_MICROPHONE = "System default (OS managed)"
+STRATEGIES = {
+    "server-default": "Gateway default", "ubuntu-gpu-preferred": "GPU preferred",
+    "openai-preferred": "OpenAI preferred", "ubuntu-gpu-only": "GPU only",
+    "openai-only": "OpenAI only", "gateway-tiny-only": "Gateway tiny only",
+}
+CHAINS = {
+    "ubuntu-gpu-preferred": ["ubuntu-gpu-large-v3-turbo", "openai-gpt-transcribe", "gateway-tiny"],
+    "openai-preferred": ["openai-gpt-transcribe", "ubuntu-gpu-large-v3-turbo", "gateway-tiny"],
+    "ubuntu-gpu-only": ["ubuntu-gpu-large-v3-turbo"],
+    "openai-only": ["openai-gpt-transcribe"], "gateway-tiny-only": ["gateway-tiny"],
+}
+LIVE_NOTICE = (
+    "Live Dictation inserts stable phrases, not revisable word-by-word text. It uses "
+    "your selected provider route; frequent cloud requests may incur API charges.\n\n"
+    "Mute stops new audio retention and text delivery. Editing can leave earlier "
+    "results held for Copy/Discard. AnyDesk cannot reveal every remote text field, "
+    "so use a blank editor for your first test. No Enter key is sent.\n\nEnable Live Dictation?"
+)
+
+
+def _canonical_provider(value: object) -> str:
+    value = str(value or "")
+    return "gateway-tiny" if value == "nova-tiny-whisper" else value
+
+
+def _route_order(strategy: str, capabilities: dict) -> list[str]:
+    selected = capabilities.get("default_strategy") if strategy == "server-default" else strategy
+    for item in capabilities.get("strategies", []):
+        if isinstance(item, dict) and item.get("id") == selected:
+            chain = item.get("providers", [])
+            if isinstance(chain, list):
+                return list(dict.fromkeys(_canonical_provider(p) for p in chain if _canonical_provider(p) in {p for c in CHAINS.values() for p in c}))
+    return list(CHAINS.get(strategy, []))
+
+
+class AuroraBridge(QObject):
+    """Live view model, or deterministic presentation-only state when offline.
+
+    Offline verification advertises preview readiness without creating audio,
+    keyboard, network, or update adapters. Mutating slots remain disabled; its
+    readiness must never be interpreted as a successful microphone test.
+    """
+    stateChanged = Signal()
+    requestAction = Signal(str)
+    _jobFinished = Signal(object)
+    _updateArrived = Signal(object)
+
+    def __init__(self, parent=None, *, system_module=None, coordinator=None,
+                 client_factory=ApiTranscriptionClient, start_timer=True, offline=False):
+        super().__init__(parent)
+        if system_module is None:
+            from utils import system as system_module
+        self.system = system_module
+        self._client_factory = client_factory
+        self._closed = False
+        self._offline = offline
+        self._state = {}
+        self._generation = {kind: 0 for kind in ("microphones", "capabilities", "corrections", "system")}
+        self._config_epoch = 0
+        self._capabilities = {}
+        self._microphones = {DEFAULT_MICROPHONE: None}
+        self._guide_mode = "hold"
+        self._confirmation = None
+        self._mutation_queue = deque()
+        self._mutation_running = False
+        self._mutation_errors = []
+        self._update_handoff_pending = False
+        self._update_event = UpdateEvent(0, "idle", "Updates have not been checked in this session.")
+        self._last_check_generation = -1
+        self._update_runtime = classify_runtime()
+        self._coordinator = coordinator or get_update_coordinator(APP_VERSION)
+        self._jobFinished.connect(self._finish_job, Qt.ConnectionType.QueuedConnection)
+        self._updateArrived.connect(self._apply_update, Qt.ConnectionType.QueuedConnection)
+        self._update_listener = self._updateArrived.emit
+        self._coordinator.add_listener(self._update_listener)
+        self._state.update(
+            version=APP_VERSION, offlinePresentation=offline, microphones=[DEFAULT_MICROPHONE], microphone=DEFAULT_MICROPHONE,
+            microphoneStatus="Choose a microphone or use your operating system default.",
+            preferencesStatus="", capabilitiesStatus="Refresh to read authenticated gateway capabilities.",
+            providerProfiles=[], routeOrder=[], routeAttempts="No provider attempts reported yet.",
+            lastResult="No transcription in this session.", corrections=[], correctionsStatus="Refresh to load correction rules.",
+            correctionsBusy=False, systemBusy=False, systemStatus="", modelStatus="", cudaStatus="",
+            device="cpu", model="small", cudaSupported=False, cudaInstallSupported=False,
+            confirmationTitle="", confirmationMessage="",
+        )
+        self._read_preferences()
+        self._read_backend()
+        self._apply_update(self._coordinator.snapshot())
+        self.selectGuide("hold")
+        self.poll()
+        self._timer = QTimer(self)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self.poll)
+        if start_timer:
+            self._timer.start()
+            if not offline:
+                self.refreshMicrophones()
+                self.refreshSystem()
+
+    @Property("QVariantMap", notify=stateChanged)
+    def state(self):
+        return deepcopy(self._state)
+
+    def _publish(self, **values):
+        if self._closed:
+            return
+        if QThread.currentThread() != self.thread():
+            raise RuntimeError("Aurora UI state must be changed on the Qt thread")
+        if any(self._state.get(key) != value for key, value in values.items()):
+            self._state.update(values)
+            self.stateChanged.emit()
+
+    def _status(self, message):
+        self._publish(preferencesStatus=str(message))
+
+    def _read_preferences(self):
+        with config_paths.settings_lock:
+            saved = dict(config_paths.DEFAULT_SETTINGS if self._offline else config_paths.settings)
+        primary, secondary = effective_keys(str(saved.get("dictation_primary_key", "ctrl_r")), str(saved.get("dictation_secondary_key", "ctrl_l")))
+        self._publish(
+            primaryKey=KEY_LABELS[primary], secondaryKey=KEY_LABELS[secondary],
+            primaryKeyId=primary, secondaryKeyId=secondary,
+            keyChoices=[{"id": key, "label": label} for key, label in KEY_LABELS.items()],
+            liveEnabled=saved.get("dictation_live_enabled") is True,
+            liveSupported=sys.platform.startswith("win"),
+            reducedMotion=saved.get("reduced_motion") is True,
+            overlayEnabled=saved.get("overlay_enabled", True) is True,
+            audioCuesEnabled=saved.get("audio_cues_enabled", True) is True,
+            audioCueVolume=int(saved.get("audio_cue_volume", 30)),
+            microphoneDbfs=saved.get("microphone_level_dbfs") is True,
+            showWhatsNew=saved.get("show_whats_new_on_update", True) is True,
+            updateLastCheck=str(saved.get("last_update_check_at") or "Not yet checked"),
+        )
+
+    def _read_backend(self):
+        if self._offline:
+            configured = active = BackendConfig("bundled", "http://127.0.0.1:8765", None, "disabled")
+        else:
+            configured, active = get_backend_config(), get_runtime_backend_config()
+        status = get_backend_status(active)
+        if configured != active:
+            status = f"Active until restart: {status}\nSaved for next launch: {get_backend_status(configured)}"
+        endpoint = urlsplit(active.api_url)
+        gateway_label = f"Active runtime gateway · {endpoint.scheme}://{endpoint.hostname or 'configured host'}"
+        if endpoint.port:
+            gateway_label += f":{endpoint.port}"
+        if configured != active:
+            gateway_label += " · Saved backend changes apply after restart."
+        self._publish(
+            backend=configured.backend, backendStatus=status, apiUrl=configured.api_url,
+            apiTokenPresent=bool(configured.api_token), openaiKeyPresent=bool(get_session_openai_api_key()) if not self._offline else False,
+            secureStorageAvailable=secure_storage_available() if not self._offline else False,
+            feedbackCaptureMethod=configured.feedback_capture_method,
+            outputLanguages=list(configured.allowed_output_languages),
+            languageChoices=[{"code": code, "label": name} for code, name in sorted(WHISPER_LANGUAGES.items(), key=lambda item: item[1])],
+            providerStrategy=configured.provider_strategy,
+            strategyChoices=[{"id": key, "label": label} for key, label in STRATEGIES.items()],
+            gpuCleanupEnabled=configured.gpu_cleanup_enabled,
+            gpuCleanupPreserveFormatting=configured.gpu_cleanup_preserve_formatting,
+            routeOrder=_route_order(configured.provider_strategy, self._capabilities),
+            correctionsGateway=active.api_url if active.backend == "api" else "Embedded backend",
+            correctionsGatewayLabel=gateway_label if active.backend == "api" else "Active runtime uses the embedded backend. Restart to apply saved backend changes.",
+            correctionsAvailable=active.backend == "api",
+        )
+
+    @Slot()
+    def poll(self):
+        if self._closed:
+            return
+        snapshot = self.system.transcription_ui_session.snapshot()
+        status = dict(self.system.get_dictation_status())
+        presentation = dictation_presentation(status)
+        client_enabled = True if self._offline else bool(self.system.client_enabled)
+        phase = snapshot.phase.value
+        title, detail = snapshot.headline, snapshot.detail
+        if snapshot.phase == UiPhase.IDLE:
+            if client_enabled:
+                title, detail = "Ready to dictate", f"Hold {self._state['primaryKey']} to start speaking."
+            else:
+                title, detail = "Microphone shortcuts are off", "Start the client in System to enable keyboard dictation."
+        elif snapshot.phase == UiPhase.RECORDING:
+            detail = f"Release {self._state['primaryKey']} to transcribe."
+        if presentation.active or presentation.pending_count or presentation.notice:
+            title, detail = presentation.headline.capitalize(), presentation.detail
+            if presentation.active:
+                detail += " · " + presentation.hint
+            if presentation.muted:
+                phase = "muted"
+        level = float(snapshot.level_fraction)
+        level = max(0., min(100., level * 100.)) if math.isfinite(level) else 0.
+        if presentation.freeze_waveform:
+            level = 0.
+        retained = self.system.has_failed_recording()
+        values = dict(
+            phase=phase, title=title, detail=detail, micLevel=level,
+            micLevelLabel="MUTED" if presentation.muted else "PAUSED" if presentation.freeze_waveform else microphone_level_label(snapshot.level_dbfs),
+            sessionActive=presentation.active, sessionMuted=presentation.muted,
+            sessionMode=presentation.mode, pendingCount=presentation.pending_count,
+            canCancel=bool(snapshot.can_cancel or presentation.active),
+            canFinish=bool(presentation.active and presentation.mode != "hold" and not status.get("finishing")),
+            captureBusy=bool(self._update_handoff_pending or self.system.is_transcription_busy() or presentation.active or snapshot.can_cancel or presentation.pending_count),
+            lastTextAvailable=self.system.has_last_transcript(), failedRecording=retained,
+            failedRecordingStatus=self.system.failed_recording_status() if retained else "",
+            canRetryFailed=bool(retained and self.system.can_retry_failed_recording()),
+            clientEnabled=client_enabled,
+            readinessLabel="READY" if client_enabled else "SHORTCUTS OFF",
+        )
+        if snapshot.provider:
+            values.update(lastResult=f"{snapshot.detail} · {snapshot.provider.display_name} · {snapshot.provider.latency_label}",
+                          routeAttempts=" · ".join(f"{a.display_name}: {a.duration_label} ({a.outcome.value})" for a in snapshot.attempts),
+                          lastRoute=active_route_label(snapshot.attempts))
+            last_attempts = {_canonical_provider(a.provider_id): f"Last request {a.duration_label} · {a.outcome.value}" for a in snapshot.attempts}
+            values["providerProfiles"] = [dict(p, lastRequestLabel=last_attempts.get(p["id"], p["lastRequestLabel"])) for p in self._state["providerProfiles"]]
+        self._publish(**values)
+
+    @Slot(str)
+    def selectGuide(self, mode):
+        if mode not in {"hold", "hands_free", "live"}:
+            return
+        self._guide_mode = mode
+        lesson = build_lesson(mode, self._state["primaryKeyId"], self._state["secondaryKeyId"], windows=self._state["liveSupported"], live_enabled=self._state["liveEnabled"])
+        self._publish(guideLesson={
+            "mode": lesson.mode, "title": lesson.title, "summary": lesson.summary,
+            "shortcut": lesson.shortcut, "safety": lesson.safety, "availability": lesson.availability,
+            "steps": [{"title": s.title, "detail": s.detail, "keys_down": sorted(s.keys_down),
+                       "state": s.state, "text": s.text, "duration_ms": s.duration_ms} for s in lesson.steps],
+        })
+
+    def _persist(self, values):
+        with config_paths.settings_lock:
+            previous = {key: config_paths.settings.get(key) for key in values}
+            config_paths.settings.update(values)
+            if not config_paths.save_settings():
+                config_paths.settings.update(previous)
+                raise ValueError("Could not save preferences. Previous values were restored.")
+
+    @Slot("QVariantMap")
+    def savePreferences(self, values):
+        if self._offline:
+            return
+        values = dict(values)
+        try:
+            changes = {}
+            for field, setting in (("reducedMotion", "reduced_motion"), ("overlayEnabled", "overlay_enabled"),
+                                   ("audioCuesEnabled", "audio_cues_enabled"), ("microphoneDbfs", "microphone_level_dbfs"),
+                                   ("showWhatsNew", "show_whats_new_on_update")):
+                if field in values:
+                    if not isinstance(values[field], bool):
+                        raise ValueError("Preference values must be true or false.")
+                    changes[setting] = values[field]
+            if "audioCueVolume" in values:
+                volume = float(values["audioCueVolume"])
+                if not math.isfinite(volume):
+                    raise ValueError("Choose an audio volume between 0 and 100.")
+                changes["audio_cue_volume"] = max(0, min(100, round(volume)))
+            if values.get("liveEnabled") is False:
+                changes["dictation_live_enabled"] = False
+            if changes:
+                self._persist(changes)
+            if "primaryKey" in values or "secondaryKey" in values or "primaryKeyId" in values or "secondaryKeyId" in values:
+                ids = {label: key for key, label in KEY_LABELS.items()}
+                primary = values.get("primaryKeyId", values.get("primaryKey", self._state["primaryKeyId"]))
+                secondary = values.get("secondaryKeyId", values.get("secondaryKey", self._state["secondaryKeyId"]))
+                self.system.configure_dictation_keys(ids.get(primary, primary), ids.get(secondary, secondary))
+            if "microphone" in values:
+                self._save_microphone(values["microphone"])
+            self._read_preferences()
+            self.selectGuide(self._guide_mode)
+            self._status("Preferences saved.")
+            if values.get("liveEnabled") is True and not self._state["liveEnabled"]:
+                if not self._state["liveSupported"]:
+                    raise ValueError("Live Dictation currently requires Windows physical-input safeguards.")
+                self._ask("enableLive", "Enable Live Dictation?", LIVE_NOTICE, self._enable_live)
+        except (ValueError, TypeError, OverflowError) as exc:
+            self._status(str(exc))
+            self._read_preferences()
+
+    def _enable_live(self):
+        self._persist({"dictation_live_enabled": True})
+        self._read_preferences()
+        self.selectGuide(self._guide_mode)
+        self._status("Live Dictation enabled.")
+
+    @Slot("QVariantMap")
+    def saveBackend(self, values):
+        if self._offline:
+            return
+        values = dict(values)
+        current = get_backend_config()
+        try:
+            if values.get("rememberOpenaiKey") and "openaiApiKey" in values and not secure_storage_available():
+                raise ValueError("Secure credential storage is unavailable. Leave Remember key off to use a session key.")
+            saved = save_backend_config(
+                backend=values.get("backend", current.backend), api_url=values.get("apiUrl", current.api_url),
+                api_token=values.get("apiToken", current.api_token),
+                feedback_capture_method=values.get("feedbackCaptureMethod", current.feedback_capture_method),
+                allowed_output_languages=values.get("outputLanguages", current.allowed_output_languages),
+                provider_strategy=values.get("providerStrategy", current.provider_strategy),
+                gpu_cleanup_enabled=values.get("gpuCleanupEnabled", current.gpu_cleanup_enabled),
+                gpu_cleanup_preserve_formatting=values.get("gpuCleanupPreserveFormatting", current.gpu_cleanup_preserve_formatting),
+            )
+            self._invalidate_config()
+            if "openaiApiKey" in values:
+                persist_openai_api_key(values["openaiApiKey"], remember=values.get("rememberOpenaiKey") is True)
+            active = get_runtime_backend_config()
+            restart = replace(saved, gpu_cleanup_preserve_formatting=active.gpu_cleanup_preserve_formatting) != active
+            self._read_backend()
+            self._status("Settings saved. Restart CtrlSpeak to apply the backend changes." if restart else "Settings saved. Formatting preference applies immediately.")
+        except Exception:
+            # Do not echo validation/transport exception text: URLs and secrets
+            # may be embedded in third-party exception messages.
+            self._status("Backend settings could not be fully saved. Check the URL, languages, credentials, and configuration folder permissions.")
+            self._read_backend()
+
+    def _invalidate_config(self):
+        self._config_epoch += 1
+        self._generation["capabilities"] += 1
+        self._generation["corrections"] += 1
+        self._mutation_queue.clear()
+        self._mutation_errors.clear()
+        self._capabilities = {}
+        self._confirmation = None
+        self._publish(providerProfiles=[], routeOrder=[], corrections=[], correctionsBusy=False,
+                      correctionsStatus="Settings changed. Refresh to load this gateway's rules.",
+                      capabilitiesStatus="Settings changed. Refresh to read gateway capabilities.")
+
+    def _ask(self, action, title, message, callback):
+        self._confirmation = (action, callback, self._config_epoch)
+        self._publish(confirmationTitle=title, confirmationMessage=message)
+        self.requestAction.emit("confirm:" + action)
+
+    @Slot(str)
+    def confirmAction(self, action):
+        pending, self._confirmation = self._confirmation, None
+        self._publish(confirmationTitle="", confirmationMessage="")
+        if not pending or pending[0] != action or pending[2] != self._config_epoch or self._closed:
+            return
+        try:
+            pending[1]()
+        except Exception:
+            self._status("The requested operation could not complete. Check CtrlSpeak's status and try again.")
+
+    @Slot()
+    def cancelConfirmation(self):
+        self._confirmation = None
+        self._publish(confirmationTitle="", confirmationMessage="")
+
+    @Slot(str)
+    def action(self, action):
+        if self._closed:
+            return
+        navigation = {"hide", "quit", "openCapture", "openRouting", "openCorrections", "openUpdates", "openSystem", "openTranscription"}
+        if self._offline and action not in navigation and not action.startswith("guide:"):
+            return
+        if self._update_handoff_pending and action in {
+            "startHandsFree", "startLive", "retryFailed", "startClient", "stopClient",
+            "checkUpdates", "downloadUpdate", "installUpdate", "cancelUpdate",
+            "downloadModel", "installCuda",
+        }:
+            return
+        controls = {"mute": "toggle_dictation_mute", "finish": "finish_dictation_mode",
+                    "cancel": "cancel_active_transcription", "copyPending": "copy_pending_dictation",
+                    "discardPending": "discard_pending_dictation", "copyLast": "copy_last_transcript_from_tray",
+                    "retryFailed": "request_retry_failed_recording", "discardFailed": "discard_failed_recording"}
+        if action in controls:
+            getattr(self.system, controls[action])()
+            self.poll()
+        elif action.startswith("guide:"):
+            self.selectGuide(action.partition(":")[2])
+        elif action in navigation | {"startHandsFree", "startLive", "openLogs", "startClient", "stopClient", "refreshServers"}:
+            self.requestAction.emit(action)
+        elif action == "refreshMicrophones":
+            self.refreshMicrophones()
+        elif action == "refreshCapabilities":
+            self.refreshCapabilities()
+        elif action == "refreshCorrections":
+            self.refreshCorrections()
+        elif action == "refreshSystem":
+            self.refreshSystem()
+        elif action == "checkUpdates" and not self._offline:
+            self._coordinator.check_async()
+        elif action == "cancelUpdate":
+            self._coordinator.cancel()
+        elif action == "downloadUpdate":
+            self._request_download()
+        elif action == "installUpdate":
+            self._request_install()
+        elif action == "viewRelease" and self._update_event.release:
+            webbrowser.open_new_tab(self._update_event.release.release_url)
+        elif action == "copyUpdateDiagnostics":
+            from PySide6.QtGui import QGuiApplication
+            event = self._update_event
+            QGuiApplication.clipboard().setText("\n".join((f"CtrlSpeak {APP_VERSION}", f"Runtime: {self._update_runtime}", f"State: {event.state}", f"Code: {event.error_code or 'none'}", f"Target: {event.release.version if event.release else 'none'}", f"Downloaded bytes: {event.downloaded}/{event.total}")))
+        elif action == "forgetOpenaiKey":
+            self._ask(action, "Forget OpenAI API key?", "Remove the saved OpenAI key from this computer and from the running session?", self._forget_key)
+        elif action == "clearGatewayToken":
+            self._ask(action, "Clear gateway token?", "Remove the saved gateway token? This may prevent access to an authenticated gateway after restart.", lambda: self.saveBackend({"apiToken": ""}))
+        elif action == "downloadModel":
+            self.saveSystem({"downloadModel": self._state["model"]})
+        elif action == "installCuda":
+            if not self._state.get("cudaInstallSupported"):
+                self.refreshSystem()
+            else:
+                self._ask(action, "Prepare CUDA runtime?", "Download the CUDA runtime required by CtrlSpeak on this Windows computer?", self._install_cuda)
+
+    def _forget_key(self):
+        forget_openai_api_key()
+        self._read_backend()
+        self._status("OpenAI key removed from this computer and the current session.")
+
+    def _run_job(self, kind, generation, work, *, epoch=None):
+        signal = self._jobFinished
+        def run():
+            try:
+                value, error = work(), False
+            except Exception:
+                value, error = None, True
+            try:
+                signal.emit((kind, generation, epoch, value, error))
+            except RuntimeError:
+                # The application may already have destroyed its Qt owner.
+                pass
+        try:
+            threading.Thread(target=run, name="CtrlSpeakQt-" + kind, daemon=True).start()
+        except Exception:
+            signal.emit((kind, generation, epoch, None, True))
+
+    @Slot(object)
+    def _finish_job(self, result):
+        kind, generation, epoch, value, error = result
+        if kind == "updateHandoff":
+            # A detached helper is already waiting for this process to exit.
+            # Never discard a successful launch because a backend, page, or
+            # coordinator generation changed while verified files were copied.
+            self._update_handoff_pending = False
+            if not error:
+                self.requestAction.emit("updateShutdown")
+            else:
+                self.system.end_update_handoff()
+                if not self._closed:
+                    self._apply_update(self._update_event)
+                    self._publish(updateStatus="The updater could not be prepared. Your installed version is unchanged. Retry or inspect the CtrlSpeak logs.")
+                    self.poll()
+            return
+        if self._closed:
+            return
+        if kind == "mutation":
+            self._mutation_running = False
+            if epoch == self._config_epoch:
+                if error:
+                    self._mutation_errors.append("A correction change failed. Check access and try again.")
+                self._publish(correctionsStatus=" · ".join(self._mutation_errors) if error else "Correction saved.")
+            self._start_mutation()
+            if not self._mutation_running and not self._mutation_queue and epoch == self._config_epoch:
+                self.refreshCorrections()
+            return
+        if generation != self._generation[kind] or (epoch is not None and epoch != self._config_epoch):
+            return
+        if kind in {"capabilities", "corrections"} and value is not None:
+            current = get_runtime_backend_config() if kind == "corrections" else get_backend_config()
+            if value[0] != current:
+                return
+        if kind == "microphones":
+            if error:
+                self._publish(microphoneStatus="Microphones could not be read. Check the operating system audio settings.")
+                return
+            self._microphones = {DEFAULT_MICROPHONE: None}
+            for name, label in value:
+                self._microphones[str(label or name)] = name
+            preferred = self.system.get_input_device_preference()
+            selected = next((label for label, name in self._microphones.items() if name == preferred), DEFAULT_MICROPHONE)
+            self._publish(microphones=list(self._microphones), microphone=selected,
+                          microphoneStatus="Preferred microphone unavailable; system default will be used." if preferred and selected == DEFAULT_MICROPHONE else "Microphone preference is ready.")
+        elif kind == "capabilities":
+            if error:
+                self._capabilities = {}
+                self._publish(providerProfiles=[], routeOrder=[], capabilitiesStatus="Gateway unavailable. Check the URL, network link, and token.")
+                return
+            _config, payload, rtt = value
+            self._capabilities = payload
+            order = _route_order(_config.provider_strategy, payload)
+            profiles = providers_from_capabilities(payload)
+            cards = []
+            for p in profiles:
+                provider_id = _canonical_provider(p.provider_id)
+                cards.append({"id": provider_id, "label": p.display_name, "model": p.model_name or "", "device": p.device or "",
+                              "stateLabel": p.state_label, "probeLabel": "Worker probe " + format_latency_ms(p.probe_duration_ms) if p.probe_duration_ms is not None else "Gateway RTT " + format_latency_ms(rtt),
+                              "detail": "Availability is verified by a request." if provider_id == "openai-gpt-transcribe" else "Advertised by the authenticated gateway.",
+                              "lastRequestLabel": "No request in this session", "order": order.index(provider_id) + 1 if provider_id in order else 0})
+            choices = [{"id": "server-default", "label": STRATEGIES["server-default"]}]
+            for raw in payload.get("strategies", []):
+                if isinstance(raw, dict) and isinstance(raw.get("id"), str) and raw["id"] in STRATEGIES and raw["id"] != "server-default":
+                    choices.append({"id": raw["id"], "label": STRATEGIES[raw["id"]]})
+            self._publish(providerProfiles=cards, strategyChoices=choices, routeOrder=order,
+                          capabilitiesStatus=f"Authenticated gateway responded · RTT {format_latency_ms(rtt)}")
+        elif kind == "corrections":
+            self._publish(correctionsBusy=False)
+            if error:
+                self._publish(correctionsStatus="Corrections unavailable. Check Remote API access and try again.")
+            else:
+                rules = [{key: rule.get(key) for key in ("id", "source_phrase", "replacement_phrase", "scope", "enabled", "priority")} for rule in value[1]]
+                suffix = " · " + " · ".join(self._mutation_errors) if self._mutation_errors else ""
+                self._publish(corrections=rules, correctionsStatus=f"{len(rules)} visible correction rules · active runtime gateway{suffix}")
+                self._mutation_errors.clear()
+        elif kind == "system":
+            self._publish(systemBusy=False)
+            if error:
+                self._publish(systemStatus="System operation did not complete. Check local model/runtime availability and try again.")
+            else:
+                self._publish(**value)
+
+    @Slot()
+    def refreshMicrophones(self):
+        if self._offline:
+            return
+        self._generation["microphones"] += 1
+        self._publish(microphoneStatus="Reading microphones…")
+        self._run_job("microphones", self._generation["microphones"], self.system.list_input_audio_devices)
+
+    def _save_microphone(self, label):
+        if label not in self._microphones:
+            raise ValueError("Refresh microphones and choose an available input device.")
+        # The runtime reads this exact setting at capture time. Persist here so
+        # a disk failure can restore the old value before reporting success.
+        self._persist({"input_device": self._microphones[label]})
+        self._publish(microphone=label, microphoneStatus="Microphone preference saved.")
+
+    @Slot()
+    def refreshCapabilities(self):
+        if self._offline:
+            return
+        self._generation["capabilities"] += 1
+        config = get_backend_config()
+        if config.backend != "api":
+            self._capabilities = {}
+            self._publish(providerProfiles=[], routeOrder=[], capabilitiesStatus="Embedded backend selected. Gateway telemetry is inactive.")
+            return
+        self._publish(capabilitiesStatus="Reading authenticated gateway capabilities…")
+        factory = self._client_factory
+        def work():
+            started = time.monotonic()
+            payload = factory(config, timeout_seconds=10).get_capabilities()
+            return config, payload, (time.monotonic() - started) * 1000
+        self._run_job("capabilities", self._generation["capabilities"], work, epoch=self._config_epoch)
+
+    @Slot()
+    def refreshCorrections(self):
+        if self._offline:
+            return
+        if self._mutation_running or self._mutation_queue:
+            return
+        self._generation["corrections"] += 1
+        config = get_runtime_backend_config()
+        if config.backend != "api":
+            self._publish(corrections=[], correctionsBusy=False, correctionsStatus="Corrections require the active Remote API backend. Restart to apply saved backend changes.")
+            return
+        self._publish(correctionsBusy=True, correctionsStatus="Loading correction rules…")
+        factory = self._client_factory
+        self._run_job("corrections", self._generation["corrections"], lambda: (config, factory(config, timeout_seconds=20).list_corrections()), epoch=self._config_epoch)
+
+    @Slot(str, "QVariantMap")
+    def correction(self, operation, values):
+        if self._offline:
+            return
+        values = dict(values)
+        if get_runtime_backend_config().backend != "api":
+            self._publish(correctionsStatus="Corrections require the active Remote API backend. Restart to apply saved backend changes.")
+            return
+        if operation not in {"add", "update", "delete"}:
+            return
+        if operation == "add" or any(key in values for key in ("source_phrase", "replacement_phrase")):
+            source, replacement = str(values.get("source_phrase", "")).strip(), str(values.get("replacement_phrase", "")).strip()
+            if not source or not replacement or source == replacement:
+                self._publish(correctionsStatus="Enter two different, non-empty phrases.")
+                return
+            values.update(source_phrase=source, replacement_phrase=replacement)
+        if operation != "add" and not any(str(r["id"]) == str(values.get("id")) for r in self._state["corrections"]):
+            self._publish(correctionsStatus="Refresh and select a correction rule first.")
+            return
+        callback = lambda: self._enqueue_mutation(operation, values)
+        if operation == "delete":
+            self._ask("deleteCorrection", "Delete correction?", "Delete the selected correction rule from the active runtime gateway?", callback)
+        elif operation == "add" and values.get("scope") == "global":
+            self._ask("globalCorrection", "Create a global correction?", "This rule will apply to every gateway user. Create it with global scope?", callback)
+        else:
+            callback()
+
+    def _enqueue_mutation(self, operation, values):
+        self._generation["corrections"] += 1
+        self._mutation_queue.append((self._config_epoch, get_runtime_backend_config(), operation, dict(values)))
+        self._publish(correctionsBusy=True, correctionsStatus="Saving correction changes…")
+        self._start_mutation()
+
+    def _start_mutation(self):
+        if self._mutation_running or not self._mutation_queue:
+            return
+        epoch, config, operation, values = self._mutation_queue.popleft()
+        if epoch != self._config_epoch:
+            self._start_mutation()
+            return
+        self._mutation_running = True
+        factory = self._client_factory
+        def work():
+            client = factory(config, timeout_seconds=20)
+            if operation == "add":
+                return client.create_correction(values["source_phrase"], values["replacement_phrase"], scope=values.get("scope", "user"))
+            if operation == "delete":
+                return client.delete_correction(str(values["id"]))
+            changes = {key: values[key] for key in ("source_phrase", "replacement_phrase", "enabled") if key in values}
+            return client.update_correction(str(values["id"]), **changes)
+        self._run_job("mutation", 0, work, epoch=epoch)
+
+    @Slot(object)
+    def _apply_update(self, event):
+        if self._closed or event.generation < self._update_event.generation:
+            return
+        self._update_event = event
+        busy = self._update_handoff_pending or event.state in {"checking", "downloading", "applying_patch", "falling_back", "verifying", "launching_updater"}
+        writable = self._update_runtime == "packaged_user_writable"
+        status = event.message
+        if self._update_runtime == "source_checkout":
+            status += " Source checkouts are updated through Git; binary installation is disabled."
+        if self._update_runtime == "packaged_manual_install_required":
+            status += " This installation requires a manual update."
+        if self._update_handoff_pending:
+            status = "Preparing the verified update. CtrlSpeak will restart when the external updater is ready."
+        release = event.release
+        receipt = None if self._offline else latest_completed_transfer()
+        transfer = ""
+        if receipt:
+            transfer = f"Previous transfer: {receipt.get('transfer_mode', 'full')} · {receipt.get('downloaded_bytes', 0)} bytes"
+        self._publish(updateState="launching_updater" if self._update_handoff_pending else event.state, updateStatus=status, updateBusy=busy,
+                      updateProgress=round(min(100., 100. * event.downloaded / event.total), 1) if event.total else 0.,
+                      updateCanCheck=not busy, updateCanCancel=not self._update_handoff_pending and event.state in {"downloading", "applying_patch", "falling_back"},
+                      updateCanDownload=bool(not busy and writable and release and event.state in {"available", "failed"}),
+                      updateCanInstall=bool(not busy and writable and event.state == "ready_to_install" and release and event.transaction),
+                      updateReleaseAvailable=bool(release), updateRuntime=self._update_runtime,
+                      updateVersion=str(release.version) if release else "", updateNotes=sanitize_release_notes(release.notes) if release else "",
+                      updateTransfer=transfer)
+        if not self._offline and event.state in {"up_to_date", "available", "newer_than_release", "manual_install_required"} and event.generation != self._last_check_generation:
+            self._last_check_generation = event.generation
+            try:
+                checked = utc_now_iso()
+                self._persist({"last_update_check_at": checked})
+                self._publish(updateLastCheck=checked)
+            except ValueError:
+                self._publish(updateStatus=status + " The check time could not be saved.")
+
+    def _request_download(self):
+        event = self._update_event
+        if not self._state.get("updateCanDownload") or not event.release:
+            self._status("A verified update in a writable packaged installation is required.")
+            return
+        generation, release = event.generation, event.release
+        def download():
+            if self._update_event.generation == generation and self._update_event.release == release:
+                self._coordinator.download_async(installation_path=Path(sys.executable))
+        description = f"{release.transfer_description}: {release.download_size / (1024 * 1024):.1f} MB"
+        self._ask("downloadUpdate", "Download verified update?", f"Update CtrlSpeak {APP_VERSION} to {release.version}.\n{description}\nSettings and models are retained. A full download is used if a delta cannot be applied.", download)
+
+    def _request_install(self):
+        event = self._update_event
+        if not self._state.get("updateCanInstall") or not event.transaction:
+            return
+        if self.system.is_transcription_busy():
+            self._status("Finish or cancel the current transcription before restarting to update.")
+            return
+        generation, transaction = event.generation, event.transaction
+        def install():
+            from utils.update_helper import prepare_update_handoff
+            if self._update_handoff_pending or self._update_event.generation != generation or self._update_event.transaction != transaction or self.system.is_transcription_busy():
+                return
+            if not self.system.begin_update_handoff():
+                self._status("Finish or cancel the current transcription before restarting to update.")
+                return
+            self._update_handoff_pending = True
+            self._apply_update(self._update_event)
+            self.poll()
+            self._run_job("updateHandoff", generation, lambda: prepare_update_handoff(transaction))
+        self._ask("installUpdate", "Restart and install?", "CtrlSpeak will close, apply the verified update, and restart. The updater can restore the previous executable if startup verification fails.", install)
+
+    @staticmethod
+    def _system_snapshot():
+        from utils import models
+        from utils.cuda_probe import automatic_runtime_install_supported
+        name = models.get_current_model_name()
+        supported = models.cuda_driver_available()
+        ready = supported and models.cuda_runtime_ready(ignore_preference=True, quiet=True)
+        return dict(device=models.get_device_preference(), model=name,
+                    modelStatus=f"{name}: {'available locally' if models.model_files_present(models.model_store_path_for(name)) else 'not downloaded'}.",
+                    cudaSupported=supported, cudaInstallSupported=supported and automatic_runtime_install_supported(),
+                    cudaStatus="CUDA runtime is ready." if ready else "CUDA runtime is not ready." if supported else "No compatible NVIDIA GPU detected.",
+                    systemStatus="Local runtime status refreshed.")
+
+    @Slot()
+    def refreshSystem(self):
+        if self._offline or self._state.get("systemBusy"):
+            return
+        self._generation["system"] += 1
+        self._publish(systemBusy=True)
+        self._run_job("system", self._generation["system"], self._system_snapshot)
+
+    @Slot("QVariantMap")
+    def saveSystem(self, values):
+        if self._offline or self._update_handoff_pending:
+            return
+        values = dict(values)
+        if "microphone" in values:
+            try:
+                self._save_microphone(values["microphone"])
+            except Exception:
+                self._status("Microphone preference could not be saved. Refresh devices and try again.")
+        if self._state.get("systemBusy"):
+            return
+        if "downloadModel" in values:
+            name = values["downloadModel"]
+            if name not in {"small", "large-v3"}:
+                return
+            self._ask("downloadModel", "Download local model?", f"Download the {name} speech model from Hugging Face into CtrlSpeak's model folder? This can be a large download.", lambda: self._download_model(name))
+        elif "model" in values or "device" in values:
+            name, device = values.get("model"), values.get("device")
+            if name is not None and name not in {"small", "large-v3"}:
+                self._status("Choose the small or large-v3 model.")
+                return
+            if device is not None and device not in {"cpu", "cuda"}:
+                self._status("Choose CPU or CUDA.")
+                return
+            self._run_system_change(model=name, device=device)
+
+    def _run_system_change(self, *, model=None, device=None):
+        if self._offline or self._state.get("systemBusy") or self.system.is_transcription_busy():
+            self._status("Finish the current operation before changing the local runtime.")
+            return
+        self._generation["system"] += 1
+        self._publish(systemBusy=True, systemStatus="Preparing local runtime…")
+        def work():
+            from utils import models
+            if model:
+                if not models.model_files_present(models.model_store_path_for(model)):
+                    return dict(systemStatus="Download this model before activating it.")
+                models.set_current_model_name(model)
+            if device:
+                if device == "cuda" and not models.cuda_runtime_ready(ignore_preference=True, quiet=True):
+                    return dict(systemStatus="CUDA is not ready. Prepare the runtime before switching to GPU.")
+                models.set_device_preference(device)
+            if model or device:
+                models.unload_transcriber()
+                if models.initialize_transcriber(force=True, allow_client=True, interactive=False) is None:
+                    raise ValueError("Model initialization failed")
+            result = AuroraBridge._system_snapshot()
+            result["systemStatus"] = "Local runtime updated."
+            return result
+        self._run_job("system", self._generation["system"], work)
+
+    def _install_cuda(self):
+        if self._offline or self._state.get("systemBusy") or self.system.is_transcription_busy():
+            return
+        from utils import models
+        from utils.cuda_probe import automatic_runtime_install_supported
+        if not automatic_runtime_install_supported() or not models.cuda_driver_available():
+            self._status("Automatic CUDA installation is unavailable on this system. See the build guide for Linux prerequisites.")
+            return
+        if not models.ensure_cuda_runtime_from_existing():
+            models.download_cuda_runtime_with_gui()
+        self.refreshSystem()
+
+    def _download_model(self, name):
+        if self._offline or self._state.get("systemBusy") or self.system.is_transcription_busy():
+            return
+        from utils import models
+        completed = models.download_model_with_gui(name, block_during_download=True)
+        self._status("Model downloaded. Select Activate to use it." if completed else "Model download did not complete.")
+        self.refreshSystem()
+
+    @Slot()
+    def refresh(self):
+        self._read_preferences()
+        self._read_backend()
+        self.poll()
+
+    @Slot()
+    def stop(self):
+        self.close()
+
+    @Slot()
+    def close(self):
+        if self._closed:
+            return
+        self._timer.stop()
+        self._closed = True
+        self._confirmation = None
+        self._mutation_queue.clear()
+        self._coordinator.remove_listener(self._update_listener)
