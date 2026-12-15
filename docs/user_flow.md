@@ -1,8 +1,7 @@
 # CtrlSpeak desktop workflow
 
-This guide describes the 0.9.0 Aurora Glass development candidate. The current
-published release is 0.8.8; see the [candidate record](V0.9.0_RELEASE.md) for
-verification and release status.
+This guide covers CtrlSpeak 0.9.0. See the [Aurora Glass release record](V0.9.0_RELEASE.md)
+for screenshots and verification details.
 
 ## 1. Launch and platform readiness
 

@@ -4,20 +4,18 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
-## 0.9.0 — Unreleased
+## 0.9.0 — 2026-12-15
 
-- Introduce Aurora Glass: a light control centre with sidebar navigation,
-  clear session status, three dictation actions and matching floating overlays.
-- Move desktop presentation to PySide6 and Qt Quick while retaining the
-  existing capture, routing, correction, insertion and signed-update engines.
-- Replace the fullscreen intro-video setup with compact Qt confirmation and
-  progress dialogs, preserving model/CUDA download workers and cancellation.
-- Keep configured shortcuts, mute and held-text safeguards, Windows wake
-  recovery, per-user settings and platform availability intact.
-- Synchronize desktop, service, transport/helper and packaging version metadata.
-  This development branch does not publish a release or deploy the fleet.
+- Aurora Glass brings a light control centre, three dictation cards and
+  floating indicators for listening, processing and mute.
+- Try shortcuts without recording in the animated Guide. Change shortcuts
+  and Live opt-in in System. Turn on Reduce motion in Capture.
+- Keep using the signed updater. The download includes Qt Quick and PySide6
+  and preserves your settings and models. Large updates can use a full download.
+- First-run model and CUDA downloads now show progress and cancellation in
+  a compact dialog. Existing routing, corrections and text insertion carry over.
 
-See [the candidate scope and verification record](docs/V0.9.0_RELEASE.md).
+See the [screenshots and verification record](docs/V0.9.0_RELEASE.md).
 
 ## 0.8.8 — 2026-12-15
 

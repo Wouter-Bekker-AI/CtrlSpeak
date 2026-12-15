@@ -2,15 +2,13 @@
 
 CtrlSpeak records speech and inserts the transcript into the active text field.
 Use it on Windows or an Ubuntu **X11/Xorg** desktop, with local Whisper or a
-configured CtrlSpeak gateway. **0.9.0 is the unreleased Aurora Glass development
-line:** a light desktop interface built with PySide6 and Qt Quick, with clear
-session status, three familiar dictation actions and matching floating overlays.
-The recording engine, shortcuts, provider routing and signed updater retain
-their existing contracts.
+configured CtrlSpeak gateway. **Aurora Glass** brings a light control centre,
+an animated shortcut guide and matching recording overlays. Your existing
+shortcuts, settings and provider preferences carry over.
 
-The latest published release remains **0.8.8**. Pushing this development branch
-does not publish an update or change an installed client.
-[Aurora Glass candidate](docs/V0.9.0_RELEASE.md) · [Published 0.8.8](docs/V0.8.8_RELEASE.md)
+Already on 0.8.8? Choose **Check for updates** in the tray. Qt is included
+in the download. A full download still uses the normal in-place updater.
+[0.9.0 release notes](docs/V0.9.0_RELEASE.md) · [Previous release](docs/V0.8.8_RELEASE.md)
 
 [Actual Capture screenshot](docs/design/v0.9.0-aurora-glass/capture.png) ·
 [Actual Guide screenshot](docs/design/v0.9.0-aurora-glass/guide.png)

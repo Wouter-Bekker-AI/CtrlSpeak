@@ -1,13 +1,9 @@
-# CtrlSpeak API v0.9.0 candidate
+# CtrlSpeak API v0.9.0
 
-0.9.0 changes desktop presentation to Aurora Glass with PySide6 and Qt Quick.
-Service, desktop and helper source metadata share the candidate version;
-endpoints, authentication, language rules, corrections, transport protocol,
-response schema and S1 selection are unchanged. Existing 0.7.7 and 0.8.x
-clients remain compatible. The new interface, mic-meter setting, animated
-guide and signed updater are desktop-only. This branch does not deploy the
-candidate; the current published release remains 0.8.8.
-See [the candidate record](V0.9.0_RELEASE.md).
+Aurora Glass changes the desktop interface. The gateway, worker and helper
+share the 0.9.0 version. Endpoints, authentication, language rules,
+corrections, transport protocol, response schema and S1 selection remain
+compatible with 0.7.7 and 0.8.x clients. See the [release record](V0.9.0_RELEASE.md).
 
 ## Desktop dictation modes and compatibility (0.8.0)
 

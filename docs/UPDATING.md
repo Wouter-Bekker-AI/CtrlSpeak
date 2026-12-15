@@ -1,17 +1,13 @@
 # Updating and releasing CtrlSpeak
 
-## 0.9.0 development status
+## Moving to Aurora Glass
 
-Aurora Glass is an unreleased branch candidate. The published stable release
-remains 0.8.8. A branch push is for review and CI only; it does not install
-0.9.0 or authorize a release tag, fleet deployment or client replacement.
+Update from 0.8.8 using the existing signed updater. The release includes
+the new Qt runtime. If the patch exceeds the size limit, the updater uses
+the full executable and still upgrades in place. Keep the standard filename.
+Settings and models stay in the same per-user folders.
 
-The PySide6/Qt Quick migration changes update presentation, not its trust or
-transaction model. The existing coordinator still owns discovery, transfer,
-verification and handoff. Qt controls must reflect its real state through
-queued GUI updates and must not enable installation from a source checkout.
-The candidate's [verification record](V0.9.0_RELEASE.md) is separate from the
-future signed-release workflow below.
+See the [0.9.0 release record](V0.9.0_RELEASE.md) for verification details.
 
 ## End-user update flow
 

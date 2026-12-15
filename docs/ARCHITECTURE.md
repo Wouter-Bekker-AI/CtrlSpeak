@@ -17,7 +17,7 @@ desktop executable; the release workflow coordinates server-side selectors.
 | Text delivery | [dictation_text.py](../utils/dictation_text.py) prepares safe insertion text; [winio.py](../utils/winio.py) lazily selects the [Windows](../utils/windows_input.py) or [X11](../utils/linux_input.py) adapter. [feedback_capture.py](../utils/feedback_capture.py) observes user edits; [transcript_audit.py](../utils/transcript_audit.py) is private and may contain text. |
 | Signed updates | [update_manager.py](../utils/update_manager.py) verifies manifests/downloads; [binary_delta.py](../utils/binary_delta.py) reconstructs exact targets; [update_helper.py](../utils/update_helper.py) owns restart, health and rollback. |
 
-Aurora Glass is the sole management interface in the 0.9.0 candidate. PySide6
+Aurora Glass is the sole management interface in 0.9.0. PySide6
 hosts Qt Quick on the main thread; QML renders state and sends deliberate
 actions through the bridge. Capture, Guide, Transcription, Routing, Corrections,
 Updates and System remain accessible from the sidebar. No second Tk management
@@ -63,6 +63,4 @@ Deployment tooling lives in [deploy_fleet.py](../scripts/deploy_fleet.py) and
 checkout, identify deployed code. Secrets, models, settings, installed binaries
 and production SQLite are not source files.
 
-The 0.9.0 branch is an unreleased candidate. Its synchronized source version
-does not establish a deployed fleet revision or a published signed artifact.
-See the [candidate record](V0.9.0_RELEASE.md) for current verification evidence.
+See the [0.9.0 release record](V0.9.0_RELEASE.md) for verification evidence.

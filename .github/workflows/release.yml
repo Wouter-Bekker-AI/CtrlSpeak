@@ -292,11 +292,15 @@ jobs:
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             shopt -s nullglob
             assets=(release/CtrlSpeak-windows-x86_64.exe release/CtrlSpeak-linux-x86_64 release/update-manifest.json release/update-manifest.sig release/SHA256SUMS release/*.vcdiff)
+            notes=(--generate-notes)
+            if [[ -s "docs/release-notes/$RELEASE_TAG.md" ]]; then
+              notes=(--notes-file "docs/release-notes/$RELEASE_TAG.md")
+            fi
             gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --draft \
-            --generate-notes \
+            "${notes[@]}" \
             --title "CtrlSpeak ${RELEASE_TAG#v}" \
             "${assets[@]}"
           fi
