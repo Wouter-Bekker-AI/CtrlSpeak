@@ -15,7 +15,7 @@ ApplicationWindow {
     height: 810
     minimumWidth: 900
     minimumHeight: 620
-    visible: true
+    visible: false // The owner fits the native frame to the active work area before showing.
     title: "CtrlSpeak " + (s.version || "0.9.0") + " · Aurora Glass"
     color: Theme.background
     font.family: Theme.fontFamily

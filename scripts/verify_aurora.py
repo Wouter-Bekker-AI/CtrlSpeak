@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -117,7 +118,10 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, help="Save native page screenshots and a JSON receipt here")
     parser.add_argument("--keep-open", action="store_true", help="Keep the isolated, offline Capture window open after checks")
     parser.add_argument("--startup-check", action="store_true", help="Check the normal main/tray entry in an isolated process")
+    parser.add_argument("--offscreen-layout-check", action="store_true", help="Verify exact large layouts independently of the desktop size")
     args = parser.parse_args()
+    if args.offscreen_layout_check:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
     output = args.output_dir.resolve() if args.output_dir else None
     if output:
         output.mkdir(parents=True, exist_ok=True)
@@ -125,6 +129,8 @@ def main() -> int:
     # Isolation must precede imports that configure logging or read settings.
     with tempfile.TemporaryDirectory(prefix="ctrlspeak-aurora-check-") as profile, ExitStack() as stack:
         stack.enter_context(patch.dict(os.environ, {"APPDATA": profile, "XDG_CONFIG_HOME": profile}))
+        # Windows cannot delete the temporary profile while FileHandler owns it.
+        stack.callback(logging.shutdown)
         stack.enter_context(patch("socket.socket.connect", _forbidden))
         stack.enter_context(patch("socket.socket.connect_ex", _forbidden))
         stack.enter_context(patch("pyaudio.PyAudio", _forbidden))
@@ -168,12 +174,36 @@ def main() -> int:
             assert isinstance(window, QQuickWindow), "The normal management surface must be a Qt Quick window"
             assert owner.engine.rootObjects(), "The real QML application did not create a root"
             assert window.contentItem() is not None, "Qt Quick scene root is missing"
+            owner.bring_to_front()
+            assert QTest.qWaitForWindowExposed(window, 3000), "Native window was not exposed"
+            QTest.qWait(180)
+            screen = window.screen() or app.primaryScreen()
+            available = screen.availableGeometry()
+            margins = window.frameMargins()
+            offscreen = app.platformName() == "offscreen"
+            screen_receipt = {
+                "name": screen.name(), "available_geometry": [available.x(), available.y(), available.width(), available.height()],
+                "device_pixel_ratio": screen.devicePixelRatio(),
+                "frame_margins": [margins.left(), margins.top(), margins.right(), margins.bottom()],
+            }
+            if offscreen:
+                sizes = SIZES
+            else:
+                # Exercise real desktop windows within its actual usable area.
+                # The independent offscreen pass below covers the larger layouts.
+                limit_width = available.width() - margins.left() - margins.right() - 16
+                limit_height = available.height() - margins.top() - margins.bottom() - 16
+                assert limit_width >= window.minimumWidth() and limit_height >= window.minimumHeight(), screen_receipt
+                sizes = tuple(dict.fromkeys((min(w, limit_width), min(h, limit_height)) for w, h in SIZES))
             screenshot_names = []
-            for width, height in SIZES:
+            actual_sizes = []
+            for width, height in sizes:
                 owner.bring_to_front()
                 assert QTest.qWaitForWindowExposed(window, 3000), "Native window was not exposed"
                 QTest.qWait(180)
                 window.resize(width, height)
+                if not offscreen:
+                    window.setPosition(available.x() + margins.left() + 8, available.y() + margins.top() + 8)
                 for page in PAGES:
                     assert window.setProperty("currentPage", page), "Main.qml must expose currentPage"
                     owner.bridge.refresh()
@@ -183,6 +213,8 @@ def main() -> int:
                     assert (window.width(), window.height()) == (width, height), (
                         f"Requested layout {width}x{height} was not applied: {window.width()}x{window.height()}"
                     )
+                    if not offscreen:
+                        assert available.contains(window.frameGeometry()), f"{page} frame exceeds available desktop: {window.frameGeometry()} vs {available}"
                     frame = window.grabWindow()
                     assert not frame.isNull(), f"{page} produced an empty native frame"
                     assert frame.width() > 0 and frame.height() > 0
@@ -190,6 +222,7 @@ def main() -> int:
                         name = f"{page.lower()}-{width}x{height}.png"
                         assert frame.save(str(output / name)), f"Unable to save {name}"
                         screenshot_names.append(name)
+                actual_sizes.append([window.width(), window.height()])
 
             window.setProperty("currentPage", "Capture")
             owner.bring_to_front()
@@ -209,24 +242,32 @@ def main() -> int:
             assert len(owner.engine.rootObjects()) == 1, "Reopening must reuse one management QML root"
             assert not qml_errors, "QML errors:\n" + "\n".join(qml_errors)
 
-            startup = [sys.executable, str(Path(__file__).resolve()), "--startup-check"]
-            if output:
-                startup.extend(("--output-dir", str(output)))
-            subprocess.run(startup, cwd=ROOT, check=True, timeout=40)
+            if not args.offscreen_layout_check:
+                startup = [sys.executable, str(Path(__file__).resolve()), "--startup-check"]
+                if output:
+                    startup.extend(("--output-dir", str(output)))
+                subprocess.run(startup, cwd=ROOT, check=True, timeout=40)
+            if not offscreen:
+                layout_check = [sys.executable, str(Path(__file__).resolve()), "--offscreen-layout-check"]
+                if output:
+                    layout_check.extend(("--output-dir", str(output / "offscreen-layouts")))
+                subprocess.run(layout_check, cwd=ROOT, check=True, timeout=40)
 
             receipt = {
                 "ok": True, "toolkit": "Qt Quick", "qt_version": qVersion(),
                 "platform": app.platformName(), "offline": True,
-                "pages": list(PAGES), "sizes": [list(size) for size in SIZES],
+                "pages": list(PAGES), "sizes": actual_sizes,
+                "requested_sizes": [list(size) for size in SIZES], "screen": screen_receipt,
+                "exact_large_layouts_offscreen": True,
                 "qml_errors": qml_errors, "messages": messages,
-                "hide_reopen": True, "normal_startup": True, "screenshots": screenshot_names,
-                "scope": "Native pages and lifecycle only; no microphone, provider, physical key or Windows wake test",
+                "hide_reopen": True, "normal_startup": not args.offscreen_layout_check, "screenshots": screenshot_names,
+                "scope": ("Offscreen layouts" if offscreen else "Native pages") + " and lifecycle only; no microphone, provider, physical key or Windows wake test",
             }
             if output:
                 (output / "aurora-verification.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
             print(json.dumps(receipt, sort_keys=True))
             if args.keep_open:
-                window.resize(*SIZES[0])
+                window.resize(*sizes[0])
                 owner.bring_to_front()
                 app.exec()
             return 0

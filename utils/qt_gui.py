@@ -254,13 +254,36 @@ class ManagementWindow:
             self.bridge.stop()
             raise RuntimeError("Aurora Glass could not load its QML interface")
         self.window = self.engine.rootObjects()[0]
-        screen = application.primaryScreen()
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QCursor
+        screen = application.screenAt(QCursor.pos()) or application.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
-            self.window.setMinimumWidth(min(900, available.width()))
-            self.window.setMinimumHeight(min(620, available.height()))
-            self.window.resize(min(self.window.width(), available.width()), min(self.window.height(), available.height()))
+            self.window.setScreen(screen)
+            preferred = (self.window.width(), self.window.height())
+            # Fit before creating the HWND: Windows rejects oversized initial
+            # frames on small/high-DPI monitors even when the window is hidden.
+            safe_width = max(1, available.width() - 32)
+            safe_height = max(1, available.height() - 64)
+            self.window.setMinimumWidth(min(900, safe_width))
+            self.window.setMinimumHeight(min(620, safe_height))
+            self.window.resize(min(preferred[0], safe_width), min(preferred[1], safe_height))
+            self.window.create()
+            frame = self.window.frameMargins()
+            # Some X11 window managers report zero margins until first map.
+            # Keep a conservative decoration reserve in that case as well.
+            max_width = max(1, available.width() - max(32, frame.left() + frame.right()) - 16)
+            max_height = max(1, available.height() - max(64, frame.top() + frame.bottom()) - 16)
+            self.window.setMinimumWidth(min(900, max_width))
+            self.window.setMinimumHeight(min(620, max_height))
+            width, height = min(preferred[0], max_width), min(preferred[1], max_height)
+            self.window.resize(width, height)
+            self.window.setFramePosition(QPoint(
+                available.left() + max(0, (available.width() - width - frame.left() - frame.right()) // 2),
+                available.top() + max(0, (available.height() - height - frame.top() - frame.bottom()) // 2),
+            ))
         self._disposed = False
+        self.window.show()
 
     def is_open(self):
         return not self._disposed and self.window.isVisible()

@@ -144,7 +144,8 @@ def verify(args):
         "candidate_input_copy": str(candidate),
         "source_sha256": {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in SOURCE_FILES},
     }
-    print("Verified production-signed 0.8.8 base; creating isolated native delta.", flush=True)
+    print("Verified production-signed 0.8.8 base; preparing isolated full transfer."
+          if args.full_only else "Verified production-signed 0.8.8 base; creating isolated native delta.", flush=True)
     patch_file = output / "TEST-ONLY-0.8.8-to-0.9.0.vcdiff"
     delta_entries = []
     full_url = f"{manager.GITHUB_RELEASE_ROOT}/releases/download/v{TARGET_VERSION}/CtrlSpeak-linux-x86_64"
@@ -152,29 +153,33 @@ def verify(args):
             "name": "CtrlSpeak-linux-x86_64", "url": full_url,
             "size": candidate.stat().st_size, "sha256": target_sha}
     mapped_files = {full_url: candidate}
-    try:
-        binary_delta.create_patch(base, candidate, patch_file)
-        roundtrip = output / "roundtrip-candidate"
-        binary_delta.apply_patch_file(base, patch_file, roundtrip, candidate.stat().st_size)
-        assert manager.sha256_file(roundtrip) == target_sha
-        roundtrip.unlink()
-        receipt.update(delta_roundtrip_verified=True, delta_size=patch_file.stat().st_size,
-                       delta_sha256=manager.sha256_file(patch_file))
-        if patch_file.stat().st_size < candidate.stat().st_size * binary_delta.MAX_PATCH_RATIO:
-            name = manager.delta_asset_name("linux", BASE_VERSION)
-            url = f"{manager.GITHUB_RELEASE_ROOT}/releases/download/v{TARGET_VERSION}/{name}"
-            delta_entries.append({"algorithm": binary_delta.ALGORITHM,
-                "base_version": BASE_VERSION, "base_size": base.stat().st_size,
-                "base_sha256": base_asset.sha256, "target_size": full["size"],
-                "target_sha256": target_sha, "minimum_updater_version": "0.8.2",
-                "platform": "linux", "architecture": "x86_64", "variant": "standard",
-                "name": name, "url": url, "size": patch_file.stat().st_size,
-                "sha256": receipt["delta_sha256"]})
-            mapped_files[url] = patch_file
-        else:
-            receipt["delta_skip_reason"] = "Patch exceeds the existing 80 percent selection threshold"
-    except binary_delta.PatchTooLarge:
-        receipt.update(delta_roundtrip_verified=False, delta_skip_reason="Patch exceeds existing 128 MiB cap")
+    if args.full_only:
+        receipt.update(delta_roundtrip_verified=False,
+                       delta_skip_reason="Explicit --full-only: cross-version delta not exercised")
+    else:
+        try:
+            binary_delta.create_patch(base, candidate, patch_file)
+            roundtrip = output / "roundtrip-candidate"
+            binary_delta.apply_patch_file(base, patch_file, roundtrip, candidate.stat().st_size)
+            assert manager.sha256_file(roundtrip) == target_sha
+            roundtrip.unlink()
+            receipt.update(delta_roundtrip_verified=True, delta_size=patch_file.stat().st_size,
+                           delta_sha256=manager.sha256_file(patch_file))
+            if patch_file.stat().st_size < candidate.stat().st_size * binary_delta.MAX_PATCH_RATIO:
+                name = manager.delta_asset_name("linux", BASE_VERSION)
+                url = f"{manager.GITHUB_RELEASE_ROOT}/releases/download/v{TARGET_VERSION}/{name}"
+                delta_entries.append({"algorithm": binary_delta.ALGORITHM,
+                    "base_version": BASE_VERSION, "base_size": base.stat().st_size,
+                    "base_sha256": base_asset.sha256, "target_size": full["size"],
+                    "target_sha256": target_sha, "minimum_updater_version": "0.8.2",
+                    "platform": "linux", "architecture": "x86_64", "variant": "standard",
+                    "name": name, "url": url, "size": patch_file.stat().st_size,
+                    "sha256": receipt["delta_sha256"]})
+                mapped_files[url] = patch_file
+            else:
+                receipt["delta_skip_reason"] = "Patch exceeds the existing 80 percent selection threshold"
+        except binary_delta.PatchTooLarge:
+            receipt.update(delta_roundtrip_verified=False, delta_skip_reason="Patch exceeds existing 128 MiB cap")
 
     signing_key = Ed25519PrivateKey.generate()
     public = base64.b64encode(signing_key.public_key().public_bytes_raw()).decode("ascii")
@@ -316,6 +321,8 @@ def main():
                         help="Read-only verified 0.8.8 assets and signed manifest directory")
     parser.add_argument("--candidate", type=Path, required=True, help="Built Linux 0.9.0 executable")
     parser.add_argument("--output-dir", type=Path, required=True, help="New, nonexistent disposable QA directory")
+    parser.add_argument("--full-only", action="store_true",
+                        help="Verify the normal full-artifact update path; do not generate or exercise a cross-version delta")
     verify(parser.parse_args())
 
 

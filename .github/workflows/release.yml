@@ -72,7 +72,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-tk portaudio19-dev libportaudio2 xclip libx11-6 libxtst6 libxinerama1 libxrandr2 libxi6 xvfb libegl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0
+          sudo apt-get install -y python3-tk portaudio19-dev libportaudio2 xclip libx11-6 libxtst6 libxinerama1 libxrandr2 libxi6 xvfb libgl1 libegl1 libopengl0 libx11-xcb1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1
 
       - name: Install clean release dependencies
         run: |
@@ -84,6 +84,19 @@ jobs:
       - name: Verify tag and application version
         shell: bash
         run: python scripts/release.py check-version --tag "$RELEASE_TAG"
+
+      - name: Check Qt X11 shared libraries
+        if: runner.os == 'Linux'
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          from PySide6.QtCore import QLibraryInfo
+          plugin = Path(QLibraryInfo.path(QLibraryInfo.PluginsPath)) / 'platforms/libqxcb.so'
+          result = subprocess.run(['ldd', str(plugin)], capture_output=True, text=True, check=True)
+          print(result.stdout)
+          assert 'not found' not in result.stdout, 'Missing Qt X11 library; see ldd output above'
+          PY
 
       - name: Provision pinned patch test tool
         run: python scripts/fetch_patch_tool.py
@@ -106,7 +119,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           QT_QUICK_BACKEND: software
-        run: xvfb-run -a python scripts/verify_aurora.py
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python scripts/verify_aurora.py
         timeout-minutes: 2
 
       - name: Build one-file application

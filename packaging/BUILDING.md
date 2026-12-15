@@ -18,7 +18,10 @@ Typical Ubuntu packages are:
 ```bash
 sudo apt install python3-venv python3-dev python3-tk portaudio19-dev \
   libportaudio2 xclip libx11-6 libxtst6 libxinerama1 libxrandr2 libxi6 \
-  libegl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0 xvfb
+  xvfb libgl1 libegl1 libopengl0 libx11-xcb1 libxkbcommon-x11-0 \
+  libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+  libxcb-render0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 libxcb-sync1 \
+  libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1
 ```
 
 Create a clean environment and install Python dependencies:
