@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.6 — 2026-12-21
+
+- Find ordinary Windows applications by title, app and display. Select between matching windows.
+- Minimize, restore, maximize, focus, center and move windows across displays or into halves of their work areas.
+- Point, click, double-click, right-click and scroll inside named applications. Use the floating assistant with F8. Keep existing dictation and browser workflows.
+
 ## 0.15.5 — 2026-12-21
 
 - Windows can find and click visible targets by name. It reads accessible controls and falls back to Windows text recognition. Gemini vision is optional and requires permission to send the active window area to Google.

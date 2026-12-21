@@ -67,7 +67,7 @@ def verify(root):
     cmd.assistant.enabled = True
     overlay = CommandPanel(cmd)
 
-    def speak(text):
+    def speak(text, expected="Verified", *, pointer=True):
         def spin():
             cmd.poll()
             overlay.refresh()
@@ -87,7 +87,7 @@ def verify(root):
                 orb |= overlay.pointer.isVisible()
             spin()
             print("Assistant path", text, cmd.phase, cmd.message, "cursor", orb, flush=True)
-            assert cmd.phase == "result" and orb and cmd.message.startswith("Verified")
+            assert cmd.phase == "result" and (orb or not pointer) and cmd.message.startswith(expected), cmd.message
             assert overlay.dock.isVisible()
 
     tabs = QTabWidget()
@@ -98,7 +98,10 @@ def verify(root):
     second.clicked.connect(lambda: counts.append(1))
     tabs.addTab(first, "Project Timber")
     tabs.addTab(second, "Research notes - YouTube")
-    tabs.addTab(QPushButton("Third"), "Property24 - City map")
+    third = QPushButton("Third")
+    third.clicked.connect(lambda: counts.append(3))
+    tabs.addTab(third, "Property24 - City map")
+    tabs.setWindowTitle("Lunar Ledger")
     tabs.show()
     tabs.activateWindow()
     first.setFocus()
@@ -118,7 +121,30 @@ def verify(root):
     except Exception as e:
         print("OCR check", type(e).__name__, str(e), flush=True)
         raise
-    tabs.close()
+    from utils import desktop_windows as windows
+    active = desktop.foreground()
+    rows, screens = run(windows.inventory, active)
+    print("Window inventory", [(w.title, w.display.number) for w in rows], flush=True)
+    assert any(w.title == "Lunar Ledger" for w in rows)
+    number = next(w.display.number for w in rows if w.title == "Lunar Ledger")
+    speak(f"Move Lunar Ledger to the left half of screen {number}", pointer=False)
+    left, top, right, bottom = windows._rect(active.hwnd)
+    assert abs(left - next(s.work[0] for s in screens if s.number == number)) < 15
+    speak("Maximize this window", pointer=False)
+    assert tabs.isMaximized()
+    speak("Restore this window", pointer=False)
+    assert not tabs.isMaximized()
+    other = QPushButton("Rose Quartz")
+    other.setWindowTitle("Marble Index")
+    other.resize(320, 180)
+    other.show()
+    other.activateWindow()
+    QTest.qWait(300)
+    speak("Minimize Lunar Ledger", pointer=False)
+    assert tabs.isMinimized() and not other.isMinimized()
+    speak("Restore it", pointer=False)
+    assert not tabs.isMinimized()
+    other.close()
     QTest.qWait(150)
 
     # Chrome is given a new profile and two inert local HTML documents, no account.
@@ -153,6 +179,14 @@ def verify(root):
             assert len(choices) == 1, choices
             speak(command)
             QTest.qWait(300)
+        assert desktop.foreground().app in ("Chrome", "Edge")
+        speak("Click the Third button in Lunar Ledger", "Click sent")
+        QTest.qWait(200)
+        assert desktop.foreground().hwnd == int(tabs.winId()) and counts == [1, 3]
+        speak("Move this window to the right side", pointer=False)
+        assert windows._rect(int(tabs.winId()))[0] > left
+        speak("Scroll down in Lunar Ledger", "Scroll sent")
+        tabs.close()
     finally:
         if proc.poll() is None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)

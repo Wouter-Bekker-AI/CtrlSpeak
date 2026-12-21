@@ -76,10 +76,10 @@ ScrollView {
                 AssistantOrb { pulsing: page.assistant; Layout.preferredWidth: 46; Layout.preferredHeight: 46 }
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 5
-                    Label { text: page.assistant ? "Screen assistant is on" : "Point and click by voice"; color: Theme.text; font.bold: true; font.pixelSize: 17 }
+                    Label { text: page.assistant ? "Desktop assistant is on" : "Control apps across your screens"; color: Theme.text; font.bold: true; font.pixelSize: 17 }
                     Label {
                         Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.text
-                        text: "Try “Click the YouTube tab” or “Click the Search button”. The assistant reads visible controls and screen text locally, then moves your pointer and clicks. Esc interrupts."
+                        text: "Say “Minimize this window”, “Move Outlook to screen two” or “Click File in Notepad”. Name the app or part of its window title. Esc interrupts."
                     }
                     GlassCheck {
                         visible: page.assistant; Layout.fillWidth: true
@@ -160,7 +160,7 @@ ScrollView {
                     Layout.fillWidth: true
                     spacing: 6
                     Repeater {
-                        model: ["Click the YouTube tab", "Go to Property 24 tab", "Click Search", "Next tab then zoom in"]
+                        model: ["Minimize this window", "Move it to screen 2", "Click File in Notepad", "Click the YouTube tab"]
                         GlassButton { required property string modelData; text: modelData; implicitHeight: 36; onClicked: sample.text = modelData }
                     }
                 }

@@ -897,7 +897,7 @@ class AuroraBridge(QObject):
                       updateProgress=round(min(100., 100. * event.downloaded / event.total), 1) if event.total else 0.,
                       updateCanCheck=not busy, updateCanCancel=not self._update_handoff_pending and event.state in {"downloading", "applying_patch", "falling_back"},
                       updateCanDownload=bool(not busy and writable and release and not restoring and event.state in {"available", "failed"}),
-                      updateCanRestore=bool(not busy and writable and APP_VERSION == "0.15.5"
+                      updateCanRestore=bool(not busy and writable and APP_VERSION == "0.15.6"
                                             and event.state != "ready_to_install"),
                       updateRestoring=restoring,
                       updateCanInstall=bool(not busy and writable and event.state == "ready_to_install" and release and event.transaction),
@@ -962,7 +962,7 @@ class AuroraBridge(QObject):
             self._run_job("updateHandoff", generation, lambda: prepare_update_handoff(transaction, **options))
         if restoring:
             self._ask("installUpdate", "Restart with CtrlSpeak 0.9.0?",
-                      "CtrlSpeak will close and restart on 0.9.0. If startup fails, the updater will restore 0.15.5. "
+                      "CtrlSpeak will close and restart on 0.9.0. If startup fails, the updater will restore 0.15.6. "
                       "Use Check for updates in 0.9.0 to upgrade again.", install)
         else:
             self._ask("installUpdate", "Restart and install?", "CtrlSpeak will close, apply the verified update, and restart. The updater can restore the previous executable if startup verification fails.", install)

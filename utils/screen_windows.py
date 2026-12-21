@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from utils.command_desktop import Target, BROWSERS, _ordinary_process
+from utils.command_desktop import BROWSERS, _ordinary_process
 from utils.command_intents import Unavailable
 from utils.freefall.mapping import normalize_absolute
 from utils.screen_targets import from_rows, matches
@@ -24,14 +24,15 @@ def reader():
     return get_app_base_dir() / ("tools/assistant" if getattr(sys, "frozen", False) else "build") / "ScreenReader.exe"
 
 
-def protect(window):
+def protect(window, *, allow_minimized=False):
     from utils.dictation_integration import desktop_target
     if not window or not desktop_target() or not _ordinary_process(window.pid):
         raise Unavailable("Select an ordinary Windows app.")
     pid = w.DWORD()
     user = ctypes.windll.user32
     user.GetWindowThreadProcessId(w.HWND(window.hwnd), ctypes.byref(pid))
-    if pid.value != window.pid or user.IsIconic(w.HWND(window.hwnd)) or not user.IsWindowVisible(w.HWND(window.hwnd)):
+    if (pid.value != window.pid or not user.IsWindowVisible(w.HWND(window.hwnd))
+            or (not allow_minimized and user.IsIconic(w.HWND(window.hwnd)))):
         raise Unavailable("The window is no longer visible.")
 
 
@@ -49,27 +50,6 @@ def elements(window, tabs=False):
         raise Unavailable("Windows could not read this app. Try another window.") from None
 
 
-def browsers(active):
-    from utils.windows_input import get_window_process_name
-    user = ctypes.windll.user32
-    found = []
-
-    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
-    def visit(hwnd, _):
-        if (hwnd != active.hwnd and user.IsWindowVisible(w.HWND(hwnd)) and
-                not user.IsIconic(w.HWND(hwnd)) and user.GetWindowTextLengthW(w.HWND(hwnd))):
-            app = BROWSER_APPS.get(get_window_process_name(hwnd))
-            if app:
-                pid = w.DWORD()
-                user.GetWindowThreadProcessId(w.HWND(hwnd), ctypes.byref(pid))
-                if _ordinary_process(pid.value):
-                    found.append(Target(hwnd, pid.value, 0, app))
-        return True
-
-    user.EnumWindows(visit, 0)
-    return found
-
-
 def visible(window, point):
     u = ctypes.windll.user32
     u.WindowFromPoint.restype = w.HWND
@@ -83,24 +63,35 @@ def visible_matches(query, hits):
     return [h for h in matches(query, hits) if visible(h.window, h.center)]
 
 
-def locate(active, query, valid):
-    """Prefer the app under voice control. Search other visible browsers for named tabs."""
-    if not active:
-        raise Unavailable("Focus the screen you want to control.")
+def locate(active, query, valid, *, scoped=False):
+    """Prefer the current window, then look across the visible desktop."""
+    from concurrent.futures import ThreadPoolExecutor
+    from utils.desktop_windows import inventory
+    if not active and not query.browser:
+        raise Unavailable("Focus a window or name an application.")
     tabs = query.role == "tabitem"
-    if not query.browser or active.app in BROWSER_APPS.values():
-        result = visible_matches(query, elements(active, tabs))
-        if result or not (tabs or query.browser):
-            return result
-    found = []
-    for other in browsers(active):
+    if active and (not query.browser or active.app in BROWSER_APPS.values()):
+        hits = visible_matches(query, elements(active, tabs))
+        if hits or scoped:
+            return hits
+    if scoped or not valid():
+        return []
+    windows, _ = inventory(active)
+    candidates = [w for w in windows if not w.minimized and w.target != active and
+                  (not query.browser or w.target.app in BROWSER_APPS.values())]
+
+    def inspect(row):
         if not valid():
-            raise Unavailable("Selection cancelled.")
+            return []
         try:
-            found.extend(visible_matches(query, elements(other, tabs)))
+            hits = visible_matches(query, elements(row.target, tabs))
+            return hits
         except Unavailable:
-            continue
-    return found
+            return []
+
+    # UIA bridges run outside the application. Limit simultaneous processes.
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        return [hit for group in executor.map(inspect, candidates) for hit in group]
 
 
 def bounds(window):
@@ -172,7 +163,7 @@ def unchanged(hit):
     return same_pixels(hit)
 
 
-def dispatch(hit, valid, arrived):
+def dispatch(hit, valid, arrived, gesture="click"):
     window = hit.window
     dest = hit.center
     protect(window)
@@ -187,11 +178,15 @@ def dispatch(hit, valid, arrived):
     arrived(dest)
     if not valid():
         raise Unavailable("Cancelled.")
-    sent = _input((2, 0, 0), (4, 0, 0))
-    if sent != 2:
-        if sent == 1:
-            _input((4, 0, 0))
+    down, up = (8, 16) if gesture == "right click" else (2, 4)
+    packets = [(down, 0, 0), (up, 0, 0)] * (2 if gesture == "double click" else 1)
+    sent = _input(*packets)
+    if sent != len(packets):
+        if sent % 2:
+            _input((up, 0, 0))
         raise Unavailable("Click incomplete. Check the screen.")
+    if gesture != "click":
+        return gesture.capitalize() + " sent"
     if hit.role == "tabitem":
         time.sleep(.10)
         try:
@@ -201,3 +196,22 @@ def dispatch(hit, valid, arrived):
             pass
         return "Clicked · Check the selected tab"
     return "Click sent"
+
+
+def scroll(window, action, valid, arrived):
+    from utils.windows_input import INPUT, MOUSEINPUT, _send_input
+    left, top, right, bottom = bounds(window)
+    dest = (left+right)//2, (top+bottom)//2
+    if not visible(window, dest) or not valid():
+        raise Unavailable("Window is covered.")
+    glide(dest, valid)
+    protect(window)
+    if not (_free() and _near(cursor(), dest, 1) and visible(window, cursor()) and valid()):
+        raise Unavailable("Scroll interrupted.")
+    event = INPUT()
+    event.type = 0
+    event.union.mi = MOUSEINPUT(0, 0, 360 if action == "scroll up" else -360, 0x0800, 0, 0)
+    arrived(dest)
+    if not valid() or _send_input(1, ctypes.byref(event), ctypes.sizeof(INPUT)) != 1:
+        raise Unavailable("Scroll interrupted.")
+    return "Scroll sent"

@@ -1,6 +1,6 @@
 # CtrlSpeak desktop workflow
 
-See the [0.15.5 Commands guide](V0.15.0_COMMANDS.md) for opt-in browser control. The dictation guide below also applies to 0.9.0. See the [Aurora Glass release record](V0.9.0_RELEASE.md)
+See the [0.15.6 Commands guide](V0.15.0_COMMANDS.md) for opt-in browser control. The dictation guide below also applies to 0.9.0. See the [Aurora Glass release record](V0.9.0_RELEASE.md)
 for screenshots and verification details.
 
 ## 1. Launch and platform readiness

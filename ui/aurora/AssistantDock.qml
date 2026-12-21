@@ -34,7 +34,7 @@ Item {
                     Layout.fillWidth: true; font.family: Theme.fontFamily; font.pixelSize: 14; font.bold: true
                     color: Theme.text; textFormat: Text.PlainText; elide: Text.ElideRight
                     text: dock.hearing ? (dock.info.handsFree ? "Listening · Hands-free" : "Listening")
-                          : dock.working ? dock.info.title : "CtrlSpeak assistant"
+                          : dock.working ? dock.info.title : "Desktop assistant"
                 }
                 Label {
                     Layout.fillWidth: true; font.family: Theme.fontFamily; font.pixelSize: 12
