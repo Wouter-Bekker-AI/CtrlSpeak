@@ -1,0 +1,186 @@
+"""Resolve a spoken description against live elements, never a catalogue of sites."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+import unicodedata
+
+from utils.command_intents import Unavailable, normalized
+
+
+@dataclass(frozen=True)
+class Query:
+    description: str
+    role: str = ""
+    point: bool = False
+    browser: bool = False
+    visual: bool = False
+
+
+@dataclass(frozen=True)
+class Hit:
+    window: object
+    role: str
+    name: str
+    rect: tuple[int, int, int, int]
+    identity: str
+    source: str = "Windows"
+    selected: bool = False
+
+    @property
+    def center(self):
+        x, y, w, h = self.rect
+        return x + w // 2, y + h // 2
+
+    @property
+    def caption(self):
+        return " ".join(self.name.split())[:92]
+
+    @property
+    def needs_review(self):
+        return self.source == "Gemini" or bool(_SENSITIVE.search(self.name))
+
+
+# Scope describes the kind of gesture, never the names of potential targets.
+_VERB = re.compile(
+    r"^(?:(?:hey |okay |ok )?(?:ctrl ?speak |assistant )?)?"
+    r"(?:(?:can|could|would|will) you )?(?:please )?"
+    r"(?:(?:look at|in|on|check|look in|go to) (?:my |the |this )?"
+    r"(?P<context>browser(?: window)?|screen|window|app|chrome|edge|firefox)(?: and)? )?"
+    r"(?P<verb>click(?: on)?|press|tap(?: on)?|choose|select|open|activate|jump to|go (?:to|back to)|"
+    r"switch (?:to|over to|back to)|take me to|bring up|point (?:at|to)|show me|locate|highlight|find)"
+    r" (?:on )?(?:the |my )?(?P<what>.+)$")
+_REJECT = re.compile(r"\b(?:don't|don’t|do not|not|never|cancel|except|instead|without|unless|then|"
+                     r"stop|ignore|before|after|or click|and (?:go|click|press|tap|select|open|type))\b")
+_SENSITIVE = re.compile(r"\b(?:send|delete|remove|pay|buy|purchase|order|post|share|publish|submit|transfer|"
+                        r"confirm|authorize|allow|accept|install|run|reset|erase|overwrite|subscribe|"
+                        r"checkout|sign in|log in|password|sign out|close|disconnect|place bid|save|discard)\b", re.I)
+_ROLES = {"tab": "tabitem", "button": "button", "link": "hyperlink", "menu item": "menuitem",
+          "checkbox": "checkbox", "check box": "checkbox", "field": "edit", "text box": "edit"}
+_KIND = "|".join(_ROLES)
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_DIGITS = "zero one two three four five six seven eight nine".split()
+
+
+def interpret(text):
+    if not isinstance(text, str) or len(text) > 260 or any(ord(c) < 32 for c in text):
+        return None
+    words = normalized(re.sub(r"[,;]+", " ", text)).strip(" .!?").removesuffix(" please")
+    if not words:
+        return None
+    m = _VERB.fullmatch(words)
+    if not m or _REJECT.search(m["what"]):
+        return None
+    point = m["verb"] in ("highlight", "show me", "locate", "find", "point at", "point to")
+    label = m["what"].strip(" '\"“”")
+    browser = (m["context"] or "") not in ("", "screen", "window", "app")
+    if re.search(r" (?:in|on) (?:my |the )?(?:browser(?: window)?|chrome|edge|firefox)$", label):
+        label = re.sub(r" (?:in|on) (?:my |the )?(?:browser(?: window)?|chrome|edge|firefox)$", "", label)
+        browser = True
+    kind = ""
+    pre = re.fullmatch(r"(" + _KIND + r") (?:called |named |for |that says |labelled |labeled |with )?(.+)", label)
+    post = re.fullmatch(r"(.+?) (?:browser )?(" + _KIND + r")", label)
+    if post:
+        label, kind = post.groups()
+    elif pre:
+        kind, label = pre.groups()
+    label = label.strip(" '\"“”")
+    if not label or label in ("it", "that", "this", "here", "there", "something", "everything", "anything"):
+        return None
+    return Query(label, _ROLES.get(kind, ""), point, browser)
+
+
+def tokens(text):
+    value = unicodedata.normalize("NFKC", text).casefold()
+    words = re.findall(r"[^\W\d_]+|\d+", value, re.UNICODE)
+    result = []
+    while words:
+        word = words.pop(0)
+        if word in _TENS:
+            number = 20 + 10 * _TENS.index(word)
+            if words and words[0] in _DIGITS[1:]:
+                number += _DIGITS.index(words.pop(0))
+            word = str(number)
+        result.append(word)
+    return result
+
+
+def _match(query, hit):
+    if query.role and hit.role != query.role:
+        return 0
+    requested, actual = tokens(query.description), tokens(hit.name)
+    key = "".join(requested)
+    if not key or not actual:
+        return 0
+    if key == "".join(actual):
+        return 100
+    # Tabs often include a document title, notification count and site name.
+    # Match whole adjacent words, never a substring of another word.
+    if hit.role == "tabitem" and len(key) >= 2:
+        for i in range(len(actual)):
+            chunk = ""
+            for word in actual[i:]:
+                chunk += word
+                if chunk == key:
+                    return 80
+                if len(chunk) >= len(key):
+                    break
+    return 0
+
+
+def matches(query, rows):
+    if not rows:
+        return []
+    scored = [(score, h) for h in rows if (score := _match(query, h))]
+    top = max((s for s, h in scored), default=0)
+    unique = {}
+    for score, hit in scored:
+        if score != top:
+            continue
+        # UIA can expose both a button and its own Text child.
+        x, y = hit.center
+        if hit.role == "text" and any(s == top and other.role != "text" and other.window == hit.window
+                and other.rect[0] <= x < other.rect[0]+other.rect[2]
+                and other.rect[1] <= y < other.rect[1]+other.rect[3] for s, other in scored):
+            continue
+        unique[(hit.window, hit.center)] = hit
+    return list(unique.values())
+
+
+def from_rows(window, rows):
+    hits = []
+    for row in rows:
+        x, y, w, h = row["rect"]
+        if not all(type(v) is int for v in (x,y,w,h)) or not (2 < w <= 32768 and 2 < h <= 16384):
+            continue
+        if not row["id"] or not row["name"].strip():
+            continue
+        hits.append(Hit(window, row["role"], row["name"], (x,y,w,h), row["id"],
+                        selected=bool(row.get("selected"))))
+    return hits
+
+
+def ocr_matches(window, query, lines, origin):
+    """Group adjacent OCR words into the requested phrase, not the whole text line."""
+    key = "".join(tokens(query.description))
+    if not key:
+        return []
+    hits = []
+    for i, line in enumerate(lines):
+        for j in range(len(line)):
+            word_key, boxes = "", []
+            for word in line[j:]:
+                word_key += "".join(tokens(word["text"]))
+                boxes.append(word["rect"])
+                if not key.startswith(word_key):
+                    break
+                if word_key == key:
+                    x = min(b[0] for b in boxes)
+                    y = min(b[1] for b in boxes)
+                    w = max(b[0]+b[2] for b in boxes)-x
+                    h = max(b[1]+b[3] for b in boxes)-y
+                    if w > 2 and h > 2:
+                        rect = (x+origin[0],y+origin[1],w,h)
+                        hits.append(Hit(window, "text", query.description, rect, f"{i}/{j}", "OCR"))
+                    break
+    return hits

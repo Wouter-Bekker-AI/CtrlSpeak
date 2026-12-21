@@ -86,6 +86,10 @@ patch_tool = patch_tool_root / ('xdelta3.exe' if IS_WINDOWS else 'xdelta3')
 asset_datas.append((str(patch_tool_root / 'LICENSE'), 'tools/xdelta3'))
 asset_datas.append((str(PROJECT_ROOT / 'packaging' / 'THIRD_PARTY_NOTICES.md'), 'tools/xdelta3'))
 asset_datas.append((str(patch_tool), 'tools/xdelta3'))
+if IS_WINDOWS:
+    import runpy
+    reader = runpy.run_path(str(PROJECT_ROOT / "scripts/build_screen_reader.py"))["build"]()
+    asset_datas.append((str(reader), 'tools/assistant'))
 datas = _dedupe(third_party_datas + asset_datas)
 
 third_party_binaries = []
