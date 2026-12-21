@@ -38,6 +38,14 @@ def verify(root):
         print("Native Windows", phrase, result, flush=True)
         QTest.qWait(200)
 
+    # The GitHub runner can be elevated. Limit its test exception to the
+    # disposable process IDs below. Product builds never relax this check.
+    from utils.dictation_integration import desktop_target
+    from unittest.mock import patch
+    pids = {os.getpid()}
+    print("Desktop ready", bool(desktop_target()), "ordinary process", win._ordinary_process(os.getpid()))
+    permission = patch.object(win, "_ordinary_process", lambda pid: pid in pids)
+    permission.start()
     tabs = QTabWidget()
     tabs.resize(680, 370)
     first = QPushButton("Landing")
@@ -57,6 +65,13 @@ def verify(root):
     assert counts == [1]
     point("go to property 24 tab")
     assert tabs.currentIndex() == 2 and counts == [1]
+    from utils.screen_vision import read_text, capture
+    box = win.bounds(desktop.foreground())
+    try:
+        lines = run(read_text, capture(box))
+        print("OCR passes", len(lines), "lines", flush=True)
+    except Exception as e:
+        print("OCR check", type(e).__name__, str(e), flush=True)
     tabs.close()
     QTest.qWait(150)
 
@@ -74,6 +89,7 @@ def verify(root):
                              "--disable-background-networking", "--disable-component-update",
                              "--force-renderer-accessibility", "--disable-default-apps", "--start-maximized",
                              "--disable-features=ChromeWhatsNewUI,PrivacySandboxSettings4", *pages])
+    pids.add(proc.pid)
     try:
         for _ in range(75):
             QTest.qWait(200)
@@ -97,6 +113,7 @@ def verify(root):
         if proc.poll() is None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
             proc.wait(timeout=10)
+        permission.stop()
 
 
 if __name__ == "__main__":

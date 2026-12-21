@@ -66,10 +66,10 @@ def interpret(text):
     if not isinstance(text, str) or len(text) > 260 or any(ord(c) < 32 for c in text):
         return None
     words = normalized(re.sub(r"[,;]+", " ", text)).strip(" .!?").removesuffix(" please")
-    if not words or _REJECT.search(words):
+    if not words:
         return None
     m = _VERB.fullmatch(words)
-    if not m:
+    if not m or _REJECT.search(m["what"]):
         return None
     point = m["verb"] in ("highlight", "show me", "locate", "find", "point at", "point to")
     label = m["what"].strip(" '\"“”")
