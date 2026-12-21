@@ -107,9 +107,18 @@ class Workflows:
             if steps:
                 return " → ".join(x.capitalize() for x in steps)
             from utils.screen_targets import interpret
-            query = interpret(text)
-            if query and not parse(text):
-                return ("Point to " if query.point else "Click ") + query.description + " · Preview only"
+            from utils.window_intents import window_command, scoped_control, pointer_request
+            window = window_command(text)
+            if window:
+                return window.caption + " · Preview only"
+            control, scope = scoped_control(text)
+            gesture, control = pointer_request(control)
+            query = interpret(control)
+            suffix = (" in " + scope.caption if scope else "") + " · Preview only"
+            if scope and parse(control) and control.startswith("scroll "):
+                return control.capitalize() + suffix
+            if query and (scope or not parse(text)):
+                return ("Point to " if query.point else gesture.capitalize() + " ") + query.description + suffix
             if phrase(text).startswith(("assist ", "plan ", "find ")):
                 return "Local preview only · No Google request sent"
             return preview(text)

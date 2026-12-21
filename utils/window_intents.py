@@ -76,7 +76,7 @@ def _scope(words):
     if words in ("current", "active", "this", "this one", "foreground"):
         words = "this"
     if words in ("it", "that", "that one"):
-        words = "it"
+        words = "" if screen else "it"
     return Scope(words, screen)
 
 
@@ -120,6 +120,8 @@ def window_command(text):
         if destination is None:
             return None
         return WindowCommand("move", _scope(subject), *destination)
+    if verb == "switch to" and not re.search(r"\b(?:tabs?|next|previous)\b", subject):
+        return WindowCommand("focus", _scope(subject))
     if verb in ("switch to", "go to", "show"):
         if not re.search(r"\b(?:window|app|application|screen|monitor|display)\b", subject) or subject.startswith("me "):
             return None
@@ -134,21 +136,23 @@ def window_command(text):
 def scoped_control(text):
     """Keep application names open-ended. An explicit scope must never be discarded."""
     words = _words(text)
-    if not words or _BLOCK.search(words):
+    if not words:
         return text, None
     match = re.fullmatch(r"(?:in|on|inside|look at|go to|switch to) (.+?) (?:and )?(" + _GESTURE + r"(?: .*)?)", words)
-    if match:
+    if match and not _BLOCK.search(match[1]) and not _BLOCK.search(match[2]):
         scope = _scope(match[1])
         if scope.name == "browser" and not scope.screen:
             return text, None  # Keep the existing multi-browser tab search.
         return match[2], scope
-    if not re.match(_GESTURE + r"\b", words):
+    if _BLOCK.search(words) or not re.match(_GESTURE + r"\b", words):
         return text, None
     monitor = _ON.search(words)
     suffix = ""
     if monitor:
         words, suffix = words[:monitor.start()], " on " + monitor[1]
     match = re.fullmatch(r"(.+?) (?:inside|in|within) (.+)", words)
+    if not match:
+        match = re.fullmatch(r"(.+? .+?) on (.+ (?:window|app|application))", words)
     if match and not match[1].endswith("sign"):
         scope = _scope(match[2] + suffix)
         if scope.name == "browser" and not scope.screen:

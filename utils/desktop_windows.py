@@ -295,6 +295,15 @@ def operate(row, task, valid, begin, foreground):
         rect = _rect(row.target.hwnd)
         return (max(abs(a-b) for a, b in zip(rect, (x, y, r, b))) <= 12 and
                 monitors().get(_monitor(row.target.hwnd)) == dest)
+    if dest != row.display:
+        # Moving between scaling factors can cause WM_DPICHANGED to supply a
+        # new size. Reapply the requested bounds once on the destination.
+        _wait(lambda: monitors().get(_monitor(row.target.hwnd)) == dest, valid)
+        time.sleep(.08)
+        if not arrived():
+            check()
+            if not u.SetWindowPos(hwnd, None, x, y, r-x, b-y, 0x4014):
+                raise Unavailable("Windows declined the new size.")
     _wait(arrived, valid)
     if was_maximized and not task.placement:
         show(3, maximized)

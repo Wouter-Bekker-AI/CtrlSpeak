@@ -129,7 +129,7 @@ def verify(root):
     number = next(w.display.number for w in rows if w.title == "Lunar Ledger")
     speak(f"Move Lunar Ledger to the left half of screen {number}", pointer=False)
     left, top, right, bottom = windows._rect(active.hwnd)
-    assert abs(left - screens[0].work[0]) < 15
+    assert abs(left - next(s.work[0] for s in screens if s.number == number)) < 15
     speak("Maximize this window", pointer=False)
     assert tabs.isMaximized()
     speak("Restore this window", pointer=False)

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from utils.command_desktop import Target, BROWSERS, _ordinary_process
+from utils.command_desktop import BROWSERS, _ordinary_process
 from utils.command_intents import Unavailable
 from utils.freefall.mapping import normalize_absolute
 from utils.screen_targets import from_rows, matches

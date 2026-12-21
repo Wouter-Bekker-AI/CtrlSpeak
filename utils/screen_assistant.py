@@ -1,4 +1,4 @@
-"""One spoken goal -> live candidates -> one pointer gesture or a clarification."""
+"""Resolve windows and controls dynamically for one spoken desktop request."""
 from __future__ import annotations
 
 from utils.command_intents import Intent, Unavailable, normalized, parse

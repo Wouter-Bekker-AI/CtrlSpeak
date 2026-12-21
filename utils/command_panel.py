@@ -71,7 +71,7 @@ class CommandPanel:
         width = min(area.width(), 432)
         self.dock.setGeometry(area.center().x()-width//2, area.bottom()-95, width, 78)
         self.dock.rootObject().setProperty("info", info)
-        if info["phase"] in ("checking", "choose", "review", "aiming", "verify", "recognizing"):
+        if info["phase"] in ("choose", "review", "aiming", "verify"):
             self.dock.hide()
         else:
             self.dock.show()
@@ -95,7 +95,7 @@ class CommandPanel:
             return
         self.last = info
         self._assistant(info)
-        if not info["visible"] or (info.get("assistant") and info["phase"] in ("listening", "result", "aiming")):
+        if not info["visible"] or (info.get("assistant") and info["phase"] in ("listening", "result", "aiming", "checking", "recognizing")):
             if info.get("assistant") and info.get("rect") and info["phase"] == "result":
                 self.outline.setGeometry(display_bounds(info["rect"]).adjusted(-5, -5, 5, 5))
                 self.outline.show()

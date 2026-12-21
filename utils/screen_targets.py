@@ -34,7 +34,9 @@ class Hit:
 
     @property
     def caption(self):
-        return " ".join(self.name.split())[:92]
+        name = " ".join(self.name.split())[:72]
+        app = getattr(self.window, "app", "")
+        return f"{app} · {name}" if app else name
 
     @property
     def needs_review(self):
