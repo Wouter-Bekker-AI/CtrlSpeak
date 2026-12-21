@@ -269,7 +269,9 @@ class DesktopDictationController:
 
     def _scroll(self, *args):
         if not self._closed and self.commands and self.commands.enabled:
-            self.commands.cancel()
+            job = self.commands.request
+            if not (job and job.delivered and job.intent and job.intent.action.startswith("scroll ")):
+                self.commands.cancel()
         if not self._closed and self.busy():
             self.session.physical_edit()
 

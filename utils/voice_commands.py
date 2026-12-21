@@ -29,6 +29,9 @@ class Request:
     released: float = 0
     deadline: float = 0
     choices: tuple = ()
+    window_task: object = None
+    control_query: object = None
+    changing_window: bool = False
     delivered: tuple | None = None
     intent: object = None
     evidence: object = None
@@ -178,7 +181,7 @@ class Commands:
             self._finish(job, str(error))
         except Exception as error:
             log.warning("Command worker stopped [%s]", type(error).__name__)
-            self._finish(job, "Command interrupted. Check the microphone, provider or browser.")
+            self._finish(job, "Command interrupted. Check the microphone, provider or window.")
 
     def start(self, *, continuing=False):
         with self.lock:
@@ -254,7 +257,7 @@ class Commands:
         return (self.request is job and not job.cancelled.is_set() and self.enabled
                 and self.clock() - job.started < 180
                 and (not job.deadline or self.clock() < job.deadline)
-                and self.host.client_enabled and self.desktop.foreground() == job.target)
+                and self.host.client_enabled and (job.changing_window or self.desktop.foreground() == job.target))
 
     def _select(self, job, text):
         """Parse locally first. Only explicit assistance prefixes cross the network."""
@@ -328,7 +331,8 @@ class Commands:
                 return
             job.intent = intent
             if not intent:
-                self._finish(job, "No match · Try a supported browser command.")
+                self._finish(job, "Try “Minimize this window” or “Click File in Notepad”." if self.assistant.enabled
+                             else "No match · Try a supported browser command.")
                 return
             self.title = intent.title
             if intent.label and not self.read:
@@ -451,7 +455,7 @@ class Commands:
 
     def mouse(self, x, y, left):
         with self.lock:
-            if self.request and self.request.delivered and left:
+            if self.request and self.request.delivered and (left or self.request.intent.action == "right click"):
                 a,b = self.request.delivered
                 if abs(a-x) <= 2 and abs(b-y) <= 2:
                     return

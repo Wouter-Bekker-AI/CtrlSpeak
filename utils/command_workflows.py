@@ -106,6 +106,10 @@ class Workflows:
             steps = self.lookup(text)
             if steps:
                 return " → ".join(x.capitalize() for x in steps)
+            from utils.screen_targets import interpret
+            query = interpret(text)
+            if query and not parse(text):
+                return ("Point to " if query.point else "Click ") + query.description + " · Preview only"
             if phrase(text).startswith(("assist ", "plan ", "find ")):
                 return "Local preview only · No Google request sent"
             return preview(text)
