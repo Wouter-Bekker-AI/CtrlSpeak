@@ -1,0 +1,31 @@
+name: Windows local pointer fixture
+on:
+  push:
+    branches: ["codex/verify-pointer-0155"]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/build_screen_reader.py
+      - name: UIA probe
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          $w = New-Object Windows.Forms.Form
+          $b = New-Object Windows.Forms.Button
+          $b.Text = 'Novel Target'
+          $w.Controls.Add($b)
+          $w.Show()
+          $w.Activate()
+          $job = Start-Process "$PWD/build/ScreenReader.exe" -ArgumentList @($w.Handle.ToInt64(),$PID,'all') -RedirectStandardOutput "$PWD/out.json" -NoNewWindow -PassThru
+          while (!$job.HasExited) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 15 }
+          Get-Content out.json
+          if ((Get-Content out.json -Raw) -notmatch 'Novel Target') {throw 'Missing target'}
+          $w.Dispose()
