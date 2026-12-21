@@ -310,16 +310,18 @@ class ScreenAssistant:
                 if valid():
                     job.delivered = point
 
+        query = job.control_query
+        if query and query.desired is not None:
+            if hit.state is None or hit.method != "toggle":
+                raise Unavailable("That control does not expose an on/off switch.")
+            if hit.state == query.desired:
+                if not valid() or not screen_windows.unchanged(hit):
+                    raise Unavailable("Switch changed. Try again.")
+                self._complete(job, "Verified · Already " + ("on" if hit.state else "off"))
+                return
         with c.lock:
             if not valid():
                 return
-            query = job.control_query
-            if query and query.desired is not None:
-                if hit.state is None or hit.method != "toggle":
-                    raise Unavailable("That control does not expose an on/off switch.")
-                if hit.state == query.desired:
-                    self._complete(job, "Verified · Already " + ("on" if hit.state else "off"))
-                    return
             job.route += " · " + hit.source
             job.source = hit.source
             c.title = "Pointing" if job.intent.action == "point" else job.intent.action.capitalize()

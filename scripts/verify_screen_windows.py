@@ -208,8 +208,10 @@ def verify(root):
     rows = run(win.elements, desktop.foreground())
     print("Expanded UIA", [(h.name, h.role, h.actions, h.parent) for h in rows], flush=True)
     assert any(h.role == "slider" and "adjust" in h.actions for h in rows)
-    speak("Click the second result", ("Verified", "Click sent", "Activation sent"))
-    assert results.currentRow() == 1
+    clicked = []
+    results.itemClicked.connect(lambda item: clicked.append(item.text()))
+    speak("Click the second result", "Verified")
+    assert results.currentRow() == 1 and clicked == ["Quiet forest"], (results.currentRow(), clicked)
     import json
     def decide(key, body):
         choices = json.loads(body)["questions"]["match"]["criteria"]

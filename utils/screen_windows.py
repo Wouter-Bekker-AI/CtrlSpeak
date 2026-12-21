@@ -186,7 +186,14 @@ def glide(end, valid):
 
 def unchanged(hit):
     if hit.source == "Windows":
-        return replace(hit, suggestion=False) in elements(hit.window, hit.role == "tabitem" and not (hit.parent or hit.owner))
+        # Hover may reveal a tooltip or change another sibling while gliding.
+        # Compare the target's identity, placement and interaction, not the whole tree.
+        rows = elements(hit.window, hit.role == "tabitem" and not (hit.parent or hit.owner))
+        def identity(h):
+            return (h.identity, h.role, h.name, h.raw_name, h.automation, h.owner, h.parent,
+                    h.rect, h.method, h.selected, h.state, h.layer, h.needs_review)
+        key = identity(replace(hit, suggestion=False))
+        return sum(identity(h) == key for h in rows) == 1
     from utils.screen_vision import same_pixels
     return same_pixels(hit)
 
@@ -257,7 +264,9 @@ def dispatch(hit, valid, arrived, gesture="click"):
     arrived(dest)
     if not valid():
         raise Unavailable("Cancelled.")
-    if (gesture == "click" and hit.method in ("invoke", "select", "toggle") and
+    # SelectionItem.Select can highlight a list row without changing its current
+    # index or notifying click listeners. A spoken click must do both.
+    if (gesture == "click" and hit.role != "listitem" and hit.method in ("invoke", "select", "toggle") and
             ctypes.windll.user32.GetForegroundWindow() == window.hwnd):
         _activate(hit)
         return _outcome(hit, True)

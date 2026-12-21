@@ -138,7 +138,7 @@ class Commands:
             if job is not self.request:
                 return
             self.request = None
-            if self.phase == "listening" and not job.released:
+            if (self.phase == "listening" and not job.released) or self.phase == "recognizing":
                 self.assistant.live = False
             self.listen_after = self.clock() + .45
             self.rect, self.panel = outline, None
@@ -370,6 +370,9 @@ class Commands:
                 if not self._current(job):
                     return
                 self.heard = " ".join(text.split())[:110]
+        if not text.strip():
+            self._finish(job, "No speech recognized. Check System → Audio input and try again.")
+            return
         if self.assistant.handle(job, text):
             return
         intent = self._select(job, text)

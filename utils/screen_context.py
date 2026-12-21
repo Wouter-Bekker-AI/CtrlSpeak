@@ -24,7 +24,11 @@ def record(hit):
 
 
 def interactive(hit):
-    return hit.role not in CONTAINERS and hit.role not in ("text", "custom") or bool(hit.actions)
+    if hit.role in CONTAINERS or hit.role == "text":
+        return False
+    if hit.role == "custom":
+        return bool(hit.raw_name or hit.help) and bool(hit.actions)
+    return True
 
 
 def reading_order(hit):
