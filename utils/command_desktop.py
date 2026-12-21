@@ -1,4 +1,4 @@
-"""Windows local inspection and six bounded browser shortcuts. No pointer actions."""
+"""Windows identity, accessibility inspection and legacy browser shortcuts."""
 from __future__ import annotations
 
 import ctypes
@@ -69,7 +69,8 @@ def foreground():
     gui.cbSize = ctypes.sizeof(gui)
     if not thread or not u.GetGUIThreadInfo(thread, ctypes.byref(gui)) or gui.flags & 0x1E:
         return None
-    app = APPS.get(get_window_process_name(hwnd))
+    process = get_window_process_name(hwnd)
+    app = APPS.get(process, process.removesuffix(".exe"))
     if not app or not gui.hwndFocus or u.GetForegroundWindow() != hwnd:
         return None
     return Target(hwnd, pid.value, gui.hwndFocus, app)
