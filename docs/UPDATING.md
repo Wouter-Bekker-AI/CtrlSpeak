@@ -4,6 +4,11 @@
 
 Regular Aurora branches run desktop and service checks in parallel, including native Windows assistant tests. Use a branch matching `codex/aurora-glass-preview-*` for a standalone candidate bundle. Release builds check the packaged resources and exercise rollback on disposable copies of the exact binaries before signing.
 
+The release job builds up to three patches concurrently. Each worker checks its
+own signed base and reconstructed executable. Metadata stays in base and platform
+order and is written only after all workers succeed. For low-memory diagnostics
+use `python scripts/generate_deltas.py --directory release --workers 1`.
+
 ## Moving to Aurora Glass
 
 Update from 0.8.8 using the existing signed updater. The release includes

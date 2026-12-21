@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate and roundtrip-test direct patches from recent signed releases."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import argparse
 import json
@@ -118,47 +119,67 @@ def signed_base(directory, version, platform_name, assets):
         return path, asset
 
 
-def generate(directory, bases=None):
-    directory=Path(directory)
-    version=read_app_version()
+def _build_one(task):
+    """Each base/platform pair owns its downloads, reconstruction and final patch."""
+    directory, version, base_version, platform_name, name, assets = task
+    target = directory / name
+    base, asset = signed_base(directory, base_version, platform_name, assets)
+    patch = directory / delta_asset_name(platform_name, base_version)
+    reconstructed = base.parent / (platform_name + "-reconstructed")
+    evidence = {"base": base_version, "platform": platform_name}
+    started = time.monotonic()
+    try:
+        try:
+            create_patch(base, target, patch)
+        except PatchTooLarge:
+            return None, dict(evidence, status="full_download_patch_budget_exceeded")
+        target_size = target.stat().st_size
+        patch_size = patch.stat().st_size
+        if patch_size > min(MAX_PATCH_BYTES, int(target_size * MAX_PATCH_RATIO)):
+            patch.unlink()
+            return None, dict(evidence, status="full_download_more_economical")
+        apply_patch_file(base, patch, reconstructed, target_size)
+        target_digest = sha256_file(target)
+        if sha256_file(reconstructed) != target_digest:
+            raise RuntimeError("Release patch reconstruction mismatch")
+        entry = {
+            "algorithm": ALGORITHM, "platform": platform_name, "architecture": "x86_64",
+            "variant": "standard", "base_version": base_version, "base_size": asset.size,
+            "base_sha256": asset.sha256, "target_size": target_size, "target_sha256": target_digest,
+            "minimum_updater_version": "0.8.2", "name": patch.name,
+            "url": f"{GITHUB_RELEASE_ROOT}/releases/download/v{version}/{patch.name}",
+            "size": patch_size, "sha256": sha256_file(patch),
+        }
+        return entry, dict(evidence, status="byte_identical", full_bytes=target_size,
+                           patch_bytes=patch_size, seconds=round(time.monotonic() - started, 2))
+    finally:
+        reconstructed.unlink(missing_ok=True)
+
+
+def generate(directory, bases=None, *, workers=3):
+    directory = Path(directory)
+    version = read_app_version()
     ensure_tool()
-    bases=recent_bases(version) if bases is None else bases
-    entries, evidence = [], []
+    bases = list(recent_bases(version) if bases is None else bases)
+    if len(bases) != len(set(bases)):
+        raise RuntimeError("Duplicate patch base")
+    tasks = []
     for base_version in bases:
-        if SemanticVersion.parse(base_version)>=SemanticVersion.parse(version):
+        if SemanticVersion.parse(base_version) >= SemanticVersion.parse(version):
             raise RuntimeError("Patch base must precede target")
         with requests.Session() as session:
             assets = _base_release_assets(session, base_version)
-        for platform_name,name in RELEASE_FILENAMES.items():
-            target=directory/name
-            base,asset=signed_base(directory,base_version,platform_name,assets)
-            patch=directory/delta_asset_name(platform_name,base_version)
-            reconstructed=base.parent/(platform_name+"-reconstructed")
-            started=time.monotonic()
-            try:
-                try:
-                    create_patch(base,target,patch)
-                except PatchTooLarge:
-                    evidence.append({"base":base_version,"platform":platform_name,"status":"full_download_patch_budget_exceeded"})
-                    continue
-                if patch.stat().st_size>min(MAX_PATCH_BYTES,int(target.stat().st_size*MAX_PATCH_RATIO)):
-                    patch.unlink()
-                    evidence.append({"base":base_version,"platform":platform_name,"status":"full_download_more_economical"})
-                    continue
-                apply_patch_file(base,patch,reconstructed,target.stat().st_size)
-                if sha256_file(reconstructed)!=sha256_file(target):
-                    raise RuntimeError("Release patch reconstruction mismatch")
-                entries.append({"algorithm":ALGORITHM,"platform":platform_name,"architecture":"x86_64",
-                    "variant":"standard","base_version":base_version,"base_size":asset.size,
-                    "base_sha256":asset.sha256,"target_size":target.stat().st_size,"target_sha256":sha256_file(target),
-                    "minimum_updater_version":"0.8.2","name":patch.name,
-                    "url":f"{GITHUB_RELEASE_ROOT}/releases/download/v{version}/{patch.name}",
-                    "size":patch.stat().st_size,"sha256":sha256_file(patch)})
-                evidence.append({"base":base_version,"platform":platform_name,"status":"byte_identical",
-                    "full_bytes":target.stat().st_size,"patch_bytes":patch.stat().st_size,
-                    "seconds":round(time.monotonic()-started,2)})
-            finally:
-                reconstructed.unlink(missing_ok=True)
+        for platform_name, name in RELEASE_FILENAMES.items():
+            tasks.append((directory, version, base_version, platform_name, name, assets))
+
+    # map yields in submission order even when later downloads finish first.
+    # Only the caller writes metadata, after every reconstruction succeeds.
+    entries, evidence = [], []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for entry, result in pool.map(_build_one, tasks):
+            if entry is not None:
+                entries.append(entry)
+            evidence.append(result)
     (directory/"deltas.json").write_text(json.dumps(entries,sort_keys=True,indent=2)+"\n",encoding="utf-8")
     (directory/"delta-evidence.json").write_text(json.dumps(evidence,sort_keys=True,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(evidence),flush=True)
@@ -168,5 +189,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory",default="release")
     parser.add_argument("--bases",nargs="*")
+    parser.add_argument("--workers", type=int, choices=(1, 2, 3), default=3,
+                        help="Concurrent patch builds. Set to 1 for a serial run.")
     args=parser.parse_args()
-    generate(args.directory,args.bases)
+    generate(args.directory, args.bases, workers=args.workers)

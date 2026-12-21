@@ -130,3 +130,46 @@ def test_build_checks_redirect_before_contacting_asset_host(monkeypatch):
     with pytest.raises(RuntimeError, match="unapproved"):
         generator._github_response(session, generator.RELEASES_API, "application/octet-stream",
                                    asset_redirect=True)
+
+
+def test_concurrent_patch_results_follow_input_order_and_skip_large_files(monkeypatch, tmp_path):
+    from scripts import generate_deltas as generator
+    from threading import Barrier
+
+    monkeypatch.setattr(generator, "ensure_tool", lambda: None)
+    monkeypatch.setattr(generator, "_base_release_assets", lambda *args: [])
+    both_platforms = Barrier(2, timeout=5)
+
+    def build(task):
+        _, _, version, platform, _, _ = task
+        both_platforms.wait()
+        entry = None if platform == "windows" else {"version": version}
+        return entry, {"base": version, "platform": platform}
+
+    monkeypatch.setattr(generator, "_build_one", build)
+    versions = ["0.15.0", "0.9.0"]
+    generator.generate(tmp_path, versions, workers=2)
+    assert json.loads((tmp_path / "deltas.json").read_text()) == [{"version": v} for v in versions]
+    assert json.loads((tmp_path / "delta-evidence.json").read_text()) == [
+        {"base": v, "platform": p} for v in versions for p in generator.RELEASE_FILENAMES
+    ]
+
+
+def test_concurrent_generation_rejects_aliases_and_worker_failures(monkeypatch, tmp_path):
+    from scripts import generate_deltas as generator
+
+    monkeypatch.setattr(generator, "ensure_tool", lambda: None)
+    monkeypatch.setattr(generator, "_base_release_assets", lambda *args: [])
+    with pytest.raises(RuntimeError, match="Duplicate"):
+        generator.generate(tmp_path, ["0.9.0", "0.9.0"])
+
+    def fail(task):
+        if task[3] == "windows":
+            raise RuntimeError("Release patch reconstruction mismatch")
+        return {"version": task[2]}, {}
+
+    monkeypatch.setattr(generator, "_build_one", fail)
+    with pytest.raises(RuntimeError, match="reconstruction mismatch"):
+        generator.generate(tmp_path, ["0.9.0"])
+    assert not (tmp_path / "deltas.json").exists()
+    assert not (tmp_path / "delta-evidence.json").exists()
