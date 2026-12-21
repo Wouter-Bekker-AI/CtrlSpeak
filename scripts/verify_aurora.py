@@ -113,6 +113,64 @@ def _verify_startup(output: Path | None) -> dict:
             "scope": "Real startup and Qt rendering; native tray shell and microphone/hook adapters isolated"}
 
 
+def verify_workflow_editor(owner, profile):
+    """Exercise real QML delegates, including destruction during a confirmed delete."""
+    from PySide6.QtCore import QObject, QPointF, Qt
+    from PySide6.QtTest import QTest
+    from utils.command_workflows import Workflows
+
+    window, bridge = owner.window, owner.bridge
+    commands = window.findChild(QObject, "commandsView")
+    library = Workflows(Path(profile) / "fixture.sqlite3")
+
+    def items(parent):
+        if parent.isVisible():
+            yield parent
+            for child in parent.childItems():
+                yield from items(child)
+
+    def click(label):
+        item = next((item for item in items(window.contentItem())
+                     if item.property("text") == label and hasattr(item, "clicked")), None)
+        assert item is not None and item.isEnabled(), label
+        position = item.mapToScene(QPointF(item.width()/2, item.height()/2)).toPoint()
+        assert 0 <= position.y() < window.height(), label
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, position)
+        QTest.qWait(100)
+
+    # Permit only local workflow edits against a throwaway database. No polling
+    # of the live system while presentation mode is temporarily lifted.
+    bridge._timer.stop()
+    try:
+        with patch.object(bridge.system.commands, "workflows", library), patch.object(bridge, "_offline", False):
+            bridge._publish(offlinePresentation=False)
+            commands.setProperty("section", 1)
+            QTest.qWait(140)
+            click("Example")
+            click("Save workflow")
+            assert library.lookup("run reading mode") == ("next tab", "zoom in")
+            click("Edit")
+            click("2  Zoom in   ×")
+            click("Save changes")
+            assert library.lookup("run reading mode") == ("next tab",)
+            click("Delete")
+            click("Cancel")
+            assert library.list()
+            click("Delete")
+            click("Confirm delete")
+            assert not library.list()
+            click("Example")
+            click("Save workflow")
+            click("Delete")
+            assert library.list(), "A new workflow inherited an old confirmation"
+            click("Cancel")
+            print("Workflow create, edit, delete and re-create verified in an isolated profile")
+    finally:
+        bridge._publish(offlinePresentation=True, workflows=[], workflowStatus="")
+        commands.setProperty("section", 0)
+        bridge._timer.start()
+
+
 def verify_local_accessibility():
     """Exercise the static Windows UIA program against our own disposable Qt controls."""
     import ctypes
@@ -312,6 +370,8 @@ def main() -> int:
             from utils.command_panel import CommandPanel
             window.setProperty("currentPage", "Commands")
             QTest.qWait(100)
+            if offscreen:
+                verify_workflow_editor(owner, profile)
             field = window.findChild(QObject, "practiceCommand")
             assert field is not None and field.setProperty("text", "Could you switch to the next tab?")
             QTest.qWait(80)

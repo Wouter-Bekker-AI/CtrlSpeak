@@ -20,6 +20,16 @@ ColumnLayout {
         aliasBox.text = name
         steps = items.slice()
     }
+    onVisibleChanged: if (!visible) removing = ""
+    function requestDelete(name) {
+        if (removing !== name) {
+            removing = name
+            return
+        }
+        // Updating the model destroys the row that emitted the click.
+        removing = ""
+        backend.deleteWorkflow(name)
+    }
     function removeStep(i) {
         let a = steps.slice()
         a.splice(i, 1)
@@ -138,12 +148,7 @@ ColumnLayout {
                     GlassButton {
                         text: editor.removing === row.modelData.name ? "Confirm delete" : "Delete"
                         danger: true; implicitHeight: 34; enabled: !editor.locked && !editor.editing
-                        onClicked: {
-                            if (editor.removing === row.modelData.name) {
-                                editor.backend.deleteWorkflow(row.modelData.name)
-                                editor.removing = ""
-                            } else editor.removing = row.modelData.name
-                        }
+                        onClicked: editor.requestDelete(row.modelData.name)
                     }
                 }
             }
