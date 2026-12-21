@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 def verify(root):
     from PySide6.QtWidgets import QApplication, QTabWidget, QPushButton, QCheckBox, QVBoxLayout, QWidget
-    from PySide6.QtTest import QTest
+    from PySide6.QtTest import QTest, QSignalSpy
     from utils import screen_windows as win, command_desktop as desktop
     from utils.screen_targets import interpret
     from utils.command_panel import CommandPanel
@@ -202,6 +202,7 @@ def verify(root):
     other_layout.addWidget(slider)
     zoom = QPushButton("Zoom in")
     zoom.clicked.connect(lambda: edits.append("zoom"))
+    zoom_click = QSignalSpy(zoom.clicked)
     other_layout.addWidget(zoom)
     other.resize(460, 540)
     other.move(app.primaryScreen().availableGeometry().topLeft())
@@ -225,7 +226,13 @@ def verify(root):
     cmd.set_decision("AIza" + "x"*35, 1, True)
     with patch("utils.command_ai._post", decide):
         speak("Click the button that makes the text bigger", "Click sent")
-    assert edits == ["Shipping", "zoom"] and "Decision 2" in cmd.history[0]["route"]
+    # Qt dispatches the UI Automation Invoke action via animateClick. Its
+    # clicked signal can follow the native helper's acknowledgement.
+    assert "Decision 2" in cmd.history[0]["route"], cmd.history[0]
+    if not zoom_click.count():
+        assert zoom_click.wait(1200), (edits, cmd.history[0])
+    assert edits == ["Shipping", "zoom"] and zoom_click.count() == 1, edits
+    print("Decision 2 fixture verified one Zoom in click", flush=True)
     cmd.set_decision("", 1, False)
     other.close()
     QTest.qWait(150)
