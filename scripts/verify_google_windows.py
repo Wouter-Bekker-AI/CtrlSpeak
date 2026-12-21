@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -21,18 +22,21 @@ FAKE = """class Fake {
 
 
 def verify(step, profile, store):
-    from PySide6.QtCore import QMetaObject
+    from PySide6.QtCore import QMetaObject, qInstallMessageHandler
     from PySide6.QtQuick import QQuickItem
     from PySide6.QtTest import QTest
     from utils import config_paths, qt_gui as gui, qt_bridge
 
+    qInstallMessageHandler(lambda kind, context, msg: print(msg, file=sys.stderr, flush=True))
     config_paths.load_settings()
     gui.ensure_management_ui_thread()
     gui._queue_timer.stop()
     binary = profile / "agy/bin/agy.exe"
     # No installed CLI on PATH, even in a fresh process with >2047 characters.
-    long_path = os.pathsep.join(str(profile / ("empty" + str(n))) for n in range(100))
-    assert len(long_path) > 2047
+    # Qt also uses PATH for its plugin DLLs, so retain the stock runtime.
+    extras = [str(profile / ("empty" + str(n))) for n in range(45)]
+    long_path = os.pathsep.join([os.environ["PATH"], *extras])
+    assert len(long_path) > 2047 and shutil.which("agy.exe", path=long_path) is None
     os.environ["PATH"] = long_path
     initialize = qt_bridge.AuroraBridge.__init__
 
