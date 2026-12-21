@@ -193,13 +193,14 @@ def test_decision_references_filtered_controls_and_never_sends_automation_metada
     from utils.screen_targets import Hit
     rows = [Hit(1, "button", name, (190, 193, 48, 20), "private-ID", parent="Tools",
                 help="private hint", automation="private value") for name in ("Zoom out", "Zoom in", "Delete", "Password")]
+    rows.append(Hit(1, "button", "private value", (0, 0, 20, 20), "5", raw_name="", automation="privateValue"))
     sent = []
     def respond(key, body):
         sent.append(body)
         assert b"private" not in body and b"Delete" not in body and b"Password" not in body
         payload = json.loads(body)
         assert payload["input"] == [{"type": "text", "text": "make the text bigger\n"}]
-        assert payload["questions"]["match"]["criteria"]["item_2"] == "button Zoom in in Tools"
+        assert payload["questions"]["match"]["criteria"]["item_2"] == "button Zoom in (group Tools)"
         return answer(body, "item_2")
     monkeypatch.setattr(ai, "_post", respond)
     assert decision.control("make the text bigger", rows, lambda: True) is None and not sent

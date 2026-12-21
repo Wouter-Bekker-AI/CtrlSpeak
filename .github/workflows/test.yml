@@ -86,9 +86,17 @@ jobs:
           python scripts/build_screen_reader.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/verify_screen_windows.py
+        timeout-minutes: 3
+
+      - name: Verify Start assistant, Run and Listen in the shipping Aurora interface
+        if: runner.os == 'Windows' && matrix.python-version == '3.11'
+        env:
+          QT_QUICK_BACKEND: software
+        run: |
+          python scripts/build_screen_reader.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/verify_assistant_aurora.py
-        timeout-minutes: 3
+        timeout-minutes: 2
 
       - name: Native Linux UI smoke checks
         if: runner.os == 'Linux'

@@ -198,3 +198,30 @@ def test_dense_layout_makes_every_control_reachable():
     assert numbers.command("next page", True) == "next"
     assert numbers.command("previous numbers", True) == "previous"
     assert numbers.command("next page", False) is None
+
+
+def test_windows_delayed_pointer_motion_distinguishes_manual_interruption(monkeypatch):
+    positions = iter([(50, 70), (50, 70), (62, 100), (76, 117)])
+    monkeypatch.setattr(win, "cursor", lambda: next(positions))
+    monkeypatch.setattr(win.time, "sleep", lambda _: None)
+    win._wait_for_motion((50, 70), (62, 100), lambda: True)
+    with pytest.raises(Unavailable, match="Pointer moved"):
+        win._wait_for_motion((62, 100), (80, 120), lambda: True)
+
+
+def test_screen_history_uses_existing_tab_snapshot_within_one_group():
+    from utils.screen_targets import from_rows
+    tabs = from_rows("w", [dict(role="tabitem", selected=active, name=name, owner=owner, id=name,
+                               rect=[10, 10, 22, 22]) for name, owner, active in
+                           [("Home", "left", True), ("Report", "left", False), ("Notes", "right", True)]])
+    assert tabs[1].previous_tab == tabs[0] and tabs[0].previous_tab is None
+
+
+def test_rescan_after_navigation_precedes_model_call(monkeypatch):
+    fresh = Hit("w", "button", "Open reports", (20, 15, 90, 20), "updated")
+    snapshots = iter([[], [fresh]])
+    monkeypatch.setattr(win, "elements", lambda *args: next(snapshots))
+    monkeypatch.setattr(win, "visible", lambda *args: True)
+    monkeypatch.setattr(win.time, "sleep", lambda _: None)
+    assert win.locate("w", interpret("Click Open reports"), lambda: True, scoped=True,
+                      decide=lambda _: pytest.fail("No need for a model")) == [fresh]

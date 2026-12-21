@@ -105,6 +105,8 @@ def window_command(text):
         return None
     resize = re.fullmatch(r"(?:make|resize) (.+?) (?:a little |a bit |slightly |somewhat )?(bigger|larger|wider|smaller|narrower)", words)
     if resize:
+        if re.fullmatch(r"(?:(?:the|this|my) )?(?:text|font|print|letters|writing|text size|font size)", resize[1]):
+            return None
         return WindowCommand("resize", _scope(resize[1]), placement=resize[2])
     m = _WINDOW.fullmatch(words)
     if not m:

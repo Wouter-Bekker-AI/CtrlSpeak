@@ -211,10 +211,12 @@ class Decision:
             return None
         choices, refs = {}, {}
         for hit in items[:32]:
-            if hit.anonymous or hit.needs_review or len(hit.name) > 48 or not safe_goal(hit.name):
+            # Automation IDs and tooltips are purely local targeting hints.
+            if (hit.anonymous or (hit.raw_name is not None and not hit.raw_name.strip())
+                    or hit.needs_review or len(hit.name) > 48 or not safe_goal(hit.name)):
                 continue
             group = hit.parent.split(" / ")[-1]
-            context = f" in {group}" if len(group) <= 32 and safe_goal(group) else ""
+            context = f" (group {group})" if len(group) <= 32 and safe_goal(group) else ""
             ref = f"item_{len(refs)+1}"
             choices[ref] = f"{hit.role} {hit.name}{context}"
             refs[ref] = hit

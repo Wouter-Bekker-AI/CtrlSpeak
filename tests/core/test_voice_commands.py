@@ -663,3 +663,23 @@ def test_child_focus_changes_do_not_cancel_assistant_requests(rig, monkeypatch):
     c.assistant.enabled = True
     rig.target = desktop.Target(target.hwnd, 51, target.focus, target.app)
     assert not c._same_window(target)
+
+
+def test_ordinary_description_can_reach_decision_without_find_or_assist(rig, monkeypatch):
+    from utils import screen_windows
+    from utils.screen_targets import Hit
+    c = assistant_fixture(rig, monkeypatch, [])
+    options = [Hit(rig.target, "button", label, (x, 10, 30, 24), str(x))
+               for label, x in (("Zoom out", 12), ("Zoom in", 54))]
+    c.set_decision("temporary-test-key", 1, True)
+    def resolve(target, query, valid, *, scoped, decide):
+        assert scoped and valid() and query.description == "make the text bigger"
+        return [decide(options)]
+    monkeypatch.setattr("utils.desktop_windows.find", lambda *a: [SimpleNamespace(
+        target=rig.target, minimized=False, caption="Chrome")])
+    monkeypatch.setattr("utils.desktop_windows.validate", lambda *a: True)
+    monkeypatch.setattr(screen_windows, "locate", resolve)
+    monkeypatch.setattr(c.decision, "control", lambda goal, items, valid: items[1])
+    rig.text = "Make the text bigger"
+    rig.speak()
+    assert rig.calls == [options[1].center] and "Decision 2" in c.history[0]["route"]

@@ -204,9 +204,11 @@ def verify(root):
     zoom.clicked.connect(lambda: edits.append("zoom"))
     other_layout.addWidget(zoom)
     other.resize(460, 540)
+    other.move(app.primaryScreen().availableGeometry().topLeft())
     QTest.qWait(400)
+    print("Fixture geometry", win.virtual_screen(), windows._rect(int(other.winId())), flush=True)
     rows = run(win.elements, desktop.foreground())
-    print("Expanded UIA", [(h.name, h.role, h.actions, h.parent) for h in rows], flush=True)
+    print("Expanded UIA", [(h.name, h.role, h.actions, h.parent, h.center) for h in rows], flush=True)
     assert any(h.role == "slider" and "adjust" in h.actions for h in rows)
     clicked = []
     results.itemClicked.connect(lambda item: clicked.append(item.text()))

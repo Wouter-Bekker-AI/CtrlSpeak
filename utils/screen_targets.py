@@ -1,7 +1,7 @@
 """Resolve a spoken description against live elements, never a catalogue of sites."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from utils.freefall.labels import _clean_text
 import re
@@ -47,6 +47,7 @@ class Hit:
     actions: tuple = ()
     anonymous: bool = False
     raw_parent: str = ""
+    previous_tab: Hit | None = field(default=None, repr=False, compare=False)
 
     @property
     def center(self):
@@ -251,7 +252,14 @@ def from_rows(window, rows):
                         sibling=row.get("sibling", 0), depth=row.get("depth", 0),
                         layer=row.get("layer", ""), actions=tuple(row.get("actions") or ()),
                         anonymous=not bool(title or help_text or _clean_text(hint))))
-    return hits
+    # The initial snapshot already contains the selected tab. Avoid starting a
+    # second UIA process before every tab click just to read the same state.
+    selected = {}
+    for hit in hits:
+        if hit.role == "tabitem" and hit.selected:
+            selected[hit.owner] = None if hit.owner in selected else hit
+    return [replace(h, previous_tab=selected[h.owner])
+            if h.role == "tabitem" and not h.selected and selected.get(h.owner) else h for h in hits]
 
 
 def ocr_matches(window, query, lines, origin):

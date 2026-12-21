@@ -60,6 +60,8 @@ def visible(window, point):
     u.WindowFromPoint.restype = w.HWND
     u.WindowFromPoint.argtypes = [w.POINT]
     u.GetAncestor.restype = w.HWND
+    if not u.MonitorFromPoint(w.POINT(*point), 0):
+        return False
     child = u.WindowFromPoint(w.POINT(*point))
     return bool(child and u.GetAncestor(w.HWND(child), 2) == window.hwnd)
 
@@ -89,6 +91,16 @@ def locate(active, query, valid, *, scoped=False, decide=None):
         if not valid():
             return []
         hits = visible_matches(query, local)
+        if scoped and not hits and valid():
+            # Freefall's resolver briefly waits for the accessibility tree to
+            # settle after navigation. Only retry observation, never an action.
+            time.sleep(.12)
+            if valid():
+                try:
+                    local = elements(active, tabs)
+                    hits = visible_matches(query, local)
+                except ReadFailed:
+                    local = []
         if len(hits) == 1:
             return hits
         if decide and local and not query.position and valid():
@@ -163,6 +175,20 @@ def _near(a, b, margin):
     return max(abs(a[0]-b[0]), abs(a[1]-b[1])) <= margin
 
 
+def _wait_for_motion(origin, expected, valid):
+    """Windows can deliver SendInput after the next timer tick on busy desktops."""
+    until = time.monotonic() + .09
+    while True:
+        actual = cursor()
+        if _near(expected, actual, 1):
+            return
+        if not _near(origin, actual, 2):
+            raise Unavailable("Pointer moved during the request.")
+        if not valid() or time.monotonic() >= until:
+            raise Unavailable("Windows did not finish moving the pointer.")
+        time.sleep(.004)
+
+
 def glide(end, valid):
     """Move the real pointer. The click-through companion follows on Qt's UI thread."""
     start = cursor()
@@ -173,12 +199,20 @@ def glide(end, valid):
         t = min(1., (time.monotonic() - started)/.24)
         eased = 1 - (1-t)**3
         pos = tuple(round(a+(b-a)*eased) for a,b in zip(start,end))
-        if not _near(prev, cursor(), 5) or not _free() or not valid():
-            raise Unavailable("Pointer interrupted.")
-        dx, dy = normalize_absolute(*pos, *screen)
-        if _input((0xC001, dx, dy)) != 1:
-            raise Unavailable("Pointer movement failed.")
-        prev = pos
+        if not _near(prev, cursor(), 5):
+            raise Unavailable("Pointer moved during the request.")
+        if not _free():
+            raise Unavailable("Release the mouse buttons and modifier keys.")
+        if not valid():
+            raise Unavailable("Window changed during pointer movement.")
+        # A diagonal path between offset monitors can cross empty virtual space.
+        # Only send coordinates on physical displays, jumping across gaps.
+        if t == 1. or ctypes.windll.user32.MonitorFromPoint(w.POINT(*pos), 0):
+            dx, dy = normalize_absolute(*pos, *screen)
+            if _input((0xC001, dx, dy)) != 1:
+                raise Unavailable("Pointer movement failed.")
+            _wait_for_motion(prev, pos, valid)
+            prev = pos
         if t == 1.:
             return
         time.sleep(.012)

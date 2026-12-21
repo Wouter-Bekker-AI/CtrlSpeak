@@ -128,9 +128,18 @@ class ScreenAssistant:
             gesture, control = pointer_request(control)
             query = interpret(control)
             if not query:
-                if " then " in words or not self.vision or not words or len(words) > 260:
+                from utils.command_ai import safe_goal
+                if " then " in words or not words or len(words) > 260:
                     return False
-                query = Query(control, visual=True)
+                # Goal descriptions need not start with a literal click verb.
+                if (c.decision.enabled and c.decision.labels and safe_goal(words) and
+                        re.match(r"^(?:(?:could|can|would) you )?(?:please )?(?:make|increase|decrease|enlarge|reduce|expand|collapse|hide|show|go|return|take me|change|adjust) ", words)):
+                    query = Query(words)
+                    scope = Scope()
+                elif self.vision:
+                    query = Query(control, visual=True)
+                else:
+                    return False
             job.control_query = query
             intent = Intent("point" if query.point else gesture, query.description)
         with c.lock:
@@ -333,13 +342,7 @@ class ScreenAssistant:
                 raise Unavailable("The target moved.")
             c._finish(job, "Located on screen", outline=list(hit.rect))
         else:
-            previous_tab = None
-            if job.intent.action == "click" and hit.role == "tabitem" and hit.source == "Windows":
-                try:
-                    previous_tab = next((h for h in screen_windows.elements(hit.window, True)
-                                         if h.selected and h.identity != hit.identity), None)
-                except Unavailable:
-                    pass
+            previous_tab = hit.previous_tab
             if job.intent.action == "click":
                 outcome = screen_windows.dispatch(hit, valid, arrived)
             else:
