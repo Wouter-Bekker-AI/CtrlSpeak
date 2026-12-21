@@ -31,7 +31,7 @@ $null=[Windows.Graphics.Imaging.SoftwareBitmap,Windows.Foundation,ContentType=Wi
 $null=[Windows.Storage.Streams.IRandomAccessStream,Windows.Foundation,ContentType=WindowsRuntime]
 $task=([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Length -eq 1 -and
-    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation' + [char]96 + '1'
+    $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation?1'
 } | Select-Object -First 1)
 function Wait-For($op,$type) {
     $t=$task.MakeGenericMethod($type).Invoke($null,@($op))

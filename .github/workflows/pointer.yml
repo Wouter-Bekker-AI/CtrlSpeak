@@ -29,7 +29,7 @@ jobs:
           Get-Content out.json
           if ((Get-Content out.json -Raw) -notmatch 'Novel Target') {throw 'Missing target'}
           $w.Dispose()
-      - run: python -m pip install PySide6-Essentials==6.8.3 requests pynput==1.8.1 pyautogui pyaudio numpy aiohttp aiodns
+      - run: python -m pip install PySide6-Essentials==6.8.3 Pillow requests pynput==1.8.1 pyautogui pyaudio numpy aiohttp aiodns
       - run: python scripts/verify_screen_windows.py
         env:
           QT_QUICK_BACKEND: software

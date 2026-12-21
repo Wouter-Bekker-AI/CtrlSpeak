@@ -38,7 +38,7 @@ class Hit:
 
     @property
     def needs_review(self):
-        return self.source == "Gemini" or bool(_SENSITIVE.search(self.name))
+        return self.source == "Gemini" or (self.role != "tabitem" and bool(_SENSITIVE.search(self.name)))
 
 
 # Scope describes the kind of gesture, never the names of potential targets.
