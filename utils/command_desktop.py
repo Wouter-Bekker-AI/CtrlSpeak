@@ -163,17 +163,25 @@ def match_label(label, items):
     return [x, y, w, h]
 
 
-def inspect(target, intent):
+def _inspect_window(target, labels):
     if not target or target.app not in APPS.values():
         raise Unavailable("Use a supported desktop window.")
-    if not intent.label and target.app not in BROWSERS.values():
+    if not labels and target.app not in BROWSERS.values():
         raise Unavailable("Only Chrome, Edge and Firefox support shortcuts.")
     if target != foreground():
         raise Unavailable("The active window changed.")
     from utils.dictation_integration import desktop_target
     if sys.platform == "win32" and (not _ordinary_process(target.pid) or not desktop_target()):
         raise Unavailable("Protected desktop or elevated window. No action taken.")
-    info = probe(target, bool(intent.label))
+    return probe(target, labels)
+
+
+def visible_controls(target):
+    return _inspect_window(target, True)["labels"]
+
+
+def inspect(target, intent):
+    info = _inspect_window(target, bool(intent.label))
     if intent.label:
         return match_label(intent.label, info["labels"])
     tabs = tuple(info["tabs"])

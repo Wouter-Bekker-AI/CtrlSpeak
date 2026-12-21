@@ -7,7 +7,9 @@ from pathlib import Path
 import threading
 import time
 
-from utils.command_intents import Unavailable, parse, recognize
+from utils import command_planner
+from utils.command_ai import Decision, safe_goal
+from utils.command_intents import Intent, Unavailable, normalized, parse, recognize
 from utils.config_paths import get_logger
 
 log = get_logger()
@@ -33,6 +35,8 @@ class Commands:
     def __init__(self, host, desktop, *, clock=time.monotonic):
         self.host, self.desktop, self.clock = host, desktop, clock
         self.lock = threading.RLock()
+        self.decision = Decision()
+        self.planner = ""
         self.enabled = self.actions = self.read = False
         self.key = "f8"
         self.serial = 0
@@ -64,6 +68,22 @@ class Commands:
             self.rect = self.panel = None
             if not self.enabled:
                 self.history.clear()
+                self.decision.configure("", 1, False)
+                self.planner = ""
+
+    def set_decision(self, key, cap, labels):
+        with self.lock:
+            if key and (not self.enabled or self.busy()):
+                raise Unavailable("Enable Commands and finish any current request first.")
+            self.cancel()
+            self.decision.configure(key.strip(), cap, labels)
+
+    def set_planner(self, binary):
+        with self.lock:
+            if binary and (not self.enabled or self.busy() or binary != command_planner.executable()):
+                raise Unavailable("Enable Commands and check your Google sign-in.")
+            self.cancel()
+            self.planner = binary
 
     def snapshot(self):
         with self.lock:
@@ -71,6 +91,7 @@ class Commands:
             job = self.request
             return dict(enabled=self.enabled, actions=self.actions, read=self.read, key=self.key,
                         phase=self.phase, title=self.title, message=self.message,
+                        ai=self.decision.public(), helium=bool(self.planner),
                         number=self.serial, busy=self.busy(), history=list(self.history),
                         rect=self.rect, visible=bool(job or now < self.until),
                         seconds=max(0, int(job.deadline - now + .99)) if job else 0)
@@ -171,12 +192,49 @@ class Commands:
                 and (not job.deadline or self.clock() < job.deadline)
                 and self.host.client_enabled and self.desktop.foreground() == job.target)
 
+    def _assisted(self, job, text):
+        phrase = normalized(text).rstrip(".!?")
+        prefix, _, goal = phrase.partition(" ")
+        if prefix not in ("assist", "find") or not safe_goal(goal):
+            return None
+        if not job.target:
+            raise Unavailable("Use a supported window.")
+        valid = lambda: self._current(job)
+        if prefix == "find":
+            if not self.read:
+                raise Unavailable("Enable local highlighting first.")
+            items = self.desktop.visible_controls(job.target)
+            exact = [x for x in items if normalized(x["name"]) == goal]
+            if exact:
+                return Intent("highlight", goal)
+            if not self.decision.labels:
+                raise Unavailable("No exact match. Decision 2 label sharing is off.")
+        elif parse(goal):
+            return parse(goal)
+        if not self.decision.enabled:
+            raise Unavailable("Decision 2 is off. Use a local command.")
+        with self.lock:
+            if not valid():
+                return None
+            self.phase, self.message = "checking", "Choosing with Decision 2…"
+            job.route += " · Decision 2"
+        if prefix == "find":
+            return Intent("highlight", self.decision.target(goal, items, valid))
+        return Intent(self.decision.action(goal, valid))
+
     def propose(self, job, text):
         with self.lock:
             if not self._current(job):
                 self._finish(job, "Target changed. No action taken.")
                 return
-            job.intent = intent = parse(text)
+            intent = parse(text)
+        if not intent:
+            intent = self._assisted(job, text)
+        with self.lock:
+            if not self._current(job):
+                self._finish(job, "Window changed. No action taken.")
+                return
+            job.intent = intent
             if not intent:
                 self._finish(job, "No match · Use one short command.")
                 return
