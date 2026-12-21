@@ -65,13 +65,19 @@ def read_server_versions() -> tuple[str, str]:
     return package_matches[0], runtime_matches[0]
 
 
+# Only this desktop patch targets the unchanged v0.15.5 service tree.
+# All other releases retain the coordinated deployment contract.
+DESKTOP_ONLY = {"0.15.7": "0.15.5"}
+
+
 def check_version(tag: str) -> str:
     version = read_app_version()
     from server.whisper_transcription.app.audio_transport import RELEASE_VERSION
-    if RELEASE_VERSION != version:
+    service = DESKTOP_ONLY.get(version, version)
+    if RELEASE_VERSION != service:
         raise SystemExit("transport/helper release version does not match desktop")
     server_package_version, server_runtime_version = read_server_versions()
-    if (server_package_version, server_runtime_version) != (version, version):
+    if (server_package_version, server_runtime_version) != (service, service):
         raise SystemExit(
             "desktop/server version mismatch: "
             f"APP_VERSION={version!r}, server package={server_package_version!r}, "
@@ -147,11 +153,14 @@ def generate(args: argparse.Namespace) -> None:
     if revision:
         if not re.fullmatch("[0-9a-f]{40}", revision):
             raise SystemExit("invalid release revision")
-        # An additive signed section keeps the five-asset / schema-1 updater
-        # contract understood by 0.7.4 while binding backend roles to this build.
-        payload["deployment"] = {"schema": 1, "revision": revision,
-            "transport_protocol": 1,
-            "roles": {role: version for role in ("worker", "gateway", "helper")}}
+        if version in DESKTOP_ONLY:
+            payload["desktop"] = {"revision": revision, "service_base": DESKTOP_ONLY[version]}
+        else:
+            payload["deployment"] = {"schema": 1, "revision": revision,
+                "transport_protocol": 1,
+                "roles": {role: version for role in ("worker", "gateway", "helper")}}
+    elif version in DESKTOP_ONLY:
+        raise SystemExit("desktop patch requires its exact source revision")
     manifest_bytes = canonical_manifest_bytes(payload)
     signature_bytes = base64.b64encode(_load_private_key().sign(manifest_bytes)) + b"\n"
     manifest_path = output_dir / MANIFEST_ASSET_NAME
@@ -208,6 +217,14 @@ def verify(args: argparse.Namespace) -> None:
         raise SystemExit("audited manifest tag does not match the requested release tag")
     if str(version) != read_app_version():
         raise SystemExit("audited manifest version does not match APP_VERSION")
+
+    if str(version) in DESKTOP_ONLY:
+        meta = windows_manifest.get("desktop")
+        if (not isinstance(meta, dict) or "deployment" in windows_manifest
+                or meta.get("service_base") != DESKTOP_ONLY[str(version)]
+                or not re.fullmatch("[0-9a-f]{40}", str(meta.get("revision")))
+                or os.environ.get("RELEASE_REVISION", meta["revision"]) != meta["revision"]):
+            raise SystemExit("invalid desktop-only release metadata")
 
     for asset in (windows_asset, linux_asset):
         path = directory / asset.name

@@ -150,7 +150,7 @@ def scoped_control(text):
     suffix = ""
     if monitor:
         words, suffix = words[:monitor.start()], " on " + monitor[1]
-    match = re.fullmatch(r"(.+?) (?:inside|in|within) (.+)", words)
+    match = re.fullmatch(r"(.+?) in (.+)", words)
     if not match:
         match = re.fullmatch(r"(.+? .+?) on (.+ (?:window|app|application))", words)
     if match and not match[1].endswith("sign"):
@@ -161,6 +161,32 @@ def scoped_control(text):
     if suffix:
         return words, _scope(suffix.strip().removeprefix("on "))
     return text, None
+
+
+def desktop_pair(text):
+    """Resolve both clauses up front. The second must stay inside the first app."""
+    from utils.screen_targets import interpret
+    from utils.opensky.numbers import command
+    pieces = re.split(r" (?:and )?then ", _words(text))
+    if len(pieces) != 2:
+        return None
+    first, last = pieces
+    task = window_command(first)
+    if task:
+        if task.action not in ("focus", "maximize", "restore", "move"):
+            return None
+    else:
+        start = interpret(first)
+        if not start or start.point or start.role != "tabitem":
+            return None
+    control, scope = scoped_control(last)
+    if scope or command(control, False) is not None:
+        return None
+    gesture, control = pointer_request(control)
+    query = interpret(control)
+    if not query or query.browser or window_command(last):
+        return None
+    return first, ("point" if query.point else gesture), query
 
 
 def pointer_request(text):

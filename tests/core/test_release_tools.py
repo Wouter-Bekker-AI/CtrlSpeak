@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 from argparse import Namespace
 from pathlib import Path
@@ -17,9 +18,9 @@ pytestmark = pytest.mark.core_headless
 
 
 def test_release_version_gate_matches_current_release():
-    assert APP_VERSION == "0.15.6"
+    assert APP_VERSION == "0.15.7"
     assert release.read_app_version() == APP_VERSION
-    assert release.read_server_versions() == (APP_VERSION, APP_VERSION)
+    assert release.read_server_versions() == ("0.15.5", "0.15.5")
     assert release.check_version(f"v{APP_VERSION}") == APP_VERSION
     with pytest.raises(SystemExit, match="tag/version mismatch"):
         release.check_version("v0.5.0")
@@ -53,6 +54,8 @@ def test_generate_and_verify_complete_release_set(tmp_path, monkeypatch):
         return original_verify(*args, **kwargs)
 
     monkeypatch.setattr(release, "verify_signed_manifest", verify_with_test_key)
+    monkeypatch.setenv("GITHUB_SHA", "a"*40)
+    monkeypatch.setenv("RELEASE_REVISION", "a"*40)
     release.generate(
         Namespace(
             tag=f"v{APP_VERSION}",
@@ -64,6 +67,12 @@ def test_generate_and_verify_complete_release_set(tmp_path, monkeypatch):
     )
     release.verify(Namespace(directory=str(tmp_path), tag=f"v{APP_VERSION}"))
 
+    metadata = json.loads((tmp_path / "update-manifest.json").read_bytes())
+    assert metadata["desktop"] == {"revision": "a"*40, "service_base": "0.15.5"}
+    assert "deployment" not in metadata
+    monkeypatch.setenv("RELEASE_REVISION", "b"*40)
+    with pytest.raises(SystemExit, match="desktop-only"):
+        release.verify(Namespace(directory=str(tmp_path), tag=f"v{APP_VERSION}"))
     assert (tmp_path / "update-manifest.json").is_file()
     assert (tmp_path / "update-manifest.sig").is_file()
     assert (tmp_path / "SHA256SUMS").is_file()

@@ -35,6 +35,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
+      - name: Verify unchanged backend for the 0.15.7 desktop patch
+        if: env.RELEASE_TAG == 'v0.15.7'
+        run: |
+          git fetch --depth=1 origin refs/tags/v0.15.5:refs/tags/v0.15.5
+          test "$(git rev-parse 'v0.15.5^{commit}')" = "c76fe3143ff5a61ba1729c302115a1b53693b3bb"
+          git diff --exit-code v0.15.5 HEAD -- server scripts/deploy_host.py scripts/deploy_fleet.py
       - name: Pin source for all release artifacts
         id: source
         run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -184,7 +190,7 @@ jobs:
           bundle = CArchiveReader('dist/CtrlSpeak.exe' if windows else 'dist/CtrlSpeak')
           files = {name.replace(chr(92), '/') for name in bundle.toc}
           for ui in ('CommandsPage', 'CommandPanel', 'CommandHighlight', 'WorkflowEditor',
-                     'GooglePanel', 'AssistantCursor', 'AssistantOrb', 'AssistantDock'):
+                     'GooglePanel', 'AssistantCursor', 'AssistantOrb', 'AssistantDock', 'AssistantNumbers'):
               assert 'ui/aurora/' + ui + '.qml' in files, ui
           assert 'assets/aurora/commands.svg' in files
           if windows:
@@ -192,7 +198,8 @@ jobs:
           modules = bundle.open_embedded_archive('PYZ.pyz').toc
           for module in ('voice_commands', 'command_panel', 'command_intents', 'command_desktop',
                          'command_workflows', 'command_ai', 'command_planner', 'credential_store',
-                         'restore_090', 'screen_assistant', 'screen_windows', 'screen_targets', 'screen_vision'):
+                         'restore_090', 'screen_assistant', 'screen_windows', 'screen_targets', 'screen_vision',
+                         'opensky.numbers', 'opensky.outcome', 'freefall.labels'):
               assert 'utils.' + module in modules, module
           PYTHON
 
@@ -334,6 +341,7 @@ jobs:
           fi
 
       - name: Join private deployment network
+        if: env.RELEASE_TAG != 'v0.15.7'
         env:
           CI_WIREGUARD: ${{ secrets.CTRLSPEAK_CI_WIREGUARD }}
           CI_SSH_KEY: ${{ secrets.CTRLSPEAK_CI_SSH_KEY }}
@@ -368,12 +376,13 @@ jobs:
           cmp release/update-manifest.sig audit/update-manifest.sig
 
       - name: Stage, deploy and verify required backend fleet
+        if: env.RELEASE_TAG != 'v0.15.7'
         env:
           CTRLSPEAK_DEPLOY_HOSTS: ${{ secrets.CTRLSPEAK_DEPLOY_HOSTS }}
         run: python scripts/deploy_fleet.py --directory release
 
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.RELEASE_TAG != 'v0.15.7'
         with:
           name: deployment-receipt
           path: release/deployment-receipt.json
@@ -390,12 +399,13 @@ jobs:
           fi
 
       - name: Reconcile installed Ubuntu desktop companion
+        if: env.RELEASE_TAG != 'v0.15.7'
         env:
           CTRLSPEAK_DEPLOY_HOSTS: ${{ secrets.CTRLSPEAK_DEPLOY_HOSTS }}
         run: python scripts/deploy_fleet.py --directory release --desktop-only
 
       - name: Leave private deployment network
-        if: always()
+        if: always() && env.RELEASE_TAG != 'v0.15.7'
         run: |
           sudo wg-quick down ci || true
           sudo rm -f /etc/wireguard/ci.conf

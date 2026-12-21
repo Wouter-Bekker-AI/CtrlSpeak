@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from utils.command_intents import Intent, Unavailable, normalized, parse
+from utils.opensky import numbers
 from utils.screen_targets import Query, interpret
 from utils import desktop_windows, screen_windows, screen_vision
-from utils.window_intents import Scope, WindowCommand, scoped_control, window_command, pointer_request
+from utils.window_intents import Scope, WindowCommand, desktop_pair, scoped_control, window_command, pointer_request
 
 
 class ScreenAssistant:
@@ -12,8 +13,57 @@ class ScreenAssistant:
         self.commands = commands
         self.enabled = self.vision = self.live = False
         self.previous = None
+        self.clear_numbers()
+
+    def clear_numbers(self):
+        self.badges = ()
+        self.badge_window = None
+        self.expires = 0.
+
+    def points(self):
+        if not self.enabled or self.commands.clock() >= self.expires:
+            return []
+        return [[x, y] for _, x, y in self.badges]
+
+    def _numbers(self, job, command):
+        c = self.commands
+        with c.lock:
+            if not self.enabled or not c._current(job):
+                return True
+            badges = self.badges if job.target == self.badge_window and c.clock() < self.expires else ()
+            self.clear_numbers()
+            if command is None:
+                return False
+            job.intent = Intent("numbers")
+            c.title = "Numbered controls"
+            if command == "hide":
+                c._finish(job, "Numbers hidden")
+                return True
+            if command != "show":
+                if not 1 <= command <= len(badges):
+                    raise Unavailable("No such number. Say “Show numbers” to refresh.")
+                hit = badges[command-1][0]
+                job.intent = Intent("click", hit.name)
+            else:
+                if not job.target:
+                    raise Unavailable("Focus the app you want to number.")
+                c.phase, c.message = "checking", "Finding controls…"
+        if command != "show":
+            return self._present(job, [hit], Query(hit.name))
+        valid = lambda: self.enabled and c._current(job)
+        positions = screen_windows.numbered(job.target, valid)
+        with c.lock:
+            if valid():
+                if not positions:
+                    raise Unavailable("No visible controls to number in this window.")
+                self.badges = tuple(positions)
+                self.badge_window = job.target
+                self.expires = c.clock() + numbers.LIFETIME
+                c._finish(job, "Say “Click number 1” · Esc hides numbers")
+        return True
 
     def off(self):
+        self.clear_numbers()
         self.enabled = self.vision = self.live = False
         self.previous = None
 
@@ -25,8 +75,14 @@ class ScreenAssistant:
         if words in ("cancel", "stop", "pause", "stop listening", "stop assistant", "go to sleep"):
             c.cancel("Microphone off")
             return True
+        if self._numbers(job, numbers.command(text, bool(self.badges))):
+            return True
         if words.startswith(("plan ", "plan,", "assist ", "assist,", "run ", "run,")):
             return False
+        pair = desktop_pair(text)
+        if pair:
+            text, gesture, query = pair
+            job.follow_up = (gesture, query)
         task = window_command(text)
         control, scope = scoped_control(text)
         direct = parse(control)
@@ -96,7 +152,9 @@ class ScreenAssistant:
                     job.target = row.target
                     job.source = "Windows"
                     job.route += " · Windows"
-                    c._finish(job, result)
+                else:
+                    return
+            self._complete(job, result)
             return
 
         if row.minimized or row.target != job.target:
@@ -138,6 +196,8 @@ class ScreenAssistant:
                 hits = screen_windows.locate(target, query, valid, scoped=True)
             else:
                 hits = screen_windows.locate(target, query, valid)
+        if not hits and query.context:
+            raise Unavailable("No control in that group. Try “Show numbers”.")
         if not hits and valid():
             if not target or (query.browser and target.app not in screen_windows.BROWSER_APPS.values()):
                 raise Unavailable("Bring the browser into view and try again.")
@@ -146,6 +206,11 @@ class ScreenAssistant:
                     return True
                 c.message = "Reading the screen…"
             hits = screen_vision.locate(target, query, valid, c.decision if self.vision else None)
+        return self._present(job, hits, query)
+
+    def _present(self, job, hits, query):
+        c = self.commands
+        valid = lambda: self.enabled and c._current(job)
         with c.lock:
             if not valid():
                 return True
@@ -156,6 +221,8 @@ class ScreenAssistant:
                     raise Unavailable("Several matches. Say more of the name.")
                 job.choices = tuple(hits)
                 c.phase, c.title, c.message = "choose", "Which one?", "Choose a target or press Esc."
+                if hits[0].suggestion:
+                    c.title = "Closest matches"
                 job.deadline = c.clock() + 20
                 return True
             hit = hits[0]
@@ -164,6 +231,8 @@ class ScreenAssistant:
                 job.choices = (hit,)
                 c.rect = list(hit.rect)
                 c.phase, c.title, c.message = "choose", "Check the target", hit.source + " · Click to confirm or Esc to cancel"
+                if hit.suggestion:
+                    c.title = "Closest match"
                 job.deadline = c.clock() + 20
                 return True
         self.act(job, hit)
@@ -217,4 +286,32 @@ class ScreenAssistant:
                 if c.request is job and self.enabled:
                     self.previous = hit.window
                     job.target = hit.window
-            c._finish(job, outcome)
+            self._complete(job, outcome)
+
+    def _complete(self, job, result):
+        """Only an observed outcome can start a second, newly grounded action."""
+        c = self.commands
+        with c.lock:
+            if not job.follow_up:
+                c._finish(job, result)
+                return
+            if c.request is not job or not self.enabled:
+                return
+            current = c.desktop.foreground()
+            if (not result.startswith("Verified · ") or not current or not job.target
+                    or (current.hwnd, current.pid) != (job.target.hwnd, job.target.pid)):
+                c._finish(job, result + " · Second step skipped")
+                return
+            job.target = current
+            job.changing_window = False
+            if not c._current(job):
+                c._finish(job, result + " · Second step expired")
+                return
+            gesture, query = job.follow_up
+            job.follow_up = ()
+            job.window_task = job.delivered = c.rect = None
+            job.control_query = query
+            job.intent = Intent(gesture, query.description)
+            job.deadline = c.clock() + 15
+            c.title, c.phase, c.message = "Step 2 of 2", "checking", "Reading the updated window…"
+        self._controls(job, current, scoped=True)

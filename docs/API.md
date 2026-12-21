@@ -1,9 +1,9 @@
-# CtrlSpeak API v0.15.6
+# CtrlSpeak API v0.15.5 (desktop 0.15.7)
 
 The Commands candidate uses existing v0.9.0 fields. Remote command audio uses ubuntu-gpu-only and omits cleanup and the caller's paid key. No screen data or new desktop authority is sent through the speech endpoint.
 
 Aurora Glass changes the desktop interface. The gateway, worker and helper
-share the 0.9.0 version. Endpoints, authentication, language rules,
+use the unchanged 0.15.5 service code with desktop 0.15.7. Endpoints, authentication, language rules,
 corrections, transport protocol, response schema and S1 selection remain
 compatible with 0.7.7 and 0.8.x clients. See the [release record](V0.9.0_RELEASE.md).
 

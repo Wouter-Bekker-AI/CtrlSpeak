@@ -1,5 +1,11 @@
 # Updating and releasing CtrlSpeak
 
+## 0.15.7 desktop patch
+
+0.15.7 includes the unpublished 0.15.6 desktop changes. Install it directly from the previous public version. Leave the superseded 0.15.6 draft unpublished. Do not rerun its deployment after this patch.
+
+For this specific tag the workflow verifies that the service tree and host deployment scripts match the pinned 0.15.5 source. The signed manifest records the desktop revision and service base and carries no backend deployment request. Both desktop packages share the same update feed. No private network join, service activation or installed Ubuntu companion update runs for this tag. The normal coordinated procedure below applies to other releases.
+
 ## Fast validation
 
 Regular Aurora branches run desktop and service checks in parallel, including native Windows assistant tests. Use a branch matching `codex/aurora-glass-preview-*` for a standalone candidate bundle. Release builds check the packaged resources and exercise rollback on disposable copies of the exact binaries before signing.
@@ -43,12 +49,12 @@ A small patch still needs disk space for reconstruction, startup extraction
 and failed-start recovery. Successful update payload caches retain two recent
 installs. Logs and audit metadata stay; active, failed and unrecognized
 transactions are not automatically pruned. **Check for updates** only offers upgrades.
-In 0.15.6 a separate **Roll back to 0.9.0** action checks the original public
+In 0.15.7 a separate **Roll back to 0.9.0** action checks the original public
 0.9.0 manifest and signature bundled with the app. It stages a matching local
 backup for this installation or retrieves that exact signed full asset from
 GitHub. Confirm **Restart with 0.9.0** after verification. This replaces only
 the desktop executable. Saved workflows stay on disk and are unavailable
-until you upgrade again. The helper retains 0.15.6 if 0.9.0 fails startup.
+until you upgrade again. The helper retains 0.15.7 if 0.9.0 fails startup.
 A manual rollback does not revert the gateway, worker or helper.
 Source checkouts can discover releases but must use Git to update themselves.
 

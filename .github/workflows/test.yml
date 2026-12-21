@@ -177,7 +177,7 @@ jobs:
         if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-preview-')
         uses: actions/upload-artifact@v4
         with:
-          name: CtrlSpeak-0.15.6-candidate-${{ runner.os }}-x64
+          name: CtrlSpeak-0.15.7-candidate-${{ runner.os }}-x64
           path: |
             dist/CtrlSpeak*
             dist/ctrlspeak-candidate-health.json

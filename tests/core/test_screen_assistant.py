@@ -94,3 +94,60 @@ def test_energy_vad_closes_after_pause():
     for block in [b"\x00\x00"*1024]*12 + [b"\x00\x20"*1024]*16 + [b"\x00\x00"*1024]*25:
         events.extend(vad.feed(block, emit_speech=False))
     assert [e.kind for e in events] == ["start","end"] and events[1].pcm
+
+
+def test_ancestry_and_control_state_survive_uia_snapshot():
+    from utils.screen_targets import from_rows, suggestions
+    rows = from_rows("w", [dict(name="  Edi\u200bt ", role="button", rect=[0, y, 20, 20],
+                                id=str(y), parent=p, state=False, method="toggle")
+                           for y, p in enumerate(["Preferences / Billing", "Preferences / Shipping"])])
+    assert matches(interpret("Click Edit under Shipping"), rows) == [rows[1]]
+    assert not matches(interpret("Click Edit under Ship"), rows)
+    assert not rows[1].state and rows[1].method == "toggle" and "Shipping" in rows[1].caption
+    hit = Hit("w", "button", "Preferences", (20, 20, 40, 20), "c")
+    close, = suggestions(interpret("Click Preferances"), [hit])
+    assert close.needs_review and not suggestions(interpret("Click Preferances under File"), [hit])
+    assert not suggestions(interpret("Click Preferances checkbox"), [hit])
+
+
+def test_badge_layout_and_speech_preserve_other_commands():
+    from utils.opensky import numbers
+    assert numbers.command("three", True) == 3
+    assert numbers.command("three", False) is None
+    assert numbers.command("Click twenty-one", True) == 21
+    assert numbers.command("Click number forty eight", False) == 48
+    assert numbers.command("click number 49", True) == 0
+    assert numbers.command("click 3", False) is None
+    assert numbers.command("click Edit", True) is None
+    rows = [Hit("w", "button", "Test", (-1900+i%10*170, 60+i//10*110, 70, 34), str(i)) for i in range(60)]
+    layout = numbers.layout(rows + rows, (-1920, 0, 0, 960), 1.5)
+    assert len(layout) == 48 and len({h.identity for h, _, _ in layout}) == 48
+    assert all(-1920 < x < 0 and 0 < y < 960 for _, x, y in layout)
+
+
+def test_unchanged_and_verified_state_need_matching_identity(monkeypatch):
+    from dataclasses import replace
+    item = Hit("w", "checkbox", "Digest", (1, 1, 20, 20), "1", state=False, method="toggle")
+    monkeypatch.setattr(win.time, "sleep", lambda delay: None)
+    monkeypatch.setattr(win, "elements", lambda *_: [replace(item, state=True)])
+    assert not win.unchanged(item)
+    assert win._outcome(item, True) == "Verified · On"
+    monkeypatch.setattr(win, "elements", lambda *_: [replace(item, identity="2", state=True)])
+    assert "Verified" not in win._outcome(item, True)
+
+
+def test_no_second_click_after_native_timeout(monkeypatch):
+    item = Hit(SimpleNamespace(hwnd=1), "button", "Home", (1, 1, 20, 20), "1", method="invoke")
+    monkeypatch.setattr(win, "protect", lambda *_: None)
+    monkeypatch.setattr(win, "glide", lambda *_: None)
+    for key in ("visible", "unchanged", "_free"):
+        monkeypatch.setattr(win, key, lambda *_: True)
+    monkeypatch.setattr(win, "cursor", lambda: item.center)
+    monkeypatch.setattr(win, "ctypes", SimpleNamespace(windll=SimpleNamespace(user32=SimpleNamespace(
+        GetForegroundWindow=lambda: 1))))
+    monkeypatch.setattr(win, "_input", lambda *_: pytest.fail("duplicate click"))
+    def fail(*args):
+        raise Unavailable("uncertain")
+    monkeypatch.setattr(win, "_activate", fail)
+    with pytest.raises(Unavailable, match="uncertain"):
+        win.dispatch(item, lambda: True, lambda p: None)

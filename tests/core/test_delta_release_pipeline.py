@@ -32,6 +32,7 @@ def test_signed_release_set_includes_exact_patches_and_rejects_extras(tmp_path,m
     monkeypatch.setenv('CTRLSPEAK_UPDATE_SIGNING_KEY',base64.b64encode(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption())).decode())
     original=release.verify_signed_manifest
     monkeypatch.setattr(release,'verify_signed_manifest',lambda *args,**kw:original(*args,**{**kw,'public_key_base64':base64.b64encode(key.public_key().public_bytes_raw()).decode()}))
+    monkeypatch.setenv("GITHUB_SHA", "a"*40)
     release.generate(Namespace(tag='v'+APP_VERSION,windows=str(windows),linux=str(linux),output_dir=str(tmp_path),published_at=None,deltas_file=str(input_file)))
     manifest=json.loads((tmp_path/'update-manifest.json').read_text())
     assert manifest['schema_version']==1 and len(manifest['assets'])==2 and manifest['deltas']==entries

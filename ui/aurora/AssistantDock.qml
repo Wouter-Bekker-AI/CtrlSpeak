@@ -39,7 +39,9 @@ Item {
                 Label {
                     Layout.fillWidth: true; font.family: Theme.fontFamily; font.pixelSize: 12
                     color: Theme.muted; textFormat: Text.PlainText; elide: Text.ElideRight
-                    text: dock.info.visible ? dock.info.message || "" : "Hold " + dock.shortcut + " to speak · Tap for hands-free"
+                    text: dock.info.numbers && dock.info.numbers.length
+                          ? "Say a number · Esc to hide"
+                          : dock.info.visible ? dock.info.message || "" : "Hold " + dock.shortcut + " to speak · Tap for hands-free"
                 }
             }
             Rectangle {

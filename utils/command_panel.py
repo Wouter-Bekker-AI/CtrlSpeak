@@ -52,6 +52,7 @@ class CommandPanel:
         self.ripple = QTimer(self.pointer)
         self.ripple.setSingleShot(True)
         self.ripple.timeout.connect(self.pointer.hide)
+        self.numbers = {}
         self.last = None
         self.screen = None
 
@@ -87,12 +88,37 @@ class CommandPanel:
             self.pointer.rootObject().setProperty("landed", True)
             self.ripple.start(700)
 
+    def _numbers(self, points):
+        groups = {}
+        for number, (x, y) in enumerate(points, 1):
+            rect = display_bounds((x, y, 1, 1))
+            if not rect.isValid():
+                continue
+            screen = QGuiApplication.screenAt(rect.topLeft())
+            if screen:
+                p = rect.topLeft() - screen.geometry().topLeft()
+                groups.setdefault(screen, []).append(dict(number=number, x=p.x(), y=p.y()))
+        for screen in self.numbers.keys() - groups.keys():
+            old = self.numbers.pop(screen)
+            old.hide()
+            old.deleteLater()
+        for screen, group in groups.items():
+            if screen not in self.numbers:
+                self.numbers[screen] = view("AssistantNumbers.qml", True)
+            window = self.numbers[screen]
+            window.setScreen(screen)
+            window.setGeometry(screen.geometry())
+            window.rootObject().setProperty("points", group)
+            window.show()
+
     def refresh(self):
         info = self.commands.snapshot()
         if info.get("assistant") and info["phase"] == "listening":
             self.dock.rootObject().setProperty("level", getattr(self.commands, "level", 0.))
         if info == self.last:
             return
+        if info.get("numbers") != (self.last or {}).get("numbers"):
+            self._numbers(info.get("numbers") or [])
         self.last = info
         self._assistant(info)
         if not info["visible"] or (info.get("assistant") and info["phase"] in ("listening", "result", "aiming", "checking", "recognizing")):
@@ -132,6 +158,7 @@ class CommandPanel:
             self.outline.hide()
 
     def dispose(self):
+        self._numbers([])
         self.ripple.stop()
         self.tracker.stop()
         for window in (self.panel, self.outline, self.dock, self.pointer):

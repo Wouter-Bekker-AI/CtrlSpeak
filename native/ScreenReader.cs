@@ -1,5 +1,6 @@
-// Read only. Short-lived process so a hung accessibility provider is killable.
-// No voice input, script evaluation, writes or network access.
+// CtrlSpeak Windows UIA bridge. One snapshot or one explicitly selected operation.
+// Adapts OpenSky app/controls/windows.js and Freefall clients/windows/src/uia.rs.
+// MIT license and source revisions in packaging/THIRD_PARTY_NOTICES.md.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -17,50 +18,179 @@ internal static class ScreenReader {
         ControlType.HeaderItem, ControlType.Text, ControlType.Custom
     };
 
+  // Ignore UIA defaults. A missing pattern must never look like "off".
+  static bool? State(AutomationElement element, string role) {
+    if (role == "checkbox" || role == "button") {
+      var value = element.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true);
+      if (value is ToggleState) {
+        if ((ToggleState)value == ToggleState.On) return true;
+        if ((ToggleState)value == ToggleState.Off) return false;
+      }
+    } else if (role == "radiobutton" || role == "tabitem" || role == "listitem") {
+      return element.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true) as bool?;
+    } else if (role == "menuitem" || role == "treeitem") {
+      var value = element.GetCurrentPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true);
+      if (value is ExpandCollapseState) {
+        if ((ExpandCollapseState)value == ExpandCollapseState.Expanded) return true;
+        if ((ExpandCollapseState)value == ExpandCollapseState.Collapsed) return false;
+      }
+    }
+    return null;
+  }
+
+    public class Request {
+        public string id { get; set; }
+        public string role { get; set; }
+        public string name { get; set; }
+        public int[] rect { get; set; }
+        public string method { get; set; }
+        public bool? state { get; set; }
+        public string parent { get; set; }
+    }
+
+    static bool Available(AutomationElement el, AutomationProperty prop) {
+        return true.Equals(el.GetCachedPropertyValue(prop, true));
+    }
+
+    static string Method(AutomationElement el, string role) {
+        if ((role == "checkbox" || role == "button") &&
+            Available(el, AutomationElement.IsTogglePatternAvailableProperty)) return "toggle";
+        if ((role == "radiobutton" || role == "listitem") &&
+            Available(el, AutomationElement.IsSelectionItemPatternAvailableProperty)) return "select";
+        if (role == "button" && Available(el, AutomationElement.IsInvokePatternAvailableProperty))
+            return "invoke";
+        return "";
+    }
+
+    static bool? CachedState(AutomationElement el, string role) {
+        if (role == "checkbox" || role == "button") {
+            var state = el.GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true);
+            if (ToggleState.On.Equals(state)) return true;
+            if (ToggleState.Off.Equals(state)) return false;
+        }
+        if (role == "tabitem" || role == "radiobutton" || role == "listitem")
+            return el.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true) as bool?;
+        if (role == "menuitem" || role == "treeitem") {
+            var state = el.GetCachedPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true);
+            if (ExpandCollapseState.Expanded.Equals(state)) return true;
+            if (ExpandCollapseState.Collapsed.Equals(state)) return false;
+        }
+        return null;
+    }
+
+    static int[] Box(System.Windows.Rect r) {
+        return new int[] { (int)Math.Round(r.X), (int)Math.Round(r.Y),
+                           (int)Math.Round(r.Width), (int)Math.Round(r.Height) };
+    }
+
+    static string Name(string value) {
+        return String.IsNullOrWhiteSpace(value) ? "" : value.Substring(0, Math.Min(240, value.Length));
+    }
+
+    static string Role(ControlType type) {
+        return type.ProgrammaticName.Substring("ControlType.".Length).ToLowerInvariant();
+    }
+
+    static readonly List<object> rows = new List<object>();
+    static AutomationElement target;
+    static Request request;
+    static int visited;
+    static bool truncated;
+
+    static void Visit(AutomationElement element, string parent, int depth, bool flat) {
+        if (++visited > 8000 || depth > 48 || rows.Count >= 2500) { truncated = true; return; }
+        var c = element.Cached;
+        if (c.IsPassword || !c.IsEnabled) return;
+        var r = c.BoundingRectangle;
+        var type = c.ControlType;
+        string name = Name(c.Name), role = Role(type);
+        if (!c.IsOffscreen && !r.IsEmpty && r.Width >= 3 && r.Height >= 3 &&
+                name != "" && Array.IndexOf(Types, type) >= 0) {
+            var runtime = element.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty) as int[];
+            if (runtime != null) {
+                string id = String.Join(".", runtime);
+                var rect = Box(r);
+                string method = Method(element, role);
+                bool? state = CachedState(element, role);
+                rows.Add(new { name, role, rect, id, parent, state, method, selected = state == true });
+                if (request != null && request.id == id && request.role == role && request.name == name &&
+                    request.parent == parent && request.method == method && request.state == state &&
+                    Array.TrueForAll(new int[]{0,1,2,3}, i => request.rect[i] == rect[i])) {
+                    if (target != null) throw new InvalidOperationException();
+                    target = element;
+                }
+            }
+        }
+        if (flat) return;
+        var children = element.CachedChildren;
+        if (children == null) return;
+        if (depth > 0 && name != "" && type != ControlType.Edit && type != ControlType.Text &&
+            type != ControlType.Document && type != ControlType.TabItem) {
+            parent = parent == "" ? name : parent + " / " + name;
+            if (parent.Length > 240) parent = parent.Substring(parent.Length-240);
+        }
+        foreach (AutomationElement child in children) {
+            Visit(child, parent, depth+1, false);
+            if (truncated) break;
+        }
+    }
+
+    static bool Press(IntPtr hwnd, int pid) {
+        if (target == null || truncated || GetForegroundWindow() != hwnd ||
+            target.Current.ProcessId != pid || target.Current.IsPassword || target.Current.IsOffscreen ||
+            !target.Current.IsEnabled || Name(target.Current.Name) != request.name ||
+            State(target, request.role) != request.state || Role(target.Current.ControlType) != request.role ||
+            String.Join(".", target.GetRuntimeId()) != request.id) return false;
+        var rect = Box(target.Current.BoundingRectangle);
+        for (int i=0; i<4; ++i) if (rect[i] != request.rect[i]) return false;
+        object pattern;
+        if (request.method == "invoke" && target.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
+            ((InvokePattern)pattern).Invoke();
+        else if (request.method == "toggle" && target.TryGetCurrentPattern(TogglePattern.Pattern, out pattern))
+            ((TogglePattern)pattern).Toggle();
+        else if (request.method == "select" && target.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern))
+            ((SelectionItemPattern)pattern).Select();
+        else return false;
+        return true;
+    }
+
     [MTAThread]
     static int Main(string[] args) {
         try {
             SetProcessDpiAwarenessContext(new IntPtr(-4));
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+            Console.InputEncoding = new System.Text.UTF8Encoding(false);
             var hwnd = new IntPtr(long.Parse(args[0]));
             int pid = int.Parse(args[1]);
             var root = AutomationElement.FromHandle(hwnd);
-            if (root == null || root.Current.ProcessId != pid) return 2;
+            if (root == null || root.Current.ProcessId != pid || root.Current.IsPassword) return 2;
             var focus = AutomationElement.FocusedElement;
             if (focus != null && focus.Current.IsPassword) return 2;
+            var json = new JavaScriptSerializer();
+            if (args[2] == "activate") request = json.Deserialize<Request>(Console.ReadLine());
             var cache = new CacheRequest();
             foreach (var prop in new[] { AutomationElement.NameProperty, AutomationElement.ControlTypeProperty,
                     AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty,
                     AutomationElement.IsPasswordProperty, AutomationElement.BoundingRectangleProperty,
-                    AutomationElement.RuntimeIdProperty, SelectionItemPattern.IsSelectedProperty })
+                    AutomationElement.RuntimeIdProperty, SelectionItemPattern.IsSelectedProperty,
+                    AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsSelectionItemPatternAvailableProperty,
+                    AutomationElement.IsInvokePatternAvailableProperty, TogglePattern.ToggleStateProperty,
+                    ExpandCollapsePattern.ExpandCollapseStateProperty })
                 cache.Add(prop);
-            cache.AutomationElementMode = AutomationElementMode.None;
-            var conditions = new List<Condition>();
-            foreach (var t in Types) {
-                if (args[2] == "tabs" && t != ControlType.TabItem) continue;
-                conditions.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, t));
-            }
-            Condition condition = conditions.Count == 1 ? conditions[0] : new OrCondition(conditions.ToArray());
-            var rows = new List<object>();
-            using (cache.Activate()) {
-                var elements = root.FindAll(TreeScope.Descendants, condition);
-                foreach (AutomationElement element in elements) {
-                    var c = element.Cached;
-                    var r = c.BoundingRectangle;
-                    if (c.IsOffscreen || !c.IsEnabled || c.IsPassword || r.IsEmpty ||
-                        r.Width < 3 || r.Height < 3 || String.IsNullOrWhiteSpace(c.Name)) continue;
-                    var id = element.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty) as int[];
-                    if (id == null) continue;
-                    var name = c.Name.Length > 240 ? c.Name.Substring(0,240) : c.Name;
-                    var role = c.ControlType.ProgrammaticName.Substring("ControlType.".Length).ToLowerInvariant();
-                    var rect = new int[]{ (int)Math.Round(r.X), (int)Math.Round(r.Y),
-                                         (int)Math.Round(r.Width), (int)Math.Round(r.Height) };
-                    bool selected = true.Equals(element.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true));
-                    rows.Add(new { name, role, rect, id = String.Join(".",id), selected });
-                    if (rows.Count >= 2500) break;
+            if (request == null) cache.AutomationElementMode = AutomationElementMode.None;
+            if (args[2] == "tabs") {
+                using (cache.Activate()) {
+                    var tabs = root.FindAll(TreeScope.Descendants, new PropertyCondition(
+                                            AutomationElement.ControlTypeProperty, ControlType.TabItem));
+                    foreach (AutomationElement tab in tabs) Visit(tab, "", 0, true);
                 }
+            } else {
+                cache.TreeScope = TreeScope.Subtree;
+                cache.TreeFilter = Automation.ControlViewCondition;
+                Visit(root.GetUpdatedCache(cache), "", 0, false);
             }
-            Console.WriteLine(new JavaScriptSerializer().Serialize(rows));
+            if (request != null) return Press(hwnd, pid) ? 0 : 4;
+            Console.WriteLine(json.Serialize(rows));
             return 0;
         } catch (Exception ex) {
             Console.Error.WriteLine(ex.GetType().Name);

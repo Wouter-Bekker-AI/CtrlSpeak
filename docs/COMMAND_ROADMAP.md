@@ -12,6 +12,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.0 | Multi-step planning | Show plans and stop on uncertainty. Require separate approval for sensitive operations. |
 | 0.15.2–0.15.5 | Windows screen assistant | Target visible elements by description. Offer hands-free listening, a floating status bar, an animated cursor and optional vision. |
 | 0.15.6 | Desktop and display control | Identify a window by app, title and monitor. Arrange windows and interact with their controls. |
+| 0.15.7 | Contextual Windows actions | Pick numbered controls, distinguish parent groups, use native actions and re-read state for a second step. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 

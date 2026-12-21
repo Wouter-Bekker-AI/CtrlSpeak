@@ -4,6 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.7 — 2026-12-21
+
+- Includes the multi-display controls from the unpublished 0.15.6 candidate.
+- Ask for numbered controls, distinguish matching labels by their group, and review near matches.
+- Use native Windows actions where available. Confirm state changes, check scroll direction locally and re-read controls for a second step after verified navigation.
+- Ship the desktop patch against the unchanged 0.15.5 service. Preserve signed updates and the 0.9.0 rollback.
+
 ## 0.15.6 — 2026-12-21
 
 - Find ordinary Windows applications by title, app and display. Select between matching windows.

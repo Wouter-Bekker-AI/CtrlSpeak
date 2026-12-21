@@ -1,4 +1,4 @@
-"""Build the read-only Windows UI Automation bridge with the inbox .NET compiler."""
+"""Build the Windows UI Automation bridge with the inbox .NET compiler."""
 import os
 from pathlib import Path
 import subprocess

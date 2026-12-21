@@ -467,3 +467,70 @@ def test_sensitive_control_and_stop(rig, monkeypatch):
     c.assistant.live = True
     rig.speak()
     assert not c.assistant.live and not rig.calls
+
+
+@pytest.mark.parametrize("end", ["choose", "expire", "change", "cancel", "hide", "sensitive"])
+def test_f8_numbers_are_bound_to_the_window_and_single_use(rig, monkeypatch, end):
+    from utils import screen_windows
+    from utils.screen_targets import Hit
+    label = "Delete" if end == "sensitive" else "Test record"
+    hit = Hit(rig.target, "button", label, (3, 4, 8, 8), "7")
+    c = assistant_fixture(rig, monkeypatch, [])
+    monkeypatch.setattr(screen_windows, "numbered", lambda *args: [(hit, -180, 32)])
+    rig.text = "Show numbers"
+    rig.speak()
+    assert c.snapshot()["numbers"] == [[-180, 32]] and label not in repr(c.snapshot())
+    if end == "expire":
+        rig.now += 21
+        c.poll()
+    if end == "change":
+        rig.target = desktop.Target(102, 50, 108, "Chrome")
+        c.poll()
+    if end == "cancel":
+        c.cancel()
+    if end == "hide":
+        rig.text = "Hide numbers"
+        rig.speak()
+    rig.text = "Click number one"
+    rig.speak()
+    assert not c.snapshot()["numbers"]
+    if end == "sensitive":
+        assert not rig.calls and c.phase == "choose"
+        c.cancel()
+    rig.speak()
+    assert rig.calls == ([hit.center] if end == "choose" else [])
+
+
+def test_fuzzy_control_requires_approval_and_parent_never_falls_back(rig, monkeypatch):
+    from utils.screen_targets import Hit
+    c = assistant_fixture(rig, monkeypatch, [Hit(rig.target, "button", "Preferences", (3,4,8,8), "1", suggestion=True)])
+    rig.text = "Click preferances"
+    rig.speak()
+    assert not rig.calls and c.phase == "choose" and c.title == "Closest match"
+    c.cancel()
+    rig.text = "Click Edit under Shipping"
+    monkeypatch.setattr("utils.screen_windows.locate", lambda *a: [])
+    rig.speak()
+    assert not rig.calls and "in that group" in c.message
+
+
+@pytest.mark.parametrize("first", ["verified", "unknown", "focus lost"])
+def test_f8_two_step_requires_observation_then_scoped_rescan(rig, monkeypatch, first):
+    from utils import screen_windows
+    from utils.screen_targets import Hit
+    c = assistant_fixture(rig, monkeypatch, [])
+    def locate(target, query, valid, *, scoped=False):
+        assert valid() and scoped == bool(rig.calls)
+        return [Hit(target, query.role or "button", query.description, (3,4,8,8), "x")]
+    def send(hit, valid, arrived):
+        arrived(hit.center)
+        rig.calls.append(hit.name)
+        if first == "focus lost":
+            rig.target = None
+        return "Click sent" if first == "unknown" else "Verified · Tab selected"
+    monkeypatch.setattr(screen_windows, "locate", locate)
+    monkeypatch.setattr(screen_windows, "dispatch", send)
+    rig.text = "Click on the Data tab then click Sort"
+    rig.speak()
+    assert rig.calls == (["data", "sort"] if first == "verified" else ["data"])
+    assert not c.busy()

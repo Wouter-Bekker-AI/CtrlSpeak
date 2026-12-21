@@ -79,7 +79,7 @@ ScrollView {
                     Label { text: page.assistant ? "Desktop assistant is on" : "Control apps across your screens"; color: Theme.text; font.bold: true; font.pixelSize: 17 }
                     Label {
                         Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.text
-                        text: "Say “Minimize this window”, “Move Outlook to screen two” or “Click File in Notepad”. Name the app or part of its window title. Esc interrupts."
+                        text: "Say “Show numbers”, then “Click number three”. Try “Click Edit under Shipping” or “Move Outlook to screen two”. Esc interrupts."
                     }
                     GlassCheck {
                         visible: page.assistant; Layout.fillWidth: true

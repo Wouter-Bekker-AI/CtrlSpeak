@@ -16,7 +16,7 @@ def test_restore_is_separate_from_normal_upgrade(tmp_path):
     assert str(target.version) == "0.9.0"
     assert target.asset.platform == manager.normalize_platform()
     with pytest.raises(manager.UpdateError, match="downgrade_not_allowed"):
-        manager.create_transaction(replace(target, restore_090=False), source_version="0.15.6", root=tmp_path)
+        manager.create_transaction(replace(target, restore_090=False), source_version="0.15.7", root=tmp_path)
     with pytest.raises(manager.UpdateError, match="restore_unavailable"):
         manager.UpdateCoordinator("0.12.0").restore_090_async()
     for source in (None, "0.9.0", "0.15.0"):
@@ -24,13 +24,13 @@ def test_restore_is_separate_from_normal_upgrade(tmp_path):
             manager.create_transaction(target, source_version=source, root=tmp_path)
     altered = replace(target, asset=replace(target.asset, sha256="0" * 64))
     with pytest.raises(manager.UpdateError, match="invalid_restore"):
-        manager.create_transaction(altered, source_version="0.15.6", root=tmp_path)
+        manager.create_transaction(altered, source_version="0.15.7", root=tmp_path)
     assert not list(tmp_path.glob("*/transaction.json"))
 
 
 def test_restore_checks_helper_intent_version_and_signature(tmp_path):
     release = restore.release()
-    tx = manager.create_transaction(release, source_version="0.15.6", root=tmp_path)
+    tx = manager.create_transaction(release, source_version="0.15.7", root=tmp_path)
     row = manager.read_transaction_journal(tx)
     helper._validate_transaction_identity(row, restoring=True)
     helper._verify_transaction_manifest(tx, row)
@@ -45,13 +45,13 @@ def test_restore_checks_helper_intent_version_and_signature(tmp_path):
         helper._verify_transaction_manifest(tx, row)
 
 
-@pytest.mark.parametrize("upgrade", ["0.15.0", "0.15.1", "0.15.5", "0.15.6"])
+@pytest.mark.parametrize("upgrade", ["0.15.0", "0.15.1", "0.15.5", "0.15.6", "0.15.7"])
 def test_corrupt_or_unrelated_backup_never_reaches_install(tmp_path, upgrade):
     import hashlib
     installed = tmp_path / "CtrlSpeak"
     target = restore.release()
-    tx = manager.create_transaction(target, installation_path=installed, source_version="0.15.6", root=tmp_path)
-    previous = manager.create_transaction(target, installation_path=installed, source_version="0.15.6", root=tmp_path)
+    tx = manager.create_transaction(target, installation_path=installed, source_version="0.15.7", root=tmp_path)
+    previous = manager.create_transaction(target, installation_path=installed, source_version="0.15.7", root=tmp_path)
     manager.update_transaction_journal(previous, operation="update", state="installed", health_confirmed=True,
                                        source_version="0.9.0", version=upgrade)
     backup = previous.directory / "previous-executable"

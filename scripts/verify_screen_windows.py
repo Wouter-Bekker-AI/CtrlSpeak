@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def verify(root):
-    from PySide6.QtWidgets import QApplication, QTabWidget, QPushButton
+    from PySide6.QtWidgets import QApplication, QTabWidget, QPushButton, QCheckBox, QVBoxLayout, QWidget
     from PySide6.QtTest import QTest
     from utils import screen_windows as win, command_desktop as desktop
     from utils.screen_targets import interpret
@@ -108,10 +108,20 @@ def verify(root):
     QTest.qWait(600)
     point("click on the YouTube tab")
     assert tabs.currentIndex() == 1
-    point("click the Violet Observatory button")
+    point("click the Project Timber tab")
+    assert tabs.currentIndex() == 0
+    speak("Click the YouTube tab then click Violet Observatory", "Click sent · Native button")
+    QTest.qWait(200)
     assert counts == [1]
     speak("go to property 24 tab")
     assert tabs.currentIndex() == 2 and counts == [1]
+    speak("Show numbers", "Say", pointer=False)
+    assert overlay.numbers and all(v.isVisible() for v in overlay.numbers.values())
+    pick = next(i for i, (hit, _, _) in enumerate(cmd.assistant.badges, 1)
+                if hit.name == "Third" and hit.role == "button")
+    speak("Click number " + str(pick), "Click sent")
+    QTest.qWait(200)
+    assert counts == [1, 3] and not overlay.numbers
     from utils.screen_vision import read_text, capture
     box = win.bounds(desktop.foreground())
     try:
@@ -134,12 +144,30 @@ def verify(root):
     assert tabs.isMaximized()
     speak("Restore this window", pointer=False)
     assert not tabs.isMaximized()
-    other = QPushButton("Rose Quartz")
+    other = QWidget()
+    other_layout = QVBoxLayout(other)
+    digest = QCheckBox("Daily digest")
+    other_layout.addWidget(digest)
+    from PySide6.QtWidgets import QGroupBox
+    edits = []
+    for section in ("Shipping", "Billing"):
+        group = QGroupBox(section)
+        group_layout = QVBoxLayout(group)
+        edit = QPushButton("Edit")
+        edit.clicked.connect(lambda checked=False, s=section: edits.append(s))
+        group_layout.addWidget(edit)
+        other_layout.addWidget(group)
     other.setWindowTitle("Marble Index")
     other.resize(320, 180)
     other.show()
     other.activateWindow()
     QTest.qWait(300)
+    print("Fixture states", [(h.name, h.state, h.method) for h in run(win.elements, desktop.foreground())], flush=True)
+    speak("Click Edit under Shipping", "Click sent · Native button")
+    QTest.qWait(200)
+    assert edits == ["Shipping"]
+    speak("Click the Daily digest checkbox")
+    assert digest.isChecked()
     speak("Minimize Lunar Ledger", pointer=False)
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
@@ -182,7 +210,7 @@ def verify(root):
         assert desktop.foreground().app in ("Chrome", "Edge")
         speak("Click the Third button in Lunar Ledger", "Click sent")
         QTest.qWait(200)
-        assert desktop.foreground().hwnd == int(tabs.winId()) and counts == [1, 3]
+        assert desktop.foreground().hwnd == int(tabs.winId()) and counts == [1, 3, 3]
         speak("Move this window to the right side", pointer=False)
         assert windows._rect(int(tabs.winId()))[0] > left
         speak("Scroll down in Lunar Ledger", "Scroll sent")
