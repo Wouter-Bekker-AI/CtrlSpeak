@@ -5,7 +5,7 @@ from utils.command_intents import Intent, Unavailable, normalized, parse
 from utils.opensky import numbers
 from utils.screen_targets import Query, interpret
 from utils import desktop_windows, screen_windows, screen_vision
-from utils.window_intents import Scope, WindowCommand, scoped_control, window_command, pointer_request
+from utils.window_intents import Scope, WindowCommand, desktop_pair, scoped_control, window_command, pointer_request
 
 
 class ScreenAssistant:
@@ -79,6 +79,10 @@ class ScreenAssistant:
             return True
         if words.startswith(("plan ", "plan,", "assist ", "assist,", "run ", "run,")):
             return False
+        pair = desktop_pair(text)
+        if pair:
+            text, gesture, query = pair
+            job.follow_up = (gesture, query)
         task = window_command(text)
         control, scope = scoped_control(text)
         direct = parse(control)
@@ -148,7 +152,9 @@ class ScreenAssistant:
                     job.target = row.target
                     job.source = "Windows"
                     job.route += " · Windows"
-                    c._finish(job, result)
+                else:
+                    return
+            self._complete(job, result)
             return
 
         if row.minimized or row.target != job.target:
@@ -280,4 +286,32 @@ class ScreenAssistant:
                 if c.request is job and self.enabled:
                     self.previous = hit.window
                     job.target = hit.window
-            c._finish(job, outcome)
+            self._complete(job, outcome)
+
+    def _complete(self, job, result):
+        """Only an observed outcome can start a second, newly grounded action."""
+        c = self.commands
+        with c.lock:
+            if not job.follow_up:
+                c._finish(job, result)
+                return
+            if c.request is not job or not self.enabled:
+                return
+            current = c.desktop.foreground()
+            if (not result.startswith("Verified · ") or not current or not job.target
+                    or (current.hwnd, current.pid) != (job.target.hwnd, job.target.pid)):
+                c._finish(job, result + " · Second step skipped")
+                return
+            job.target = current
+            job.changing_window = False
+            if not c._current(job):
+                c._finish(job, result + " · Second step expired")
+                return
+            gesture, query = job.follow_up
+            job.follow_up = ()
+            job.window_task = job.delivered = c.rect = None
+            job.control_query = query
+            job.intent = Intent(gesture, query.description)
+            job.deadline = c.clock() + 15
+            c.title, c.phase, c.message = "Step 2 of 2", "checking", "Reading the updated window…"
+        self._controls(job, current, scoped=True)

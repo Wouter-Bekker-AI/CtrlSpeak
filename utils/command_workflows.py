@@ -107,8 +107,12 @@ class Workflows:
             if steps:
                 return " → ".join(x.capitalize() for x in steps)
             from utils.screen_targets import interpret
-            from utils.window_intents import window_command, scoped_control, pointer_request
+            from utils.window_intents import desktop_pair, window_command, scoped_control, pointer_request
             from utils.opensky.numbers import command
+            pair = desktop_pair(text)
+            if pair:
+                first, gesture, query = pair
+                return f"{first.capitalize()} → {gesture} {query.description} · Preview only"
             badge = command(text, False)
             if badge:
                 title = {"show": "Show numbers", "hide": "Hide numbers"}.get(badge, f"Click number {badge}")
@@ -123,7 +127,7 @@ class Workflows:
             if scope and parse(control) and control.startswith("scroll "):
                 return control.capitalize() + suffix
             if query and (scope or not parse(text)):
-                return ("Point to " if query.point else gesture.capitalize() + " ") + query.description + suffix
+                return ("Point to " if query.point else gesture.capitalize() + " ") + query.description + (" under " + query.context if query.context else "") + suffix
             if phrase(text).startswith(("assist ", "plan ", "find ")):
                 return "Local preview only · No Google request sent"
             return preview(text)

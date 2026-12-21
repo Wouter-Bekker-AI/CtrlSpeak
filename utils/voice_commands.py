@@ -31,6 +31,7 @@ class Request:
     choices: tuple = ()
     window_task: object = None
     control_query: object = None
+    follow_up: tuple = ()
     changing_window: bool = False
     delivered: tuple | None = None
     intent: object = None

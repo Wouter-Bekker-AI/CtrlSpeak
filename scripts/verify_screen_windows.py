@@ -108,7 +108,8 @@ def verify(root):
     QTest.qWait(600)
     point("click on the YouTube tab")
     assert tabs.currentIndex() == 1
-    point("click the Violet Observatory button")
+    speak("Click the YouTube tab then click Violet Observatory", "Click sent · Native button")
+    QTest.qWait(200)
     assert counts == [1]
     speak("go to property 24 tab")
     assert tabs.currentIndex() == 2 and counts == [1]
@@ -145,13 +146,24 @@ def verify(root):
     other_layout = QVBoxLayout(other)
     digest = QCheckBox("Daily digest")
     other_layout.addWidget(digest)
-    other_layout.addWidget(QPushButton("Rose Quartz"))
+    from PySide6.QtWidgets import QGroupBox
+    edits = []
+    for section in ("Shipping", "Billing"):
+        group = QGroupBox(section)
+        group_layout = QVBoxLayout(group)
+        edit = QPushButton("Edit")
+        edit.clicked.connect(lambda checked=False, s=section: edits.append(s))
+        group_layout.addWidget(edit)
+        other_layout.addWidget(group)
     other.setWindowTitle("Marble Index")
     other.resize(320, 180)
     other.show()
     other.activateWindow()
     QTest.qWait(300)
     print("Fixture states", [(h.name, h.state, h.method) for h in run(win.elements, desktop.foreground())], flush=True)
+    speak("Click Edit under Shipping", "Click sent · Native button")
+    QTest.qWait(200)
+    assert edits == ["Shipping"]
     speak("Click the Daily digest checkbox")
     assert digest.isChecked()
     speak("Minimize Lunar Ledger", pointer=False)
