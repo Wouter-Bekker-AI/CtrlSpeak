@@ -152,9 +152,9 @@ internal static class ScreenReader {
             parent = parent == "" ? name : parent + " / " + name;
             if (parent.Length > 240) parent = parent.Substring(parent.Length-240);
         }
-        int i = 0;
+        int index = 0;
         foreach (AutomationElement child in children) {
-            Visit(child, parent, depth+1, false, id, i++, layer);
+            Visit(child, parent, depth+1, false, id, index++, layer);
             if (truncated) break;
         }
     }

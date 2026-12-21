@@ -7,6 +7,7 @@ Item {
     id: dock
     property var info: ({})
     property real level: 0
+    signal listen()
     signal stop()
     signal pause()
     readonly property bool hearing: info.phase === "listening"
@@ -34,20 +35,30 @@ Item {
                     Layout.fillWidth: true; font.family: Theme.fontFamily; font.pixelSize: 14; font.bold: true
                     color: Theme.text; textFormat: Text.PlainText; elide: Text.ElideRight
                     text: dock.hearing ? (dock.info.handsFree ? "Listening · Hands-free" : "Listening")
-                          : dock.working ? dock.info.title : "Desktop assistant"
+                          : dock.working ? dock.info.title : "Microphone off · Hold " + dock.shortcut + " or use Listen"
                 }
                 Label {
                     Layout.fillWidth: true; font.family: Theme.fontFamily; font.pixelSize: 12
                     color: Theme.muted; textFormat: Text.PlainText; elide: Text.ElideRight
+                    visible: !!dock.info.heard
+                    text: "“" + (dock.info.heard || "") + "”"
+                }
+                Label {
+                    Layout.fillWidth: true; font.family: Theme.fontFamily; font.pixelSize: 12
+                    color: Theme.text; textFormat: Text.PlainText; elide: Text.ElideRight
+                    maximumLineCount: 2; wrapMode: Text.Wrap
                     text: dock.info.numbers && dock.info.numbers.length
-                          ? "Say a number · Esc to hide"
-                          : dock.info.visible ? dock.info.message || "" : "Hold " + dock.shortcut + " to speak · Tap for hands-free"
+                          ? (dock.info.numberPages > 1 ? "Page " + dock.info.numberPage + "/" + dock.info.numberPages + " · Say a number or “Next page”" : "Say a number · Esc to hide")
+                          : dock.info.visible ? dock.info.message || "" : "Tap " + dock.shortcut + " for hands-free · Esc pauses"
                 }
             }
-            Rectangle {
-                radius: 12; color: "#D3E5FF"; implicitWidth: 50; implicitHeight: 28
+            Button {
+                objectName: "listenAssistant"; implicitWidth: 74; implicitHeight: 34
                 visible: !dock.working && !dock.info.handsFree
-                Label { anchors.centerIn: parent; text: dock.shortcut; font.bold: true; font.pixelSize: 13; color: "#1B57AC" }
+                text: "Listen"; Accessible.name: "Start hands-free listening"
+                background: Rectangle { color: "#2163C9"; radius: 17 }
+                contentItem: Text { text: "Listen"; font.bold: true; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                onClicked: dock.listen()
             }
             Button {
                 implicitWidth: 60; implicitHeight: 32; visible: dock.working || !!dock.info.handsFree

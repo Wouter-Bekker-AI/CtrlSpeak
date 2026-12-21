@@ -138,11 +138,13 @@ class Commands:
             if job is not self.request:
                 return
             self.request = None
+            if self.phase == "listening" and not job.released:
+                self.assistant.live = False
             self.listen_after = self.clock() + .45
             self.rect, self.panel = outline, None
             self.outline_target = job.target
             self.phase, self.message = "result", message
-            self.until = self.clock() + (4 if outline else 3)
+            self.until = self.clock() + (5 if self.assistant.enabled else 4 if outline else 3)
             duration = max(0, round(1000 * (self.clock() - (job.released or job.started))))
             if len(job.steps) > 1:
                 message = f"{job.sent}/{len(job.steps)} shortcuts sent · " + message
@@ -192,6 +194,15 @@ class Commands:
                       "checking": "Could not inspect the app. Try Show numbers.",
                       "aiming": "Could not activate the selected control."}
             self._finish(job, reason.get(self.phase, "Command interrupted. Try again."))
+
+    def listen(self):
+        owner = getattr(self.host, "_dictation_controller", None)
+        if owner and owner.listen_hands_free():
+            return
+        with self.lock:
+            if not self.busy():
+                self.message = "Microphone unavailable. Check the client and audio input."
+                self.phase, self.until = "result", self.clock()+5
 
     def run_text(self, text):
         """Use the same target resolution and execution as recognized speech."""

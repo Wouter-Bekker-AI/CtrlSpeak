@@ -43,6 +43,7 @@ class CommandPanel:
         self.panel.rootObject().choose.connect(lambda n, i: commands.assistant.choose(n, i))
         self.dock = view("AssistantDock.qml")
         self.dock.rootObject().pause.connect(commands.cancel)
+        self.dock.rootObject().listen.connect(lambda: commands.listen())
         self.dock.rootObject().stop.connect(lambda: commands.configure(False, False, False, commands.key))
         self.pointer = view("AssistantCursor.qml", True)
         self.pointer.resize(96, 96)
@@ -69,8 +70,8 @@ class CommandPanel:
             return
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         area = screen.availableGeometry()
-        width = min(area.width(), 432)
-        self.dock.setGeometry(area.center().x()-width//2, area.bottom()-95, width, 78)
+        width = min(area.width(), 526)
+        self.dock.setGeometry(area.center().x()-width//2, area.bottom()-110, width, 92)
         self.dock.rootObject().setProperty("info", info)
         if info["phase"] in ("choose", "review", "aiming", "verify"):
             self.dock.hide()
@@ -113,6 +114,11 @@ class CommandPanel:
 
     def refresh(self):
         info = self.commands.snapshot()
+        if info.get("assistant"):
+            # This short-lived line stays in the local dock, outside activity and logging.
+            info["heard"] = getattr(self.commands, "heard", "")
+            if info["phase"] == "listening" and info["heard"] and info.get("history"):
+                info["message"] = info["history"][0]["result"]
         if info.get("assistant") and info["phase"] == "listening":
             self.dock.rootObject().setProperty("level", getattr(self.commands, "level", 0.))
         if info == self.last:

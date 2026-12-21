@@ -318,6 +318,14 @@ class AuroraBridge(QObject):
             self._publish(commandError=str(error))
         self.poll()
 
+    @Slot(str, result=bool)
+    def runAssistantText(self, text):
+        if not self._state["commandsSupported"]:
+            return False
+        started = self.system.commands.run_text(text)
+        self._publish(commandError="" if started else "Pause listening and finish the current request first.")
+        return started
+
     @Slot(bool)
     def setAssistant(self, enabled):
         if not self._state["commandsSupported"]:
