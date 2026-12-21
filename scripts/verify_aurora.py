@@ -120,7 +120,19 @@ def verify_local_accessibility():
     from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QTabWidget, QPushButton
-    from utils.command_desktop import Target, probe, match_label
+    from utils.command_desktop import Target, probe, match_label, _PROBE
+    # This fixture has no user data. Trace stages to a temporary file as
+    # Windows may discard captured stderr on a subprocess timeout.
+    trace = Path(os.environ["APPDATA"]) / "uia-stages.txt"
+    def traced_probe(target, labels):
+        script = _PROBE
+        for marker in ("$ErrorActionPreference", "Add-Type -AssemblyName WindowsBase",
+                       "$ae =", "$root =", "$focus =", "$node = $focus", "$output =",
+                       "$items =", "$tabs =", "[Console]::WriteLine"):
+            script = script.replace(marker, f"[IO.File]::AppendAllText(($env:APPDATA + '\\\\uia-stages.txt'), "
+                                    f"' {marker}')\n" + marker, 1)
+        with patch("utils.command_desktop._PROBE", script):
+            return probe(target, labels)
 
     tabs = QTabWidget()
     tabs.resize(420, 260)
@@ -142,7 +154,7 @@ def verify_local_accessibility():
                 # The UI Automation provider lives on the GUI thread. Pump native
                 # messages with the GIL released while the inspector waits.
                 print("Windows accessibility fixture", "labels" if labels else "tabs", flush=True)
-                task = pool.submit(probe, target, labels)
+                task = pool.submit(traced_probe, target, labels)
                 loop = QEventLoop()
                 timer = QTimer(loop)
                 timer.timeout.connect(lambda: loop.quit() if task.done() else None)
@@ -155,6 +167,8 @@ def verify_local_accessibility():
                     # Only expose diagnostics here, in the disposable test window.
                     cause = exc.__context__
                     diagnostic = (getattr(cause, "stderr", None) or b"").decode("utf-8", "replace")
+                    if trace.exists():
+                        print("Fixture milestones", trace.read_text(encoding="utf-8"))
                     print(type(cause).__name__, diagnostic[:1200], flush=True)
                     raise
                 if labels:

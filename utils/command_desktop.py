@@ -138,9 +138,12 @@ def probe(target, labels):
                                       "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)")
            if k in os.environ}
     env["PATH"] = str(root / "System32")
+    # Use only the built-in modules. Scanning user and third-party module
+    # directories can consume the entire inspection window on a cold start.
+    env["PSModulePath"] = str(exe.parent / "Modules")
     try:
         out = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Mta", "-Command", prelude + _PROBE],
-                             stdin=subprocess.DEVNULL, capture_output=True, timeout=6, env=env,
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=12, env=env,
                              cwd=exe.parent, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
         return json.loads(out.stdout.decode("utf-8-sig"))
     except (ValueError, OSError, subprocess.SubprocessError):
