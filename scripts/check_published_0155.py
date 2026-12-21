@@ -131,7 +131,7 @@ def verify(work):
             print('Check for updates:',bridge.state['updateState'],bridge.state['updateStatus'],flush=True)
             assert bridge.state["updateCanDownload"] and bridge.state["updateVersion"]=="0.15.5"
             release = bridge._coordinator.release
-            assert json.loads(release.manifest_bytes)['deployment']['revision']=="6192176de83e9eef351f5ab0da2fcab8cc92449b"
+            assert json.loads(release.manifest_bytes)['deployment']['revision']=="c76fe3143ff5a61ba1729c302115a1b53693b3bb"
             click('downloadUpdateButton')
             assert requests.pop() == 'confirm:downloadUpdate'
             bridge.confirmAction('downloadUpdate')
