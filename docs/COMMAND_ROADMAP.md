@@ -11,7 +11,25 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.14.0 | Personal shortcuts and saved workflows | Save only approved steps. Check preconditions and outcomes anew on each run. |
 | 0.15.0 | Multi-step planning | Show plans and stop on uncertainty. Require separate approval for sensitive operations. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
-| 1.0.0 | Mature voice assistance | Review each permission, platform and recovery path independently. |
+| 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
+
+## Next proposed updates
+
+### 0.16.0 · Optional voice conversations
+
+Start with a short exchange in Commands. If you say “Make it bigger” and the target is unclear, CtrlSpeak could ask “Do you mean zoom in on this page?” You could clarify, interrupt the reply or cancel. The existing on-screen review would still be required before CtrlSpeak sends a shortcut. Ordinary dictation would stay unchanged.
+
+Prototype spoken replies with the operating system’s built-in voice first. Measure the time to the first spoken word, how quickly speech stops when interrupted, what data leaves the PC and the cost per exchange. Check that CtrlSpeak cannot mistake its own voice for a command.
+
+### 0.17.0 · Reliable voice assistance and recovery
+
+Check which permissions each feature needs and what happens when the active window changes, the computer sleeps or a provider goes offline. For example, if you switch tabs during a review, CtrlSpeak should discard the old approval, tell you what stopped and let you start again. It must never replay a step that might already have run.
+
+Test each supported feature on its target platform. Verify that turning Commands off revokes session permissions, that ordinary dictation still works independently, and that updates and rollback preserve settings.
+
+### Beyond 0.17.0
+
+Use the results of these trials and feedback from everyday use to choose the next milestones. The roadmap stays open after 0.17.0.
 
 ## Design commitments
 
@@ -27,4 +45,4 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 
 Try 50 valid commands and 50 unrelated or ambiguous phrases, including negation. Aim for at least 48 correct valid previews and zero unsafe proposals. Test microphone accuracy separately from deterministic grammar. Exercise approval expiry, a changed target, duplicate approvals, input takeover, sleep, worker failure, protected fields and failed verification. Track median and 95th percentile time to verified outcomes. Prefer no action to a guessed target. Verify in-place updates and manual rollback on disposable installations.
 
-Versions 0.10 and 0.11 were development stages in the 0.12 preview. The [0.15 release](V0.15.0_COMMANDS.md) includes the 0.13 selector and 0.14 editor. It introduces explicit remote assistance permissions, with all action authorization on the client. Voice execution stays within six reviewed navigation operations. Versions 0.16 and 1.0 remain proposals.
+Versions 0.10 and 0.11 were development stages in the 0.12 preview. The [0.15 release](V0.15.0_COMMANDS.md) includes the 0.13 selector and 0.14 editor. It introduces explicit remote assistance permissions, with all action authorization on the client. Voice execution stays within six reviewed navigation operations. Versions 0.16.0 and 0.17.0 remain proposals.
