@@ -11,6 +11,7 @@ from utils import command_planner
 from utils.command_ai import Decision, safe_goal
 from utils.command_intents import Intent, Unavailable, normalized, parse, recognize
 from utils.config_paths import get_logger
+from utils.command_workflows import Workflows, phrase
 
 log = get_logger()
 KEYS = ("f8", "f9", "f10")
@@ -35,6 +36,7 @@ class Commands:
     def __init__(self, host, desktop, *, clock=time.monotonic):
         self.host, self.desktop, self.clock = host, desktop, clock
         self.lock = threading.RLock()
+        self.workflows = Workflows()
         self.decision = Decision()
         self.planner = ""
         self.enabled = self.actions = self.read = False

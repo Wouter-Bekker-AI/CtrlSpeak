@@ -5,6 +5,8 @@ import "components"
 
 ScrollView {
     id: page
+    objectName: "commandsView"
+    property int section: 0
     required property var backend
     readonly property var s: backend ? backend.state : ({})
     readonly property var c: s.commands || ({})
@@ -39,8 +41,25 @@ ScrollView {
                 onClicked: page.configure(!page.armed, false, false)
             }
         }
+        RowLayout {
+            Layout.fillWidth: true; spacing: 8
+            Repeater {
+                model: ["Controls", "Workflows", "Activity"]
+                GlassButton {
+                    required property string modelData; required property int index
+                    text: modelData; primary: page.section === index
+                    implicitHeight: 36
+                    Layout.fillWidth: true; Layout.preferredWidth: 1
+                    onClicked: page.section = index
+                }
+            }
+        }
+        WorkflowEditor {
+            Layout.fillWidth: true; visible: page.section === 1; backend: page.backend
+            onPractice: phrase => { page.section = 0; sample.text = ""; sample.text = phrase; sample.forceActiveFocus() }
+        }
         GlassCard {
-            Layout.fillWidth: true
+            Layout.fillWidth: true; visible: page.section === 0
             tint: "#E7EFFF"
             implicitHeight: controlCol.implicitHeight + 36
             ColumnLayout {
@@ -90,6 +109,7 @@ ScrollView {
         }
         GlassCard {
             Layout.fillWidth: true
+            visible: page.section === 0
             implicitHeight: practice.implicitHeight + 38
             ColumnLayout {
                 id: practice; anchors.fill: parent; anchors.margins: 19; spacing: 11
@@ -98,7 +118,7 @@ ScrollView {
                     Layout.fillWidth: true
                     spacing: 6
                     Repeater {
-                        model: ["Scroll up", "Scroll down", "Next tab", "Previous tab", "Zoom in", "Zoom out", "Highlight Search"]
+                        model: ["Scroll up", "Scroll down", "Next tab", "Previous tab", "Zoom in", "Zoom out", "Highlight Search", "Next tab then zoom in"]
                         GlassButton { required property string modelData; text: modelData; implicitHeight: 36; onClicked: sample.text = modelData }
                     }
                 }
@@ -124,6 +144,7 @@ ScrollView {
         }
         GlassCard {
             Layout.fillWidth: true
+            visible: page.section === 2
             implicitHeight: activity.implicitHeight + 36
             ColumnLayout {
                 id: activity; anchors.fill: parent; anchors.margins: 18; spacing: 10

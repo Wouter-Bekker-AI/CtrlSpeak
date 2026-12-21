@@ -130,6 +130,9 @@ class AuroraBridge(QObject):
                            commandPreview="", commandError="", commands={},
                            commandRoute=("Audio goes to the configured gateway, which can retain transcripts. GPU only."
                                          if remote_commands else "Requires embedded local Whisper in Client + Server mode."))
+        self._state.update(workflows=[], workflowStatus="", workflowFailure=False)
+        if not offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "workflows"):
+            self._workflows(self.system.commands.workflows.list)
         self._read_preferences()
         self._read_backend()
         self._apply_update(self._coordinator.snapshot())
@@ -264,8 +267,33 @@ class AuroraBridge(QObject):
 
     @Slot(str)
     def practiceCommand(self, text):
-        from utils.command_intents import preview
-        self._publish(commandPreview=preview(text) if text else "")
+        from utils.command_workflows import Workflows
+        model = Workflows() if self._offline else self.system.commands.workflows
+        self._publish(commandPreview=model.practice(text) if text else "")
+
+    def _workflows(self, work, notice=""):
+        from utils.command_intents import Unavailable
+        try:
+            rows = work()
+            self._publish(workflows=[dict(name=name, steps=list(steps)) for name, steps in rows.items()],
+                          workflowStatus=notice, workflowFailure=False)
+            return True
+        except Unavailable as error:
+            self._publish(workflowStatus=str(error), workflowFailure=True)
+            return False
+
+    @Slot(str, "QVariantList", str, result=bool)
+    def saveWorkflow(self, name, steps, previous):
+        if self._offline or self.system.commands.busy():
+            return False
+        return self._workflows(lambda: self.system.commands.workflows.save(name, steps, previous),
+                               "Saved on this computer.")
+
+    @Slot(str, result=bool)
+    def deleteWorkflow(self, name):
+        if self._offline or self.system.commands.busy():
+            return False
+        return self._workflows(lambda: self.system.commands.workflows.remove(name), "Workflow removed.")
 
     @Slot(bool, bool, bool, str)
     def setCommands(self, enabled, actions, read, key):
