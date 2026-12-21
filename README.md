@@ -1,4 +1,6 @@
-# CtrlSpeak v0.9.0 · Aurora Glass
+# CtrlSpeak v0.12.0 · Aurora Glass
+
+**Development candidate.** Try [Commands](docs/V0.12.0_COMMANDS.md) in a separate folder. Windows supports opt-in voice previews, confirmed browser shortcuts and read-only highlighting. Try the practice field on either platform. See the [roadmap](docs/COMMAND_ROADMAP.md). The stable release links below continue to serve the published channel.
 
 CtrlSpeak records speech and inserts the transcript into the active text field.
 Use it on Windows or an Ubuntu **X11/Xorg** desktop, with local Whisper or a

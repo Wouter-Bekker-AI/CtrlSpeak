@@ -1,0 +1,212 @@
+"""Windows local inspection and six bounded browser shortcuts. No pointer actions."""
+from __future__ import annotations
+
+import ctypes
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from utils.command_intents import Unavailable, normalized
+
+BROWSERS = {"chrome.exe": "Chrome", "msedge.exe": "Edge", "firefox.exe": "Firefox"}
+APPS = {**BROWSERS, "notepad.exe": "Notepad", "calculatorapp.exe": "Calculator"}
+SHORTCUTS = {
+    "next tab": (0x11, 0x09), "previous tab": (0x11, 0x10, 0x09),
+    "zoom in": (0x11, 0xBB), "zoom out": (0x11, 0xBD),
+    "scroll up": (0x21,), "scroll down": (0x22,),
+}
+
+
+@dataclass(frozen=True)
+class Target:
+    hwnd: int
+    pid: int
+    focus: int
+    app: str
+
+
+def _ordinary_process(pid):
+    """Fail closed if the OS cannot confirm an unelevated target."""
+    from ctypes import wintypes as w
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel.OpenProcess.restype = w.HANDLE
+    process = kernel.OpenProcess(0x1000, False, pid)
+    if not process:
+        return False
+    token = w.HANDLE()
+    elevated, size = w.DWORD(), w.DWORD()
+    try:
+        if not security.OpenProcessToken(w.HANDLE(process), 8, ctypes.byref(token)):
+            return False
+        return bool(security.GetTokenInformation(token, 20, ctypes.byref(elevated),
+                                                ctypes.sizeof(elevated), ctypes.byref(size))) and not elevated.value
+    finally:
+        if token.value:
+            kernel.CloseHandle(token)
+        kernel.CloseHandle(w.HANDLE(process))
+
+
+def foreground():
+    if sys.platform != "win32":
+        return None
+    from utils.windows_input import get_window_process_name, GUITHREADINFO
+    from ctypes import wintypes as w
+    u = ctypes.windll.user32
+    hwnd = u.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = w.DWORD()
+    thread = u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    gui = GUITHREADINFO()
+    gui.cbSize = ctypes.sizeof(gui)
+    if not thread or not u.GetGUIThreadInfo(thread, ctypes.byref(gui)) or gui.flags & 0x1E:
+        return None
+    app = APPS.get(get_window_process_name(hwnd))
+    if not app or not gui.hwndFocus or u.GetForegroundWindow() != hwnd:
+        return None
+    return Target(hwnd, pid.value, gui.hwndFocus, app)
+
+
+# A fixed program. No transcript, selected label or page content is evaluated as code.
+# Only the explicit highlight path enumerates names. Never read editable field values.
+_PROBE = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$ae = [System.Windows.Automation.AutomationElement]
+$ct = [System.Windows.Automation.ControlType]
+$ts = [System.Windows.Automation.TreeScope]
+$root = $ae::FromHandle([IntPtr]$windowHandle)
+$focus = $ae::FocusedElement
+if (!$root -or !$focus -or $focus.Current.IsPassword -or $root.Current.ProcessId -ne $processNumber) { throw 'protected' }
+$node = $focus
+$walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+$inside = $false
+for ($i=0; $i -lt 60 -and $node; $i++) {
+    if ([System.Windows.Automation.Automation]::Compare($node,$root)) { $inside=$true; break }
+    $node = $walker.GetParent($node)
+}
+if (!$inside) { throw 'focus' }
+$output = @{ id=($focus.GetRuntimeId() -join '.'); tabs=@(); selected=''; labels=@() }
+if ($labelsOnly) {
+    $types = @($ct::Button,$ct::Hyperlink,$ct::CheckBox,$ct::TabItem,$ct::MenuItem,$ct::RadioButton)
+    $filters = foreach ($kind in $types) {
+        [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $kind)
+    }
+    $cond = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$filters)
+    $items = $root.FindAll($ts::Descendants,$cond)
+    if ($items.Count -gt 700) { throw 'too many' }
+    foreach ($item in $items) {
+        $c = $item.Current
+        if ($c.IsOffscreen -or $c.IsPassword -or !$c.Name -or $c.Name.Length -gt 96) { continue }
+        $r = $c.BoundingRectangle
+        if (!$r.IsEmpty -and $r.Width -gt 0 -and $r.Height -gt 0) {
+            $output.labels += @{ name=$c.Name; rect=@([int]$r.X,[int]$r.Y,[int]$r.Width,[int]$r.Height) }
+        }
+    }
+} else {
+    if ($focus.Current.ControlType -eq $ct::Edit -or $focus.Current.ControlType -eq $ct::ComboBox) { throw 'edit' }
+    $cond = [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $ct::TabItem)
+    $tabs = $root.FindAll($ts::Descendants,$cond)
+    if ($tabs.Count -gt 200) { throw 'too many' }
+    foreach ($item in $tabs) {
+        $id = $item.GetRuntimeId() -join '.'
+        $output.tabs += $id
+        if ($item.GetCurrentPropertyValue([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty) -eq $true) {
+            if ($output.selected) { throw 'ambiguous' }
+            $output.selected = $id
+        }
+    }
+}
+[Console]::WriteLine(($output | ConvertTo-Json -Depth 5 -Compress))
+"""
+
+
+def probe(target, labels):
+    # Restrict the child to the Windows system runtime and a small clean environment.
+    root = Path(os.environ["SystemRoot"])
+    exe = root / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    prelude = (f"$windowHandle={int(target.hwnd)}; $processNumber={int(target.pid)}; "
+               f"$labelsOnly={'$true' if labels else '$false'};\n")
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE",
+                                      "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)")
+           if k in os.environ}
+    env["PATH"] = str(root / "System32")
+    try:
+        out = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Command", prelude + _PROBE],
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=6, env=env,
+                             cwd=exe.parent, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+        return json.loads(out.stdout.decode("utf-8-sig"))
+    except (ValueError, OSError, subprocess.SubprocessError):
+        raise Unavailable("Could not inspect this window. Focus a normal browser page.") from None
+
+
+def match_label(label, items):
+    matches = [i["rect"] for i in items if normalized(i["name"]) == normalized(label)]
+    if len(matches) != 1:
+        raise Unavailable("Multiple matching controls." if matches else "No exact visible match.")
+    x, y, w, h = map(int, matches[0])
+    if not (0 < w <= 16384 and 0 < h <= 16384):
+        raise Unavailable("Control has no usable bounds.")
+    return [x, y, w, h]
+
+
+def inspect(target, intent):
+    if not target or target.app not in APPS.values():
+        raise Unavailable("Use a supported desktop window.")
+    if not intent.label and target.app not in BROWSERS.values():
+        raise Unavailable("Only Chrome, Edge and Firefox support shortcuts.")
+    if target != foreground():
+        raise Unavailable("The active window changed.")
+    from utils.dictation_integration import desktop_target
+    if sys.platform == "win32" and (not _ordinary_process(target.pid) or not desktop_target()):
+        raise Unavailable("Protected desktop or elevated window. No action taken.")
+    info = probe(target, bool(intent.label))
+    if intent.label:
+        return match_label(intent.label, info["labels"])
+    tabs = tuple(info["tabs"])
+    if not info["id"] or not info["selected"] or info["selected"] not in tabs:
+        raise Unavailable("Cannot identify the selected browser tab.")
+    if intent.action.endswith(" tab") and len(tabs) < 2:
+        raise Unavailable("Open a second browser tab first.")
+    return info["id"], tabs, info["selected"]
+
+
+def _send(keys, valid):
+    from utils.windows_input import INPUT, _keyboard_event, _send_input, KEYEVENTF_KEYUP
+    u = ctypes.windll.user32
+    events = ([_keyboard_event(vk=k) for k in keys] +
+              [_keyboard_event(vk=k, flags=KEYEVENTF_KEYUP) for k in reversed(keys)])
+    packet = (INPUT * len(events))(*events)
+    if (any(u.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 91, 92))
+            or not valid()):
+        raise Unavailable("Input changed. No shortcut sent.")
+    sent = _send_input(len(events), packet, ctypes.sizeof(INPUT))
+    if sent != len(events):
+        if sent:
+            for key in reversed(keys[:min(sent, len(keys))]):
+                release = _keyboard_event(vk=key, flags=KEYEVENTF_KEYUP)
+                _send_input(1, ctypes.byref(release), ctypes.sizeof(INPUT))
+        raise Unavailable("Shortcut incomplete. Check the browser. No retry.")
+
+
+def execute(target, intent, evidence, valid):
+    if (intent.label or intent.action not in SHORTCUTS or not valid()
+            or inspect(target, intent) != evidence):
+        raise Unavailable("Browser or tab changed. No shortcut sent.")
+    _send(SHORTCUTS[intent.action], valid)
+    if intent.action.endswith(" tab"):
+        _, tabs, selected = evidence
+        delta = 1 if intent.action == "next tab" else -1
+        expected = tabs[(tabs.index(selected) + delta) % len(tabs)]
+        try:
+            if foreground() == target and probe(target, False)["selected"] == expected:
+                return "Verified · Selected the requested tab."
+        except Unavailable:
+            pass
+    return "Shortcut sent · Effect unverified. No retry."

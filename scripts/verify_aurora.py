@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-PAGES = ("Capture", "Guide", "Transcription", "Routing", "Corrections", "Updates", "System")
+PAGES = ("Capture", "Guide", "Commands", "Transcription", "Routing", "Corrections", "Updates", "System")
 SIZES = ((1280, 820), (1000, 720))
 
 
@@ -111,6 +111,45 @@ def _verify_startup(output: Path | None) -> dict:
             system.release_single_instance_lock()
     return {"ok": True, "entry": "main.main -> system.run_tray -> Open control centre", **observed,
             "scope": "Real startup and Qt rendering; native tray shell and microphone/hook adapters isolated"}
+
+
+def verify_local_accessibility():
+    """Exercise the static Windows UIA program against our own disposable Qt controls."""
+    import ctypes
+    from concurrent.futures import ThreadPoolExecutor
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QTabWidget, QPushButton
+    from utils.command_desktop import Target, probe, match_label
+
+    tabs = QTabWidget()
+    tabs.resize(420, 260)
+    button = QPushButton("Sample Search")
+    tabs.addTab(button, "One")
+    tabs.addTab(QPushButton("Other"), "Two")
+    try:
+        tabs.show()
+        tabs.activateWindow()
+        button.setFocus()
+        QTest.qWait(350)
+        hwnd = int(tabs.winId())
+        if ctypes.windll.user32.GetForegroundWindow() != hwnd:
+            print("UIA fixture skipped because the test window has no foreground desktop")
+            return
+        target = Target(hwnd, os.getpid(), hwnd, "Fixture")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for labels in (True, False):
+                task = pool.submit(probe, target, labels)
+                while not task.done():
+                    QTest.qWait(25)
+                state = task.result()
+                if labels:
+                    assert match_label("Sample Search", state["labels"])[2] > 0
+                else:
+                    assert len(state["tabs"]) == 2 and state["selected"] in state["tabs"]
+        print("Native command inspection verified on isolated Qt buttons and tabs")
+    finally:
+        tabs.close()
+        tabs.deleteLater()
 
 
 def main() -> int:
@@ -224,6 +263,32 @@ def main() -> int:
                         screenshot_names.append(name)
                 actual_sizes.append([window.width(), window.height()])
 
+            from PySide6.QtCore import QObject
+            from types import SimpleNamespace
+            from utils.command_panel import CommandPanel
+            window.setProperty("currentPage", "Commands")
+            QTest.qWait(100)
+            field = window.findChild(QObject, "practiceCommand")
+            assert field is not None and field.setProperty("text", "Could you switch to the next tab?")
+            QTest.qWait(80)
+            assert owner.bridge.state["commandPreview"] == "Next tab"
+            assert field.setProperty("text", "do not scroll down")
+            assert owner.bridge.state["commandPreview"].startswith("No match")
+            fixture = dict(number=42, phase="review", title="Next tab", message="Chrome · Local Whisper",
+                           rect=None, visible=True, seconds=15)
+            dry = CommandPanel(SimpleNamespace(snapshot=lambda: dict(fixture), approve=_forbidden, cancel=_forbidden))
+            try:
+                dry.refresh()
+                QTest.qWait(140)
+                assert not dry.panel.grabWindow().isNull()
+                assert dry.panel.flags() & Qt.WindowDoesNotAcceptFocus
+                fixture.update(phase="result", rect=[80, 80, 180, 40])
+                dry.refresh()
+                assert dry.outline.flags() & Qt.WindowTransparentForInput
+            finally:
+                dry.dispose()
+            if sys.platform == "win32" and not offscreen:
+                verify_local_accessibility()
             window.setProperty("currentPage", "Capture")
             owner.bring_to_front()
             QTest.qWait(80)

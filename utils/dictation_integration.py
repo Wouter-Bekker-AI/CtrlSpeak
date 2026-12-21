@@ -57,6 +57,8 @@ def desktop_target():
 class DesktopDictationController:
     def __init__(self, host):
         self.host = host
+        self.commands = getattr(host, "commands", None)
+        self._command_down = None
         self.lock = threading.RLock()
         try:
             self.gestures = DictationGestures(
@@ -127,6 +129,35 @@ class DesktopDictationController:
             return self.session.mode
         return "hold" if self.hold_committed and self.host.recording else None
 
+    def command_edge(self, key, down):
+        """Called only for a physical Windows function key, before normal dispatch."""
+        cmd = self.commands
+        if not cmd or not (cmd.enabled or self._command_down):
+            return False
+        with self.lock:
+            if key == self._command_down:
+                if not down:
+                    self._command_down = None
+                    cmd.release()
+                return True
+            if (not down or key != cmd.key or not cmd.enabled or self._closed or
+                    self._await_release or self.resume_requested.is_set() or self.keyboard_fault or
+                    self.gestures.keys_down or self.pending_start or self.busy() or
+                    key in (self.gestures.primary_key, self.gestures.secondary_key)):
+                return False
+            self._command_down = key
+            if cmd.busy():
+                cmd.cancel()
+                return True
+            if not self.mouse_ready or not self.mouse or not self.mouse.is_alive():
+                self.host.notify("Commands paused. Restart the client to restore the mouse guard.")
+                return True
+            with self.host._transcription_state_lock:
+                if not self.host.is_transcription_busy() and self.host.client_enabled:
+                    self.gestures.reset()
+                    cmd.start()
+            return True
+
     def press(self, key):
         if self._closed or self.resume_requested.is_set() or self.keyboard_fault:
             return
@@ -140,6 +171,8 @@ class DesktopDictationController:
                 if name in (self.gestures.primary_key, self.gestures.secondary_key):
                     self._await_release.add(name)
                 return
+            if self.commands and self.commands.enabled:
+                self.commands.cancel()
             self.host._observe_pynput_press(key)
             actions = self.gestures.press(name, mode=self._mode())
             if self.busy():
@@ -229,10 +262,14 @@ class DesktopDictationController:
                 self.host.cancel_active_transcription()
 
     def _click(self, x, y, button, pressed):
+        if not self._closed and pressed and self.commands and self.commands.enabled:
+            self.commands.mouse(x, y, getattr(button, "name", "") == "left")
         if not self._closed and pressed and self.busy():
             self.session.physical_edit()
 
     def _scroll(self, *args):
+        if not self._closed and self.commands and self.commands.enabled:
+            self.commands.cancel()
         if not self._closed and self.busy():
             self.session.physical_edit()
 
@@ -403,6 +440,10 @@ class DesktopDictationController:
         if self.session:
             session_done = self.session.done.wait(max(0.0, deadline - time.monotonic()))
         threads = [self.monitor]  # mouse already joined against this same deadline.
+        if self.commands:
+            self.commands.cancel()
+            if self.commands.worker:
+                threads.append(self.commands.worker)
         if self.session:
             threads.extend((self.session.reader, self.session.worker))
         remaining_owners = not mouse_done
@@ -429,6 +470,9 @@ class DesktopDictationController:
 
     def _reset_input_after_gap(self):
         with self.lock:
+            if self.commands:
+                self.commands.cancel()
+            self._command_down = None
             self.gestures.reset()
             self._await_release.clear()
             self.pending_start = None
@@ -490,6 +534,8 @@ class DesktopDictationController:
                 try:
                     if not self._closed and self.host.client_enabled and not self.keyboard_fault:
                         self._await_release = held_windows_shortcuts(self.gestures.primary_key, self.gestures.secondary_key)
+                        if self.commands and self.commands.enabled:
+                            self._await_release.update(held_windows_shortcuts(self.commands.key, self.commands.key))
                 except Exception:
                     self.keyboard_fault = True
                     self.host.logger.exception("Could not confirm shortcut key state after resume")
@@ -515,6 +561,9 @@ class DesktopDictationController:
                             self.cancel()
                             self.gestures.reset()
                     last = now
+                    if self.commands and self.commands.enabled:
+                        self.commands.poll(bool(self.mouse_ready and self.mouse and self.mouse.is_alive()
+                                                and self.host.listener and self.host.listener.is_alive()))
                     self._actions(self.gestures.tick(mode=self._mode()))
                     if self.pending_start:
                         mode, deadline = self.pending_start

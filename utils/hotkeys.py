@@ -94,8 +94,9 @@ def create_global_listener(
     environ: Mapping[str, str] | None = None,
     platform_name: str | None = None,
     listener_factory: Callable[..., Any] | None = None,
+    command_edge=None,
 ) -> Any:
-    """Create a non-suppressing pynput listener after validating the session."""
+    """Observe dictation. Reserve only an explicitly armed Windows command key."""
     ensure_desktop_automation_supported(
         environ=environ,
         platform_name=platform_name,
@@ -114,13 +115,22 @@ def create_global_listener(
     if (platform_name or sys.platform).lower().startswith("win"):
         # LLKHF_INJECTED: our own SendInput must never toggle shortcuts or
         # impersonate physical typing in the live editing guard.
-        options["win32_event_filter"] = lambda message, data: not (data.flags & 0x10)
-    return listener_factory(
+        def physical(message, data):
+            if data.flags & 0x10:
+                return False
+            if command_edge and data.vkCode in (0x77, 0x78, 0x79):
+                if command_edge("f" + str(data.vkCode - 0x6f), not (data.flags & 0x80)):
+                    observer.suppress_event()
+                    return False
+            return True
+        options["win32_event_filter"] = physical
+    observer = listener_factory(
         on_press=on_press,
         on_release=on_release,
         suppress=False,
         **options,
     )
+    return observer
 
 
 def key_name(key: Any) -> str:

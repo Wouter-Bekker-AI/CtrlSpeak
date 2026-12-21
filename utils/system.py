@@ -41,6 +41,8 @@ from utils.hotkeys import (
     is_right_control,
     key_name as hotkey_key_name,
 )
+from utils import command_desktop
+from utils.voice_commands import Commands
 from utils.version import APP_VERSION
 from utils.dictation_text import prepare_dictation_text
 from utils.transcript_audit import record_injection
@@ -152,6 +154,7 @@ _update_handoff_pending = False
 # workers, so lifecycle code never needs to acquire the client-state lock.
 client_enabled = True
 _dictation_controller = None
+commands = Commands(sys.modules[__name__], command_desktop)
 _hold_gesture_tentative = False
 
 instance_lock_handle: Optional[object] = None
@@ -1167,7 +1170,7 @@ def _safe_error_category(exc: BaseException) -> str:
 
 
 def is_transcription_busy(_item=None) -> bool:
-    if _update_handoff_pending:
+    if _update_handoff_pending or commands.busy():
         return True
     if _dictation_controller is not None and _dictation_controller.busy():
         return True
@@ -1320,6 +1323,8 @@ def cancel_active_transcription(_icon=None, _item=None) -> bool:
 
     global recording, transcription_thread
     _invalidate_pending_dictation_start()
+    if commands.cancel():
+        return True
     if _dictation_controller is not None and _dictation_controller.cancel():
         return True
     _failed_recording.discard()
@@ -1837,7 +1842,12 @@ def _new_keyboard_observer(controller):
         if client_enabled and listener is candidate:
             controller.release(key)
 
-    candidate = create_global_listener(on_press=press, on_release=release)
+    def edge(key, down):
+        if client_enabled and listener is candidate:
+            return controller.command_edge(key, down)
+        return False
+
+    candidate = create_global_listener(on_press=press, on_release=release, command_edge=edge)
     return candidate
 
 
@@ -1845,6 +1855,7 @@ def request_windows_listener_recovery() -> None:
     """Signal the existing monitor; never join a hook on the OS/UI thread."""
     owner = _dictation_controller
     if sys.platform == "win32" and client_enabled and listener is not None and owner is not None and not owner.stop.is_set():
+        commands.cancel()
         owner.resume_requested.set()
 
 
@@ -2059,6 +2070,8 @@ def discard_pending_dictation() -> None:
 def configure_dictation_keys(primary: str, secondary: str) -> None:
     from utils.dictation_integration import KEY_LABELS
     from utils.dictation_modes import DictationGestures
+    if commands.enabled and commands.key in (primary, secondary):
+        raise ValueError("Choose a different key from the current command shortcut.")
     if primary not in KEY_LABELS or secondary not in KEY_LABELS or primary == secondary:
         raise ValueError("Choose two distinct keys: Left Ctrl, Right Ctrl, F8, F9 or F10.")
     if is_transcription_busy():

@@ -10,13 +10,13 @@ ApplicationWindow {
     property string currentPage: "Capture"
     readonly property var s: backend ? backend.state : ({})
     readonly property string phaseLabel: s.sessionMuted ? "MUTED" : s.sessionActive ? "ACTIVE" : s.pendingCount > 0 ? "TEXT WAITING" : ({recording:"LISTENING", processing:"PROCESSING", error:"ATTENTION", cancelled:"CANCELLED"})[s.phase] || s.readinessLabel || "READY"
-    readonly property var pageNames: ["Capture", "Guide", "Transcription", "Routing", "Corrections", "Updates", "System"]
+    readonly property var pageNames: ["Capture", "Guide", "Commands", "Transcription", "Routing", "Corrections", "Updates", "System"]
     width: 1280
     height: 810
     minimumWidth: 900
     minimumHeight: 620
     visible: false // The owner fits the native frame to the active work area before showing.
-    title: "CtrlSpeak " + (s.version || "0.9.0") + " · Aurora Glass"
+    title: "CtrlSpeak " + (s.version || "0.12.0") + " · Aurora Glass"
     color: Theme.background
     font.family: Theme.fontFamily
     font.pixelSize: 13
@@ -38,7 +38,7 @@ ApplicationWindow {
             spacing: 13
             Image { source: "../../assets/aurora/microphone-tile.png"; Layout.preferredWidth: 43; Layout.preferredHeight: 43; smooth: true }
             Label { text: "CtrlSpeak"; color: Theme.text; font.pixelSize: 27; font.weight: Font.Bold }
-            Label { text: "v" + (window.s.version || "0.9.0"); color: Theme.muted; font.pixelSize: 12; Layout.leftMargin: 7 }
+            Label { text: "v" + (window.s.version || "0.12.0"); color: Theme.muted; font.pixelSize: 12; Layout.leftMargin: 7 }
             Item { Layout.fillWidth: true }
             Rectangle {
                 implicitWidth: stateLabel.implicitWidth + 28
@@ -75,7 +75,7 @@ ApplicationWindow {
                         id: nav
                         required property string modelData
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 48
+                        Layout.preferredHeight: Math.min(48, (window.height - 165)/8)
                         hoverEnabled: true
                         focusPolicy: Qt.StrongFocus
                         text: modelData
@@ -111,11 +111,12 @@ ApplicationWindow {
                 id: contentLoader
                 anchors.fill: parent
                 anchors.margins: 17
-                sourceComponent: window.currentPage === "Capture" ? captureComponent : window.currentPage === "Guide" ? guideComponent : settingsComponent
+                sourceComponent: window.currentPage === "Capture" ? captureComponent : window.currentPage === "Guide" ? guideComponent : window.currentPage === "Commands" ? commandsComponent : settingsComponent
             }
         }
     }
     Component { id: captureComponent; CapturePage { backend: window.backend; onOpenGuide: window.currentPage = "Guide" } }
+    Component { id: commandsComponent; CommandsPage { backend: window.backend } }
     Component { id: guideComponent; GuidePage { backend: window.backend } }
     Component { id: settingsComponent; SettingsPage { backend: window.backend; pageName: window.currentPage } }
 }

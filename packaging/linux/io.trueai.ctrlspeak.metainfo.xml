@@ -22,6 +22,7 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.12.0" date="2026-12-21"><description><p>Practice the new local command vocabulary in Aurora Glass.</p></description></release>
     <release version="0.9.0" date="2026-12-15">
       <description><p>Aurora Glass brings a light desktop interface with clear dictation modes and matching recording, processing and muted overlays.</p></description>
     </release>

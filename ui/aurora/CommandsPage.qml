@@ -1,0 +1,151 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "components"
+
+ScrollView {
+    id: page
+    required property var backend
+    readonly property var s: backend ? backend.state : ({})
+    readonly property var c: s.commands || ({})
+    readonly property bool armed: c.enabled === true
+    readonly property var keys: ["F8", "F9", "F10"]
+    clip: true
+    contentWidth: availableWidth
+    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+    function configure(enabled, actions, read, key) {
+        backend.setCommands(enabled, actions, read, key || c.key || "f8")
+    }
+
+    ColumnLayout {
+        width: page.availableWidth - 12
+        spacing: 14
+        RowLayout {
+            Layout.fillWidth: true
+            ColumnLayout {
+                spacing: 4
+                Label { text: "Voice commands"; font.pixelSize: 27; font.bold: true; color: Theme.text }
+                Label {
+                    Layout.fillWidth: true
+                    text: "One request at a time. Dictation shortcuts still insert text."
+                    color: Theme.muted; wrapMode: Text.Wrap; font.pixelSize: 13
+                }
+            }
+            Item { Layout.fillWidth: true }
+            GlassButton {
+                text: page.armed ? "Turn off" : "Enable this session"
+                primary: !page.armed
+                enabled: page.armed || (page.s.commandsSupported === true && page.s.clientEnabled === true)
+                onClicked: page.configure(!page.armed, false, false)
+            }
+        }
+        GlassCard {
+            Layout.fillWidth: true
+            tint: "#E7EFFF"
+            implicitHeight: controlCol.implicitHeight + 36
+            ColumnLayout {
+                id: controlCol; anchors.fill: parent; anchors.margins: 18; spacing: 9
+                RowLayout {
+                    Layout.fillWidth: true
+                    Rectangle {
+                        implicitHeight: 27; implicitWidth: mode.implicitWidth + 24; radius: 13
+                        color: page.armed ? "#D2F4EB" : "#F8FAFF"
+                        Label { id: mode; anchors.centerIn: parent; font.bold: true; font.pixelSize: 11
+                            text: !page.armed ? "OFF" : page.c.actions ? "ASK BEFORE RUNNING" : "PREVIEW ONLY"
+                            color: page.armed ? Theme.success : Theme.muted }
+                    }
+                    Label { text: "Hold to speak"; color: Theme.text; font.weight: Font.DemiBold; Layout.leftMargin: 8 }
+                    GlassComboBox {
+                        model: page.keys
+                        Layout.preferredWidth: 88
+                        enabled: page.s.commandsSupported === true && !page.c.busy
+                        currentIndex: Math.max(0, page.keys.indexOf((page.c.key || "f8").toUpperCase()))
+                        onActivated: page.configure(page.armed, !!page.c.actions, !!page.c.read, page.keys[currentIndex].toLowerCase())
+                    }
+                    Item { Layout.fillWidth: true }
+                    Label { text: "Esc cancels"; color: Theme.muted; font.pixelSize: 12 }
+                    GlassButton { text: "Stop"; danger: true; enabled: !!page.c.busy; onClicked: page.backend.stopCommand() }
+                }
+                Label {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
+                    text: !page.s.commandsSupported ? "Try the local practice field below. Global commands and highlights require Windows."
+                          : !page.s.clientEnabled ? "Start the client in System to use voice commands."
+                          : "Hold the selected key in a browser, speak, then release. The shortcut is reserved while enabled. " + (page.s.commandRoute || "")
+                }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.outline }
+                GlassCheck {
+                    Layout.fillWidth: true
+                    enabled: page.armed; checked: !!page.c.actions
+                    text: "Allow browser shortcuts after I click Run once · Chrome, Edge and Firefox"
+                    onClicked: page.configure(true, checked, !!page.c.read)
+                }
+                GlassCheck {
+                    Layout.fillWidth: true
+                    enabled: page.armed; checked: !!page.c.read
+                    text: "Highlight one exact control using local accessibility labels · No clicks or screenshots"
+                    onClicked: page.configure(true, !!page.c.actions, checked)
+                }
+                Label { Layout.fillWidth: true; wrapMode: Text.Wrap; visible: text.length > 0; color: Theme.error; text: page.s.commandError || "" }
+            }
+        }
+        GlassCard {
+            Layout.fillWidth: true
+            implicitHeight: practice.implicitHeight + 38
+            ColumnLayout {
+                id: practice; anchors.fill: parent; anchors.margins: 19; spacing: 11
+                Label { text: "Practice without a microphone"; color: Theme.text; font.pixelSize: 17; font.bold: true }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                        model: ["Scroll up", "Scroll down", "Next tab", "Previous tab", "Zoom in", "Zoom out", "Highlight Search"]
+                        GlassButton { required property string modelData; text: modelData; implicitHeight: 36; onClicked: sample.text = modelData }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 12
+                    TextField {
+                        id: sample; objectName: "practiceCommand"; Layout.fillWidth: true
+                        placeholderText: "Try “Switch to the next tab”"
+                        maximumLength: 120; color: Theme.text; implicitHeight: 42
+                        leftPadding: 12; selectByMouse: true
+                        background: Rectangle { color: "white"; radius: 10; border.color: sample.activeFocus ? Theme.accent : Theme.outline }
+                        onTextChanged: page.backend.practiceCommand(text)
+                    }
+                    Label { text: "→"; color: Theme.accent; font.pixelSize: 19 }
+                    Label {
+                        Layout.preferredWidth: Math.min(300, page.width * .38)
+                        wrapMode: Text.Wrap; textFormat: Text.PlainText
+                        text: sample.text ? (page.s.commandPreview || "") : "Preview only · No input sent"
+                        color: Theme.accent; font.weight: Font.DemiBold
+                    }
+                }
+            }
+        }
+        GlassCard {
+            Layout.fillWidth: true
+            implicitHeight: activity.implicitHeight + 36
+            ColumnLayout {
+                id: activity; anchors.fill: parent; anchors.margins: 18; spacing: 10
+                Label { text: "Agent activity"; color: Theme.text; font.pixelSize: 17; font.bold: true }
+                Label {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
+                    text: page.c.busy ? page.c.title + "  ·  " + page.c.message : "Last eight voice requests in memory. Turn off to clear. No paid fallback."
+                    textFormat: Text.PlainText
+                }
+                Repeater {
+                    model: page.c.history || []
+                    RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Label { text: modelData.action; font.bold: true; color: Theme.text; Layout.preferredWidth: 108 }
+                        Label { text: [modelData.app, modelData.route].filter(v => !!v).join(" · "); color: Theme.muted; Layout.preferredWidth: 144; wrapMode: Text.Wrap }
+                        Label { text: modelData.result; color: Theme.text; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                        Label { text: modelData.elapsed + " ms"; color: Theme.muted }
+                    }
+                }
+            }
+        }
+        Item { implicitHeight: 6 }
+    }
+}

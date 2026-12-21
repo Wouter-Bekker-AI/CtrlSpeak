@@ -125,6 +125,11 @@ class AuroraBridge(QObject):
             device="cpu", model="small", cudaSupported=False, cudaInstallSupported=False,
             confirmationTitle="", confirmationMessage="",
         )
+        remote_commands = not offline and get_runtime_backend_config().backend == "api"
+        self._state.update(commandsSupported=sys.platform == "win32" and not offline,
+                           commandPreview="", commandError="", commands={},
+                           commandRoute=("Audio goes to the configured gateway, which can retain transcripts. GPU only."
+                                         if remote_commands else "Requires embedded local Whisper in Client + Server mode."))
         self._read_preferences()
         self._read_backend()
         self._apply_update(self._coordinator.snapshot())
@@ -210,6 +215,8 @@ class AuroraBridge(QObject):
         if self._closed:
             return
         snapshot = self.system.transcription_ui_session.snapshot()
+        if not self._offline and hasattr(self.system, "commands"):
+            self._publish(commands=self.system.commands.snapshot())
         status = dict(self.system.get_dictation_status())
         presentation = dictation_presentation(status)
         client_enabled = True if self._offline else bool(self.system.client_enabled)
@@ -254,6 +261,28 @@ class AuroraBridge(QObject):
             last_attempts = {_canonical_provider(a.provider_id): f"Last request {a.duration_label} · {a.outcome.value}" for a in snapshot.attempts}
             values["providerProfiles"] = [dict(p, lastRequestLabel=last_attempts.get(p["id"], p["lastRequestLabel"])) for p in self._state["providerProfiles"]]
         self._publish(**values)
+
+    @Slot(str)
+    def practiceCommand(self, text):
+        from utils.command_intents import preview
+        self._publish(commandPreview=preview(text) if text else "")
+
+    @Slot(bool, bool, bool, str)
+    def setCommands(self, enabled, actions, read, key):
+        if not self._state["commandsSupported"]:
+            return
+        try:
+            self.system.commands.configure(enabled, actions, read, key)
+            self._publish(commandError="")
+        except ValueError as error:
+            self._publish(commandError=str(error))
+        self.poll()
+
+    @Slot()
+    def stopCommand(self):
+        if self._state["commandsSupported"]:
+            self.system.commands.cancel()
+            self.poll()
 
     @Slot(str)
     def selectGuide(self, mode):

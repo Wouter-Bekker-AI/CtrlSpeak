@@ -32,7 +32,7 @@ FocusScope {
         ColumnLayout {
             spacing: 1
             Text { text: "CtrlSpeak"; font.family: Theme.fontFamily; font.pixelSize: 20; font.weight: Font.Bold; color: Theme.text }
-            Text { text: "AURORA GLASS  /  " + (panel.s.version || "0.9.0"); font.family: Theme.fontFamily; font.pixelSize: 9; color: Theme.muted }
+            Text { text: "AURORA GLASS  /  " + (panel.s.version || "0.12.0"); font.family: Theme.fontFamily; font.pixelSize: 9; color: Theme.muted }
         }
         Item { Layout.fillWidth: true }
         GlassButton {

@@ -27,6 +27,7 @@ _queue_timer = None
 _overlay = None
 _lockout = None
 _notifications = []
+_command_panel = None
 _management_thread_ident = None
 _management_thread_ready = threading.Event()
 
@@ -123,7 +124,21 @@ def is_management_ui_thread():
 
 
 def _process_management_queue():
+    global _command_panel
     from utils import system
+    commands = getattr(system, "commands", None)
+    if commands and (_command_panel or commands.enabled):
+        try:
+            if _command_panel is None:
+                from utils.command_panel import CommandPanel
+                _command_panel = CommandPanel(commands)
+            _command_panel.refresh()
+        except Exception:
+            logger.exception("Commands disabled after presentation failure")
+            commands.configure(False, False, False, commands.key)
+            if _command_panel:
+                _command_panel.dispose()
+                _command_panel = None
     if _windows_power_monitor is not None and _windows_power_monitor.edge.take():
         system.request_windows_listener_recovery()
     # Bound each turn so an active worker cannot starve input/rendering.
@@ -162,6 +177,11 @@ def run_management_ui_loop():
 
 
 def _teardown_management_ui():
+    global _command_panel
+    if _command_panel:
+        _command_panel.commands.cancel()
+        _command_panel.dispose()
+        _command_panel = None
     global management_window, tray_flyout, _overlay, _windows_power_monitor, _lockout
     for notice in tuple(_notifications):
         notice.close()

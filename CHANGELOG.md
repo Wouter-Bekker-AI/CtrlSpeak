@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.12.0 — candidate
+
+- Added a separate Windows command shortcut, preview-only practice and a session activity view.
+- Added expiring approval for six browser shortcuts and an independent, read-only exact-label highlight permission.
+- Kept regular dictation and the updater independent of command permissions.
+
 ## 0.9.0 — 2026-12-15
 
 - Aurora Glass brings a light control centre, three dictation cards and
