@@ -32,6 +32,23 @@ def stop_disposable(pid, installed):
             time.sleep(.1)
 
 
+def copy_checked_resources(exe):
+    # Use the executable just verified by the 0.15.5 updater. Check the
+    # packaged QML against the tagged files and use its actual native bridge.
+    from PyInstaller.archive.readers import CArchiveReader
+    archive = CArchiveReader(str(exe))
+    names = {key.replace(chr(92), "/"): key for key in archive.toc}
+    root = Path(__file__).resolve().parents[1]
+    for item in ("AssistantNumbers", "AssistantCursor", "AssistantDock", "CommandPanel",
+                 "CommandHighlight", "CommandsPage"):
+        rel = f"ui/aurora/{item}.qml"
+        assert archive.extract(names[rel]) == (root/rel).read_bytes(), item
+    native = root / "build" / "ScreenReader.exe"
+    native.parent.mkdir(exist_ok=True)
+    native.write_bytes(archive.extract(names["tools/assistant/ScreenReader.exe"]))
+    print("Verified the six UI resources and extracted the signed desktop's UIA bridge", flush=True)
+
+
 def verify(work):
     for name in tuple(os.environ):
         if name.startswith("CTRLSPEAK_") or name in ("OPENAI_API_KEY", "OPENAI_KEY", "DBUS_SESSION_BUS_ADDRESS"):
@@ -155,6 +172,7 @@ def verify(work):
         receipt = dict(status="verified", platform=sys.platform, transfer=row["transfer_mode"],bytes=row["transfer_bytes"], sha256=release.asset.sha256, version=row["version"], backup=current,health=True,settings=True,model_marker=True,actions=["checkUpdatesButton","downloadUpdateButton","installUpdateButton"])
         (Path(__file__).parent/"qt-receipt.json").write_text(json.dumps(receipt,indent=2))
         print(receipt,flush=True)
+        copy_checked_resources(installed)
     finally:
         owner.dispose()
         if transaction:

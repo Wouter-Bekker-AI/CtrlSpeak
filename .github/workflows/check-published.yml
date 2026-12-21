@@ -49,7 +49,12 @@ jobs:
           PYTHON
       - name: Check for updates, download, install, restart and verify desktop health
         run: python scripts/check_published_0157.py
+      - name: Exercise the installed release's UIA helper in a disposable Windows session
+        env:
+          QT_QUICK_BACKEND: software
+        run: python scripts/verify_screen_windows.py
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: windows-0157-updater-receipt
           path: scripts/qt-receipt.json
