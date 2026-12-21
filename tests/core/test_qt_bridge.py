@@ -415,3 +415,102 @@ def test_offline_health_does_not_require_valid_user_backend(bridge, monkeypatch)
         assert config_paths.settings == {}
     finally:
         offline.close()
+
+
+@pytest.fixture
+def google(bridge, monkeypatch):
+    from utils.voice_commands import Commands
+    from utils import credential_store as store
+
+    values = {store.OPENAI_CREDENTIAL_TARGET: "untouched"}
+    vault = SimpleNamespace(read=values.get, write=values.__setitem__, delete=lambda k: values.pop(k, None))
+    monkeypatch.setattr(store, "_get_backend", lambda: vault)
+    bridge.system.commands = Commands(SimpleNamespace(settings={}), None)
+    bridge._publish(commandsSupported=True)
+    bridge._read_decision(activate=False)
+    bridge.setCommands(True, False, False, "f8")
+    return bridge, values, vault
+
+
+def test_google_saved_key_and_cap_have_separate_lifetime_from_permissions(google):
+    from utils import credential_store as store
+    from utils.voice_commands import Commands
+    b, values, _ = google
+    key = "test-only-Google-key"
+    assert b.configureDecision(key, 1, True, False)
+    assert not b.state["decisionSaved"]
+    assert store.load_decision() is None
+    b.setCommands(False, False, False, "f8")
+    b.setCommands(True, False, False, "f8")
+    assert not b.state["commands"]["ai"]["connected"]
+    assert not b.configureDecision("bad", 5, True, True)
+    assert not b.configureDecision(key, 100, True, True)
+    assert store.load_decision() is None
+    assert b.configureDecision(key, 5, True, True)
+    assert b.configureDecision("", 10, True, True)
+    assert store.load_decision() == (key, 10)
+    assert b.state["commands"]["ai"]["share"]
+    b.setCommands(False, False, False, "f8")
+    assert not b.system.commands.decision.enabled
+    b.system.commands = Commands(SimpleNamespace(settings={}), None)
+    b._read_decision(activate=False)
+    assert b.state["decisionSaved"] and not b.system.commands.decision.enabled
+    b.setCommands(True, False, False, "f8")
+    ai = b.state["commands"]["ai"]
+    assert ai["connected"] and ai["cap"] == 10 and not ai["share"]
+    assert key not in repr(b.state)
+    assert key not in repr(b.system.commands.snapshot())
+    b.setCommands(False, False, False, "f8")
+    b.forgetDecision()
+    assert not b.state["decisionSaved"]
+    assert values == {store.OPENAI_CREDENTIAL_TARGET: "untouched"}
+    b.setCommands(True, False, False, "f8")
+    assert not b.system.commands.decision.enabled
+
+
+def test_google_storage_failures_do_not_silently_enable_or_leak(google, monkeypatch):
+    from utils import credential_store as store
+    b, values, vault = google
+    key = "test-only-Google-key"
+
+    def fail(*args):
+        raise store.CredentialStorageError(key)
+
+    with monkeypatch.context() as m:
+        m.setattr(vault, "write", fail)
+        assert not b.configureDecision(key, 5, True, True)
+        assert not b.system.commands.decision.enabled and not b.state["decisionSaved"]
+        assert key not in repr(b.state)
+    assert b.configureDecision(key, 1, True, True)
+    with monkeypatch.context() as m:
+        m.setattr(vault, "delete", fail)
+        b.forgetDecision()
+        assert b.state["decisionVaultError"] and not b.system.commands.decision.enabled
+        assert key not in repr(b.state)
+    for invalid in (key, '{"key":123,"cap":1}', '{"key":"test-only-Google-key","cap":999}'):
+        values[store.DECISION_CREDENTIAL_TARGET] = invalid
+        b.retryDecision()
+        assert b.state["decisionVaultError"] and key not in repr(b.state)
+    b.forgetDecision()
+    assert not b.state["decisionVaultError"]
+    assert store.load_decision() is None
+
+
+def test_google_rescan_requires_login_for_new_path(google, monkeypatch, qt_app):
+    from utils import command_planner as planner
+    b, _, _ = google
+    path = "first/agy.exe"
+    monkeypatch.setattr(planner, "executable", lambda: path)
+    monkeypatch.setattr(planner, "login", lambda binary, interactive: binary)
+    b.rescanGoogle()
+    assert b.state["cliPath"] == path and not b.state["googleReady"]
+    b.googleLogin(False)
+    drain_until(lambda: b.state["googleReady"], qt_app)
+    b.enablePlanner(True)
+    assert b.state["commands"]["helium"]
+    path = "second/agy.exe"
+    b.googleLogin(False)
+    assert not b.state["googleReady"] and not b.state["googleBusy"]
+    assert not b.state["commands"]["helium"] and b.state["cliPath"] == path
+    b.enablePlanner(True)
+    assert not b.state["commands"]["helium"]

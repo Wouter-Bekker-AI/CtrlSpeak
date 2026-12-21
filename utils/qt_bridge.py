@@ -20,7 +20,8 @@ from urllib.parse import urlsplit
 
 from PySide6.QtCore import QObject, Property, QThread, QTimer, Qt, Signal, Slot
 
-from utils import config_paths
+from utils import config_paths, credential_store
+from utils.command_intents import Unavailable
 from utils.keyboard_guide import KEY_LABELS, build_lesson, effective_keys
 from utils.languages import WHISPER_LANGUAGES
 from utils.transcription_backend import (
@@ -134,9 +135,12 @@ class AuroraBridge(QObject):
         self._planner_binary = ""
         self._state.update(workflows=[], workflowStatus="", workflowFailure=False,
                            cliPath=executable() if not offline else "", googleBusy=False,
-                           googleStatus="", googleReady=False, decisionStatus="")
+                           googleStatus="", googleReady=False, decisionStatus="",
+                           decisionSaved=False, decisionVaultError=False, decisionCap=1)
         if not offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "workflows"):
             self._workflows(self.system.commands.workflows.list)
+            if self._state["commandsSupported"]:
+                self._read_decision(activate=False)
         self._read_preferences()
         self._read_backend()
         self._apply_update(self._coordinator.snapshot())
@@ -276,7 +280,6 @@ class AuroraBridge(QObject):
         self._publish(commandPreview=model.practice(text) if text else "")
 
     def _workflows(self, work, notice=""):
-        from utils.command_intents import Unavailable
         try:
             rows = work()
             self._publish(workflows=[dict(name=name, steps=list(steps)) for name, steps in rows.items()],
@@ -304,25 +307,97 @@ class AuroraBridge(QObject):
         if not self._state["commandsSupported"]:
             return
         try:
-            self.system.commands.configure(enabled, actions, read, key)
+            commands = self.system.commands
+            starting = enabled and not commands.enabled
+            commands.configure(enabled, actions, read, key)
             self._publish(commandError="")
-            if not enabled:
+            if starting and self._state["decisionSaved"]:
+                self._read_decision(activate=True)
+            elif not enabled:
                 self._publish(decisionStatus="", googleStatus="Helium off." if self._planner_binary else "")
         except ValueError as error:
             self._publish(commandError=str(error))
         self.poll()
 
-    @Slot(str, int, bool)
-    def configureDecision(self, key, cap, labels):
-        from utils.command_intents import Unavailable
-        if not self._state["commandsSupported"]:
-            return
+    def _read_decision(self, *, activate):
+        # Read once for the saved indicator. Only explicit command activation
+        # restores the secret into the selector, always without label sharing.
         try:
-            self.system.commands.set_decision(key, cap, labels)
-            self._publish(decisionStatus="Enabled for this session. Key checked on first request." if key else "")
+            from utils.command_ai import CAPS
+            saved = credential_store.load_decision()
+            if saved and saved[1] not in CAPS:
+                raise credential_store.CredentialStorageError("Invalid saved limit.")
+            self._publish(decisionSaved=bool(saved), decisionCap=saved[1] if saved else 1,
+                          decisionVaultError=False, decisionStatus="")
+            if activate and saved:
+                self.system.commands.set_decision(*saved, False)
+                self._publish(decisionStatus="Using your saved key.")
+        except credential_store.CredentialStorageError:
+            self._publish(decisionSaved=False, decisionVaultError=True,
+                          decisionStatus="Cannot read Windows Credential Manager. Retry or forget the saved key.")
         except (Unavailable, ValueError) as error:
             self._publish(decisionStatus=str(error))
+
+    @Slot(str, int, bool, bool, result=bool)
+    def configureDecision(self, key, cap, labels, remember):
+        if not self._state["commandsSupported"] or self._state["decisionVaultError"]:
+            return False
+        try:
+            commands = self.system.commands
+            if self._state["decisionSaved"] and not commands.decision.enabled:
+                self._read_decision(activate=True)
+                self.poll()
+                return commands.decision.enabled
+            if commands.decision.enabled:
+                key = None
+                remember = self._state["decisionSaved"]
+            elif not key.strip():
+                return False
+            commands.set_decision(key, cap, labels, remember=remember)
+            self._publish(decisionSaved=remember, decisionCap=cap if remember else 1,
+                          decisionStatus=("Saved in Windows Credential Manager." if remember else
+                                          "Enabled for this session only."))
+        except credential_store.CredentialStorageError:
+            self._publish(decisionStatus="Could not save to Windows Credential Manager. No changes applied.")
+            return False
+        except (Unavailable, ValueError) as error:
+            self._publish(decisionStatus=str(error))
+            return False
         self.poll()
+        return True
+
+    @Slot()
+    def forgetDecision(self):
+        if not self._state["commandsSupported"]:
+            return
+        self.system.commands.set_decision("", 1, False)
+        try:
+            if self._state["decisionSaved"] or self._state["decisionVaultError"]:
+                credential_store.delete_decision()
+            self._publish(decisionSaved=False, decisionVaultError=False, decisionCap=1,
+                          decisionStatus="Key removed. Decision 2 is off.")
+        except credential_store.CredentialStorageError:
+            self._publish(decisionSaved=False, decisionVaultError=True,
+                          decisionStatus="Decision 2 is off. The key may still be saved. Retry Forget key.")
+        self.poll()
+
+    @Slot()
+    def retryDecision(self):
+        if self._state["commandsSupported"] and self._state["decisionVaultError"]:
+            self._read_decision(activate=False)
+
+    @Slot()
+    def rescanGoogle(self):
+        from utils.command_planner import executable
+        if not self._state["commandsSupported"] or self._state["googleBusy"] or self.system.commands.busy():
+            return
+        path = executable()
+        if path != self._state["cliPath"]:
+            self._planner_binary = ""
+            self.system.commands.set_planner("")
+            self._publish(cliPath=path, googleReady=False,
+                          googleStatus="Check the new path, then check login." if path else "CLI not found.")
+            self.poll()
 
     @Slot(bool)
     def googleLogin(self, interactive):
@@ -330,7 +405,8 @@ class AuroraBridge(QObject):
         if not self._state["commandsSupported"] or self._state["googleBusy"]:
             return
         path = self._state["cliPath"]
-        if not path or self.system.commands.busy():
+        self.rescanGoogle()
+        if not path or path != self._state["cliPath"] or self.system.commands.busy():
             return
         self._planner_binary = ""
         self.system.commands.set_planner("")
@@ -341,7 +417,6 @@ class AuroraBridge(QObject):
 
     @Slot(bool)
     def enablePlanner(self, enable):
-        from utils.command_intents import Unavailable
         if not self._state["commandsSupported"]:
             return
         try:
@@ -617,7 +692,7 @@ class AuroraBridge(QObject):
             self._planner_binary = value if not error else ""
             self._publish(googleBusy=False, googleReady=bool(self._planner_binary),
                           googleStatus="Signed in. Confirm Pro and disable overages in the CLI before enabling."
-                          if self._planner_binary else "Sign-in unavailable. Run agy login in a terminal, then check again.")
+                          if self._planner_binary else "Could not confirm login. Verify the path and choose Sign in.")
             return
         if kind in {"capabilities", "corrections"} and value is not None:
             current = get_runtime_backend_config() if kind == "corrections" else get_backend_config()
@@ -797,7 +872,7 @@ class AuroraBridge(QObject):
                       updateProgress=round(min(100., 100. * event.downloaded / event.total), 1) if event.total else 0.,
                       updateCanCheck=not busy, updateCanCancel=not self._update_handoff_pending and event.state in {"downloading", "applying_patch", "falling_back"},
                       updateCanDownload=bool(not busy and writable and release and not restoring and event.state in {"available", "failed"}),
-                      updateCanRestore=bool(not busy and writable and APP_VERSION == "0.15.0"
+                      updateCanRestore=bool(not busy and writable and APP_VERSION == "0.15.1"
                                             and event.state != "ready_to_install"),
                       updateRestoring=restoring,
                       updateCanInstall=bool(not busy and writable and event.state == "ready_to_install" and release and event.transaction),
@@ -862,7 +937,7 @@ class AuroraBridge(QObject):
             self._run_job("updateHandoff", generation, lambda: prepare_update_handoff(transaction, **options))
         if restoring:
             self._ask("installUpdate", "Restart with CtrlSpeak 0.9.0?",
-                      "CtrlSpeak will close and restart on 0.9.0. If startup fails, the updater will restore 0.15.0. "
+                      "CtrlSpeak will close and restart on 0.9.0. If startup fails, the updater will restore 0.15.1. "
                       "Use Check for updates in 0.9.0 to upgrade again.", install)
         else:
             self._ask("installUpdate", "Restart and install?", "CtrlSpeak will close, apply the verified update, and restart. The updater can restore the previous executable if startup verification fails.", install)

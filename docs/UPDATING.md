@@ -34,12 +34,12 @@ A small patch still needs disk space for reconstruction, startup extraction
 and failed-start recovery. Successful update payload caches retain two recent
 installs. Logs and audit metadata stay; active, failed and unrecognized
 transactions are not automatically pruned. **Check for updates** only offers upgrades.
-In 0.15.0 a separate **Roll back to 0.9.0** action checks the original public
+In 0.15.1 a separate **Roll back to 0.9.0** action checks the original public
 0.9.0 manifest and signature bundled with the app. It stages a matching local
 backup for this installation or retrieves that exact signed full asset from
 GitHub. Confirm **Restart with 0.9.0** after verification. This replaces only
 the desktop executable. Saved workflows stay on disk and are unavailable
-until you upgrade again. The helper retains 0.15.0 if 0.9.0 fails startup.
+until you upgrade again. The helper retains 0.15.1 if 0.9.0 fails startup.
 A manual rollback does not revert the gateway, worker or helper.
 Source checkouts can discover releases but must use Git to update themselves.
 

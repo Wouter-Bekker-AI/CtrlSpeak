@@ -11,9 +11,22 @@ ColumnLayout {
     readonly property var ai: cmd.ai || ({})
     readonly property bool active: !!cmd.enabled && !cmd.busy && !!s.commandsSupported
     readonly property bool online: !!ai.connected
+    readonly property bool saved: !!s.decisionSaved
+    readonly property bool vaultError: !!s.decisionVaultError
+    readonly property bool needsKey: !online && !saved && !vaultError
+    readonly property var limits: [1, 5, 10]
+    readonly property int currentCap: online ? ai.cap : (s.decisionCap || 1)
     readonly property bool hasCli: !!s.cliPath
     spacing: 13
-    onVisibleChanged: if (!visible) secret.clear()
+    onVisibleChanged: {
+        if (!visible) secret.clear()
+        else if (backend) backend.rescanGoogle()
+    }
+    onOnlineChanged: {
+        sharing.checked = !!ai.share
+        cap.currentIndex = limits.indexOf(currentCap)
+    }
+    onCurrentCapChanged: cap.currentIndex = limits.indexOf(currentCap)
     onActiveChanged: if (!active) secret.clear()
 
     Label {
@@ -30,33 +43,39 @@ ColumnLayout {
                 Layout.fillWidth: true
                 Label { text: "Gemini Decision 2"; color: Theme.text; font.pixelSize: 18; font.bold: true }
                 Item { Layout.fillWidth: true }
-                Label { text: card.online ? "SESSION ON" : "OFF"; color: card.online ? Theme.success : Theme.muted; font.bold: true; font.pixelSize: 11 }
+                Label { text: card.saved ? (card.online ? "SAVED · ON" : "SAVED · OFF") : card.online ? "SESSION ON" : "OFF"; color: card.online ? Theme.success : Theme.muted; font.bold: true; font.pixelSize: 11 }
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
                 text: "Try “Assist, make this page bigger”. Google receives the command text after local matching misses. API usage may be billed."
             }
             RowLayout {
-                visible: !card.online
+                visible: card.needsKey || card.online
                 Layout.fillWidth: true; spacing: 8
                 TextField {
-                    id: secret; objectName: "decisionKey"; Layout.fillWidth: true
+                    id: secret; objectName: "decisionKey"; Layout.fillWidth: true; visible: card.needsKey
                     echoMode: TextInput.Password; inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                     enabled: card.active; maximumLength: 256
-                    placeholderText: "AI Studio key · session only"; color: Theme.text; implicitHeight: 40
+                    placeholderText: "Google AI Studio key"; color: Theme.text; implicitHeight: 40
                     leftPadding: 11
                     background: Rectangle { color: "white"; radius: 10; border.color: secret.activeFocus ? Theme.accent : Theme.outline }
                 }
+                Label { visible: card.online; Layout.fillWidth: true; text: card.saved ? "Saved on this PC" : "Using a temporary key"; color: Theme.text }
                 Label { text: "Monthly limit"; color: Theme.muted }
                 GlassComboBox {
-                    id: cap; Layout.preferredWidth: 94; model: ["$1", "$5", "$10"]
+                    id: cap; objectName: "decisionCap"; Layout.preferredWidth: 94; model: ["$1", "$5", "$10"]
                     enabled: card.active
                 }
             }
             GlassCheck {
-                id: sharing; Layout.fillWidth: true; visible: !card.online; enabled: card.active
+                id: remember; objectName: "rememberDecision"; Layout.fillWidth: true
+                visible: card.needsKey; enabled: card.active; checked: true
+                text: "Remember the key and limit in Windows Credential Manager for future Commands sessions."
+            }
+            GlassCheck {
+                id: sharing; objectName: "shareLabels"; Layout.fillWidth: true; visible: card.needsKey || card.online; enabled: card.active
                 text: "Also let Find send up to 60 filtered control labels when a local match fails. No screenshots."
-                onVisibleChanged: if (!visible) checked = false
+                onVisibleChanged: if (!visible) checked = !!card.ai.share
             }
             Label {
                 Layout.fillWidth: true; visible: card.online; wrapMode: Text.Wrap; color: Theme.text
@@ -73,11 +92,21 @@ ColumnLayout {
                 GlassButton { text: "Pro credits"; onClicked: card.backend.googleHelp("credits") }
                 Item { Layout.fillWidth: true }
                 GlassButton {
-                    objectName: "enableDecision"; text: card.online ? "Forget key" : "Use this session"
-                    primary: !card.online; enabled: card.online || (card.active && !!secret.text.trim())
+                    objectName: "forgetDecision"; text: "Forget key"; danger: true
+                    visible: !card.needsKey; enabled: !!card.s.commandsSupported && !card.cmd.busy
+                    onClicked: card.backend.forgetDecision()
+                }
+                GlassButton {
+                    objectName: "enableDecision"; primary: true
+                    text: card.vaultError ? "Retry" : card.online ? "Apply" : card.saved ? "Use saved key"
+                          : remember.checked ? "Save & enable" : "Use this session"
+                    enabled: card.vaultError || (card.active && (card.online
+                             ? card.currentCap !== card.limits[cap.currentIndex] || sharing.checked !== card.ai.share
+                             : card.saved || !!secret.text.trim()))
                     onClicked: {
-                        card.backend.configureDecision(card.online ? "" : secret.text.trim(), [1,5,10][cap.currentIndex], sharing.checked)
-                        secret.clear()
+                        if (card.vaultError) card.backend.retryDecision()
+                        else if (card.backend.configureDecision(secret.text.trim(), card.limits[cap.currentIndex],
+                                                                 sharing.checked, remember.checked)) secret.clear()
                     }
                 }
             }
@@ -104,22 +133,27 @@ ColumnLayout {
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; color: Theme.muted; textFormat: Text.PlainText
-                text: card.hasCli ? card.s.cliPath : "Install the official Antigravity CLI on your PATH, then restart CtrlSpeak."
+                text: card.hasCli ? card.s.cliPath : "Looking for %LOCALAPPDATA%\\agy\\bin\\agy.exe or agy.exe on PATH. Install the official CLI and select Rescan."
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 7
                 GlassButton { text: "CLI setup"; onClicked: card.backend.googleHelp("cli") }
                 GlassButton {
+                    objectName: "rescanGoogle"; text: "Rescan"
+                    enabled: !!card.s.commandsSupported && !card.s.googleBusy && !card.cmd.busy
+                    onClicked: card.backend.rescanGoogle()
+                }
+                GlassButton {
                     text: "Sign in"; enabled: card.hasCli && !!card.s.commandsSupported && !card.s.googleBusy && !card.cmd.busy
                     onClicked: card.backend.googleLogin(true)
                 }
                 GlassButton {
-                    text: "Check login"; enabled: card.hasCli && !!card.s.commandsSupported && !card.s.googleBusy && !card.cmd.busy
+                    objectName: "checkGoogle"; text: "Check login"; enabled: card.hasCli && !!card.s.commandsSupported && !card.s.googleBusy && !card.cmd.busy
                     onClicked: card.backend.googleLogin(false)
                 }
                 Item { Layout.fillWidth: true }
                 GlassButton {
-                    text: card.cmd.helium ? "Disable" : "Enable Helium"; primary: !card.cmd.helium
+                    objectName: "enableHelium"; text: card.cmd.helium ? "Disable" : "Enable Helium"; primary: !card.cmd.helium
                     enabled: !!card.cmd.helium || (card.active && !!card.s.googleReady && !card.s.googleBusy)
                     onClicked: card.backend.enablePlanner(!card.cmd.helium)
                 }

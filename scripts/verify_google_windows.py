@@ -1,0 +1,155 @@
+"""Windows CI only. Exercise the Google panel across fresh Qt processes."""
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import uuid
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+KEY = "synthetic-ctrlspeak-test-only"
+FAKE = """class Fake {
+    static int Main(string[] args) {
+        return (args.Length == 2 && args[0] == "login" && args[1] == "--status") ? 0 : 1;
+    }
+}
+"""
+
+
+def verify(step, profile, store):
+    from PySide6.QtCore import QMetaObject
+    from PySide6.QtQuick import QQuickItem
+    from PySide6.QtTest import QTest
+    from utils import config_paths, qt_gui as gui, qt_bridge
+
+    config_paths.load_settings()
+    gui.ensure_management_ui_thread()
+    gui._queue_timer.stop()
+    binary = profile / "agy/bin/agy.exe"
+    # No installed CLI on PATH, even in a fresh process with >2047 characters.
+    long_path = os.pathsep.join(str(profile / ("empty" + str(n))) for n in range(100))
+    assert len(long_path) > 2047
+    os.environ["PATH"] = long_path
+    initialize = qt_bridge.AuroraBridge.__init__
+
+    def no_devices(self, *args, **kwargs):
+        initialize(self, *args, **dict(kwargs, start_timer=False))
+
+    with patch.object(qt_bridge.AuroraBridge, "__init__", no_devices):
+        owner = gui.ManagementWindow()
+    window, bridge = owner.window, owner.bridge
+
+    def field(name):
+        item = window.findChild(QQuickItem, name)
+        assert item is not None, name
+        return item
+
+    def click(name):
+        item = field(name)
+        assert item.isVisible() and item.isEnabled(), name
+        assert QMetaObject.invokeMethod(item, "click"), name
+        QTest.qWait(80)
+
+    try:
+        owner.bring_to_front()
+        window.setProperty("currentPage", "Commands")
+        field("commandsView").setProperty("section", 2)
+        QTest.qWait(200)
+        assert not bridge.state["commands"]["enabled"]
+        assert not bridge.state["commands"]["ai"]["connected"]
+        assert not bridge.state["decisionVaultError"], bridge.state["decisionStatus"]
+        assert bridge.state["decisionSaved"] == (step == "restore")
+        assert field("decisionKey").property("text") == ""
+        assert bridge.state["cliPath"] == str(binary.resolve())
+        click("toggleCommands")
+        if step == "save":
+            assert field("rememberDecision").property("checked")
+            field("decisionKey").setProperty("text", KEY)
+            field("decisionCap").setProperty("currentIndex", 1)
+            click("shareLabels")
+            click("enableDecision")
+            assert field("decisionKey").property("text") == ""
+            assert bridge.state["decisionSaved"], bridge.state["decisionStatus"]
+            assert bridge.state["commands"]["ai"]["share"]
+            assert store.load_decision() == (KEY, 5)
+            field("decisionCap").setProperty("currentIndex", 2)
+            click("enableDecision")
+            assert store.load_decision() == (KEY, 10)
+        elif step == "restore":
+            backend = store._get_backend()
+            ptr = ctypes.POINTER(store._CREDENTIALW)()
+            assert backend._cred_read(store.DECISION_CREDENTIAL_TARGET, 1, 0, ctypes.byref(ptr))
+            try:
+                assert ptr.contents.Persist == 2  # CRED_PERSIST_LOCAL_MACHINE
+            finally:
+                backend._cred_free(ptr)
+            ai = bridge.state["commands"]["ai"]
+            assert ai["connected"] and ai["cap"] == 10 and not ai["share"]
+            assert field("decisionCap").property("currentIndex") == 2
+            assert not field("shareLabels").property("checked")
+            assert not bridge.state["commands"]["helium"]
+            assert not bridge.state["commands"]["actions"] and not bridge.state["commands"]["read"]
+            assert bridge.system.commands.decision._key == KEY
+            click("checkGoogle")
+            for _ in range(140):
+                if not bridge.state["googleBusy"]:
+                    break
+                QTest.qWait(100)
+            assert bridge.state["googleReady"], bridge.state["googleStatus"]
+            click("enableHelium")
+            assert bridge.state["commands"]["helium"]
+            binary.rename(binary.with_suffix(".disabled"))
+            click("rescanGoogle")
+            assert not bridge.state["googleReady"] and not bridge.state["commands"]["helium"]
+            binary.with_suffix(".disabled").rename(binary)
+            click("rescanGoogle")
+            assert bridge.state["cliPath"] == str(binary.resolve())
+            click("toggleCommands")
+            click("forgetDecision")
+        else:
+            assert not bridge.state["commands"]["ai"]["connected"]
+            assert store.load_decision() is None
+        assert os.environ["PATH"] == long_path
+        assert KEY not in repr(bridge.state)
+        settings = config_paths.get_config_file_path()
+        if settings.exists():
+            assert KEY not in settings.read_text("utf-8")
+        print("Google panel passed", step, flush=True)
+    finally:
+        owner.dispose()
+
+
+def main():
+    if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise SystemExit("Use the isolated Windows CI runner.")
+    from utils import credential_store as store
+
+    if len(sys.argv) > 1:
+        store.DECISION_CREDENTIAL_TARGET = "CtrlSpeak/Tests/" + str(uuid.UUID(sys.argv[2]))
+        verify(sys.argv[1], Path(os.environ["LOCALAPPDATA"]), store)
+        return
+    token = str(uuid.uuid4())
+    store.DECISION_CREDENTIAL_TARGET = "CtrlSpeak/Tests/" + token
+    with tempfile.TemporaryDirectory(prefix="CtrlSpeak Google ") as folder:
+        root = Path(folder)
+        binary = root / "agy/bin/agy.exe"
+        binary.parent.mkdir(parents=True)
+        source = root / "status.cs"
+        source.write_text(FAKE)
+        compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        subprocess.run([str(compiler), "/nologo", "/out:" + str(binary), str(source)], check=True)
+        env = dict(os.environ, LOCALAPPDATA=folder, APPDATA=folder, XDG_CONFIG_HOME=folder,
+                   CTRLSPEAK_BACKEND="api", CTRLSPEAK_API_URL="http://127.0.0.1:9")
+        try:
+            for step in ("save", "restore", "forgotten"):
+                subprocess.run([sys.executable, __file__, step, token], env=env, check=True, timeout=35)
+        finally:
+            store.delete_decision()
+
+
+if __name__ == "__main__":
+    main()

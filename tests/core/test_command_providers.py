@@ -149,3 +149,41 @@ def test_planner_is_a_one_turn_cli_agent(monkeypatch):
     assert planner.plan("/test/agy", "read larger", lambda: True) == ("next tab", "zoom in")
     assert calls[0][-2:] == ["login", "--status"]
     assert planner.MODEL in calls[1] and planner.AGENT in calls[1]
+
+
+def test_windows_per_user_install_beats_long_path_and_shell_shims(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import os
+    monkeypatch.setattr(planner, "sys", SimpleNamespace(platform="win32"))
+    local = tmp_path / "Local Data"
+    preferred = local / "agy/bin/agy.exe"
+    fallback = tmp_path / "path bin/agy.exe"
+    preferred.parent.mkdir(parents=True)
+    fallback.parent.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    entries = ["", ".", str(tmp_path), "agy/bin"] + [str(tmp_path / str(n)) for n in range(100)]
+    entries.append(f'"{fallback.parent}"')
+    path = os.pathsep.join(entries)
+    assert len(path) > 2047
+    monkeypatch.setenv("PATH", path)
+    for invalid in (tmp_path / "agy.exe", fallback.with_suffix(".cmd"), preferred.with_suffix(".bat")):
+        invalid.touch()
+        invalid.chmod(0o755)
+    assert planner.executable() == ""
+    fallback.touch()
+    fallback.chmod(0o755)
+    assert planner.executable() == str(fallback.resolve())
+    preferred.touch()
+    preferred.chmod(0o755)
+    assert planner.executable() == str(preferred.resolve())
+    assert os.environ["PATH"] == path
+    with pytest.raises(Unavailable):
+        planner.login(str(fallback.resolve()), False)
+    monkeypatch.delenv("LOCALAPPDATA")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    default = tmp_path / "AppData/Local/agy/bin/agy.exe"
+    default.parent.mkdir(parents=True)
+    default.touch()
+    default.chmod(0o755)
+    assert planner.executable() == str(default.resolve())

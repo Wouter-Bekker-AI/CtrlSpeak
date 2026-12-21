@@ -1,4 +1,4 @@
-# CtrlSpeak v0.15.0 · Aurora Glass
+# CtrlSpeak v0.15.1 · Aurora Glass
 
 **[Commands](docs/V0.15.0_COMMANDS.md) is optional.** Build voice shortcuts and rehearse plans locally. Windows supports individually reviewed browser steps, read-only highlighting and optional Google assistance. See the [roadmap](docs/COMMAND_ROADMAP.md).
 
@@ -9,8 +9,8 @@ an animated shortcut guide and matching recording overlays. Your existing
 shortcuts, settings and provider preferences carry over.
 
 In **Updates**, choose **Check for updates → Download update → Install and restart**.
-To return to 0.9.0 from 0.15.0, choose **Roll back to 0.9.0 → Restart with 0.9.0**.
-[0.15.0 release notes](docs/release-notes/v0.15.0.md) · [Previous release](docs/V0.9.0_RELEASE.md)
+To return to 0.9.0 from 0.15.1, choose **Roll back to 0.9.0 → Restart with 0.9.0**.
+[0.15.1 release notes](docs/release-notes/v0.15.1.md) · [Previous release](docs/release-notes/v0.15.0.md)
 
 [Actual Capture screenshot](docs/design/v0.9.0-aurora-glass/capture.png) ·
 [Actual Guide screenshot](docs/design/v0.9.0-aurora-glass/guide.png)

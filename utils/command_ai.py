@@ -135,11 +135,19 @@ class Decision:
     def enabled(self):
         return bool(self._key)
 
-    def configure(self, key, cap, labels):
+    def configure(self, key, cap, labels, *, remember=False):
+        # None adjusts a live key without returning it to the UI. "" clears it.
+        if key is None:
+            if not self._key:
+                raise ValueError("Enter a Google AI Studio key.")
+            key = self._key
         if key:
             if cap not in CAPS or not re.fullmatch(r"[A-Za-z0-9_.-]{16,256}", key):
                 raise ValueError("Enter a Google AI Studio key and choose a spending limit.")
             self.usage.refresh()
+            if remember:
+                from utils.credential_store import save_decision
+                save_decision(key, cap)
         self._key = key
         self.labels = bool(key and labels)
         self.cap = cap if key else 1

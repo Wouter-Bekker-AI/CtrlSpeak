@@ -29,12 +29,15 @@ ScrollView {
                 Label { text: "Voice commands"; font.pixelSize: 27; font.bold: true; color: Theme.text }
                 Label {
                     Layout.fillWidth: true
-                    text: "Commands are separate from dictation. Review every shortcut."
+                    text: !page.armed && page.s.decisionSaved
+                        ? "Enabling Commands will also use your saved Decision 2 key. API charges may apply."
+                        : "Commands are separate from dictation. Review every shortcut."
                     color: Theme.muted; wrapMode: Text.Wrap; font.pixelSize: 13
                 }
             }
             Item { Layout.fillWidth: true }
             GlassButton {
+                objectName: "toggleCommands"
                 text: page.armed ? "Turn off" : "Enable this session"
                 primary: !page.armed
                 enabled: page.armed || (page.s.commandsSupported === true && page.s.clientEnabled === true)

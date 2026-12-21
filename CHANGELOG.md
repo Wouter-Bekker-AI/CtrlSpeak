@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.1 — 2026-12-21
+
+- Save a Gemini Decision 2 key and its monthly limit in Windows Credential Manager. Enabling Commands restores them without restoring label sharing, shortcut permissions or Helium.
+- Find the per-user Antigravity CLI even when Windows PATH is long or missing the install folder. Rescan after installation and check the existing login.
+- Keep rollback to the signed 0.9.0 desktop build, including verified backups retained from the 0.15.0 upgrade.
+
 ## 0.15.0 — 2026-12-21
 
 - Added optional, session-only Decision 2 routing with a local usage meter and a separate permission for control labels (0.13).

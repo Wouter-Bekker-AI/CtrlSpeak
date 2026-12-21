@@ -88,12 +88,13 @@ class Commands:
                 self.decision.configure("", 1, False)
                 self.planner = ""
 
-    def set_decision(self, key, cap, labels):
+    def set_decision(self, key, cap, labels, *, remember=False):
         with self.lock:
-            if key and (not self.enabled or self.busy()):
+            if key != "" and (not self.enabled or self.busy()):
                 raise Unavailable("Enable Commands and finish any current request first.")
             self.cancel()
-            self.decision.configure(key.strip(), cap, labels)
+            self.decision.configure(key.strip() if key is not None else None, cap, labels,
+                                    remember=remember)
 
     def set_planner(self, binary):
         with self.lock:

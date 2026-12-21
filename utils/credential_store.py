@@ -1,17 +1,19 @@
 """OS-backed storage for user-owned CtrlSpeak credentials.
 
-OpenAI keys are never written to ``settings.json``.  On Windows they are kept
+OpenAI and Gemini keys are never written to ``settings.json``.  On Windows they are kept
 in the current user's Windows Credential Manager vault.  Other platforms stay
 session-only until an equivalent native secret-store backend is implemented.
 """
 from __future__ import annotations
 
 import ctypes
+import json
 import sys
 from ctypes import wintypes
 from typing import Protocol
 
 
+DECISION_CREDENTIAL_TARGET = "CtrlSpeak/Gemini/Decision2"
 OPENAI_CREDENTIAL_TARGET = "CtrlSpeak/OpenAI/APIKey"
 _CRED_TYPE_GENERIC = 1
 _CRED_PERSIST_LOCAL_MACHINE = 2
@@ -102,7 +104,7 @@ class _WindowsCredentialBackend:
     def write(self, target: str, value: str) -> None:
         encoded = value.encode("utf-8")
         if not encoded or len(encoded) > _MAX_CREDENTIAL_BYTES:
-            raise CredentialStorageError("The OpenAI API key has an invalid size")
+            raise CredentialStorageError("The credential has an invalid size")
         blob = (ctypes.c_ubyte * len(encoded)).from_buffer_copy(encoded)
         credential = _CREDENTIALW()
         credential.Type = _CRED_TYPE_GENERIC
@@ -160,3 +162,35 @@ def delete_openai_api_key() -> None:
     backend = _get_backend()
     if backend is not None:
         backend.delete(OPENAI_CREDENTIAL_TARGET)
+
+
+def _decision_backend() -> _CredentialBackend:
+    backend = _get_backend()
+    if backend is None:
+        raise CredentialStorageError("Windows Credential Manager is unavailable.")
+    return backend
+
+
+def load_decision() -> tuple[str, int] | None:
+    raw = _decision_backend().read(DECISION_CREDENTIAL_TARGET)
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+        key, cap = data["key"], data["cap"]
+        if not isinstance(key, str) or not key or type(cap) is not int:
+            raise ValueError
+        return key, cap
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise CredentialStorageError("Unreadable Decision 2 key. Forget and replace it.") from None
+
+
+def save_decision(key: str, cap: int) -> None:
+    # One atomic credential. Session permissions never go into the vault.
+    if not key.strip() or type(cap) is not int:
+        raise CredentialStorageError("Invalid Decision 2 credential.")
+    _decision_backend().write(DECISION_CREDENTIAL_TARGET, json.dumps(dict(key=key, cap=cap)))
+
+
+def delete_decision() -> None:
+    _decision_backend().delete(DECISION_CREDENTIAL_TARGET)

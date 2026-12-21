@@ -60,6 +60,7 @@ def verify(work, candidate, base):
     marker.write_text("retained")
     if base:
         manager.verify_file(base, release.asset)
+        # Exercise the retained 0.9.0 backup from the upgrade before 0.15.1.
         directory = manager.get_updates_dir() / ("a" * 32)
         directory.mkdir()
         (directory / "transaction.json").write_text(json.dumps(dict(transaction_id=directory.name,

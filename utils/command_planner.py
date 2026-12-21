@@ -37,15 +37,29 @@ _SCHEMA = {"type": "object", "required": ["steps"], "additionalProperties": Fals
 
 
 def executable():
-    """Search explicit PATH entries only. Never run a shell shim from the CWD."""
-    name = "agy.exe" if sys.platform == "win32" else "agy"
-    for entry in os.get_exec_path() + [str(Path.home() / ".local/bin")]:
-        folder = Path(entry.strip('"'))
-        if not folder.is_absolute() or folder == Path.cwd():
+    """Prefer the Windows per-user installation. Never use a shell shim or CWD."""
+    windows = sys.platform == "win32"
+    name = "agy.exe" if windows else "agy"
+    folders = []
+    if windows:
+        local = Path(os.environ.get("LOCALAPPDATA", ""))
+        if not local.is_absolute():
+            local = Path.home() / "AppData" / "Local"
+        folders.append(local / "agy" / "bin")
+    folders.extend(Path(entry.strip('"')) for entry in os.get_exec_path())
+    folders.append(Path.home() / ".local/bin")
+    cwd = Path.cwd().resolve()
+    for folder in folders:
+        if not folder.is_absolute():
             continue
-        path = folder / name
-        if path.is_file() and os.access(path, os.X_OK):
-            return str(path.resolve())
+        try:
+            path = folder / name
+            if path.is_file() and os.access(path, os.X_OK):
+                resolved = path.resolve(strict=True)
+                if folder.resolve() != cwd and resolved.parent != cwd:
+                    return str(resolved)
+        except (OSError, RuntimeError, ValueError):
+            continue
     return ""
 
 
@@ -86,7 +100,7 @@ def _run(binary, args, cwd, cancel, timeout, data=b""):
 def login(binary, interactive):
     # Login stays inside Google's CLI and browser. No token is returned to Aurora.
     if not binary or binary != executable():
-        raise Unavailable("Check the CLI path, then reopen CtrlSpeak.")
+        raise Unavailable("Rescan and check the CLI path.")
     with tempfile.TemporaryDirectory(prefix="ctrlspeak-login-") as folder:
         if interactive:
             _run(binary, ["login"], folder, lambda: False, 150)

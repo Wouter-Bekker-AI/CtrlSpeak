@@ -69,6 +69,13 @@ jobs:
           python scripts/verify_windows_resume.py
         timeout-minutes: 2
 
+      - name: Check Google setup across Windows app restarts
+        if: runner.os == 'Windows' && matrix.python-version == '3.12'
+        env:
+          QT_QUICK_BACKEND: software
+        run: python scripts/verify_google_windows.py
+        timeout-minutes: 2
+
       - name: Native Linux UI smoke checks
         if: runner.os == 'Linux'
         env:
@@ -136,7 +143,8 @@ jobs:
               assert filename in embedded, filename
           modules = bundle.open_embedded_archive('PYZ.pyz')
           for module in ('utils.voice_commands', 'utils.command_panel', 'utils.command_intents', 'utils.command_desktop',
-                         'utils.command_workflows', 'utils.command_ai', 'utils.command_planner', 'utils.restore_090'):
+                         'utils.command_workflows', 'utils.command_ai', 'utils.command_planner', 'utils.credential_store',
+                         'utils.restore_090'):
               assert module in modules.toc, module
           with binary.open('rb') as stream:
               checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -149,7 +157,7 @@ jobs:
         timeout-minutes: 4
 
       - name: Restore a disposable copy through the Updates page
-        if: matrix.python-version == '3.12' && github.ref_name == 'codex/aurora-glass-workflows-v015'
+        if: matrix.python-version == '3.12' && github.ref_name == 'codex/aurora-glass-google-v0151'
         run: python scripts/verify_restore_090.py --candidate dist/${{ runner.os == 'Windows' && 'CtrlSpeak.exe' || 'CtrlSpeak' }}
         timeout-minutes: 8
 
@@ -157,7 +165,7 @@ jobs:
         if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-')
         uses: actions/upload-artifact@v4
         with:
-          name: CtrlSpeak-0.15.0-candidate-${{ runner.os }}-x64
+          name: CtrlSpeak-0.15.1-candidate-${{ runner.os }}-x64
           path: |
             dist/CtrlSpeak*
             dist/ctrlspeak-candidate-health.json
@@ -166,7 +174,7 @@ jobs:
             dist/V0.15.0_COMMANDS.md
             dist/COMMAND_ROADMAP.md
           if-no-files-found: error
-          retention-days: ${{ (github.ref_name == 'codex/aurora-glass-commands-v012' || github.ref_name == 'codex/aurora-glass-workflows-v015') && 30 || 3 }}
+          retention-days: ${{ (github.ref_name == 'codex/aurora-glass-commands-v012' || github.ref_name == 'codex/aurora-glass-google-v0151') && 30 || 3 }}
 
       - name: Check diff whitespace
         run: git diff --check
