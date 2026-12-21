@@ -1,0 +1,38 @@
+name: Verify published CtrlSpeak 0.15.0 to 0.15.1 through Windows Updates
+on:
+  push:
+    branches: ["codex/verify-signed-0151"]
+permissions:
+  contents: read
+jobs:
+  installed-upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 274f15b8eaab505710d3633e0110cbc3e1b36bf2
+          path: base015
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare the previous desktop runtime and pinned patch tool
+        working-directory: base015
+        run: |
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/fetch_patch_tool.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path tools/xdelta3 -Force | Out-Null
+          Copy-Item .codex-tools/xdelta3/windows/xdelta3.exe tools/xdelta3/
+      - name: Check for updates, download, install, restart and verify desktop health
+        run: python scripts/check_published_0151.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-0151-updater-receipt
+          path: scripts/qt-receipt.json
+          if-no-files-found: error
