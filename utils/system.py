@@ -962,6 +962,7 @@ def _resolve_input_device_index(pa_instance: pyaudio.PyAudio, preferred: Optiona
 def record_audio(
     target_path: Path,
     stop_event: Optional[threading.Event] = None,
+    *, endpoint=None,
 ) -> None:
     """Capture one recording until its session-local stop event is set.
 
@@ -1002,6 +1003,11 @@ def record_audio(
             while should_continue():
                 _chunk = stream.read(CHUNKSIZE)
                 frames.append(_chunk)
+                if endpoint is not None:
+                    phrase = endpoint(_chunk)
+                    if phrase is not None:
+                        frames = [phrase]
+                        break
                 _push_waveform_bytes(_chunk)
                 transcription_ui_session.update_level_pcm16(_chunk)
         finally:

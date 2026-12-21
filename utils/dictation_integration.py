@@ -562,8 +562,16 @@ class DesktopDictationController:
                             self.gestures.reset()
                     last = now
                     if self.commands and self.commands.enabled:
-                        self.commands.poll(bool(self.mouse_ready and self.mouse and self.mouse.is_alive()
-                                                and self.host.listener and self.host.listener.is_alive()))
+                        healthy = bool(self.mouse_ready and self.mouse and self.mouse.is_alive()
+                                       and self.host.listener and self.host.listener.is_alive())
+                        cmd = self.commands
+                        cmd.poll(healthy)
+                        if (healthy and cmd.assistant.live and now >= cmd.listen_after and not cmd.busy()
+                                and not self.gestures.keys_down and not self._command_down and not self.busy()
+                                and not self._await_release and not self.keyboard_fault and not self.pending_start):
+                            with self.host._transcription_state_lock:
+                                if not self.host.is_transcription_busy() and cmd.assistant.live:
+                                    cmd.start(continuing=True)
                     self._actions(self.gestures.tick(mode=self._mode()))
                     if self.pending_start:
                         mode, deadline = self.pending_start

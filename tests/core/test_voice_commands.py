@@ -402,3 +402,68 @@ def test_ai_failure_cannot_upgrade_to_another_provider(browser, monkeypatch):
     b.text = "Plan my reading view"
     b.speak()
     assert not b.calls and not b.cmd.busy() and b.cmd.message == "No safe match."
+
+
+def assistant_fixture(rig, monkeypatch, hits):
+    from utils import screen_vision, screen_windows
+    c = rig.cmd
+    c.host.RATE = 44100
+    record = c.host.record_audio
+    c.host.record_audio = lambda path, stop, endpoint: record(path, stop)
+    c.configure(True, True, True, "f8")
+    c.assistant.enabled = True
+    monkeypatch.setattr(screen_windows, "locate", lambda *a: hits)
+    monkeypatch.setattr(screen_vision, "locate", lambda *a: pytest.fail("Unnecessary capture"))
+
+    def dispatch(hit, valid, arrived):
+        assert valid()
+        arrived(hit.center)
+        c.mouse(*hit.center, True)
+        rig.calls.append(hit.center)
+        return "Verified"
+
+    monkeypatch.setattr(screen_windows, "dispatch", dispatch)
+    return c
+
+
+def test_named_voice_commands_dispatch_without_manual_review(rig, monkeypatch):
+    from utils.screen_targets import Hit
+    hit = Hit(rig.target,"tabitem","Unseen dynamic name",(100,150,50,30),"42")
+    c = assistant_fixture(rig, monkeypatch, [hit])
+    rig.text = "Go to Unseen dynamic name tab"
+    rig.speak()
+    assert c.phase == "result" and rig.calls == [(125,165)]
+    assert hit.name not in repr(c.snapshot())
+    c.configure(False,False,False,"f8")
+    assert not c.assistant.enabled and not c.assistant.live
+
+
+def test_clarification_click_is_single_use(rig, monkeypatch):
+    from utils.screen_targets import Hit
+    hits = [Hit(rig.target, "tabitem", f"Research {i}", (i*100,0,90,30),str(i)) for i in range(2)]
+    c = assistant_fixture(rig, monkeypatch, hits)
+    rig.text = "Click Research tab"
+    rig.speak()
+    assert c.phase == "choose" and not rig.calls
+    assert not c.assistant.choose(c.serial-1,1)
+    assert c.assistant.choose(c.serial,1)
+    c.worker.join(1)
+    assert rig.calls == [(145,15)] and not c.assistant.choose(c.serial,1)
+    rig.speak()
+    rig.target = None
+    assert not c.assistant.choose(c.serial,0)
+    assert len(rig.calls) == 1
+
+
+def test_sensitive_control_and_stop(rig, monkeypatch):
+    from utils.screen_targets import Hit
+    c = assistant_fixture(rig, monkeypatch, [Hit(rig.target,"button","Delete",(2,4,8,8),"1")])
+    rig.text = "Click delete"
+    rig.speak()
+    assert c.phase == "choose" and not rig.calls
+    c.cancel()
+    assert not c.assistant.choose(c.serial,0)
+    rig.text = "stop listening"
+    c.assistant.live = True
+    rig.speak()
+    assert not c.assistant.live and not rig.calls

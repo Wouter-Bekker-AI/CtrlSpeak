@@ -68,3 +68,29 @@ def test_never_click_a_stale_target(monkeypatch, cause):
     monkeypatch.setattr(win, "_input", lambda *a: pytest.fail("unexpected click"))
     with pytest.raises(Unavailable):
         win.dispatch(hit, lambda: cause != "cancel", lambda p: None)
+
+
+def test_vision_box_and_cost_accounting(monkeypatch, tmp_path):
+    from utils import screen_vision as vision, command_ai
+    ai = command_ai.Decision(command_ai.Usage(tmp_path / "ledger.db"))
+    ai.configure("synthetic-test-google-key", 1, False)
+    response = dict(usageMetadata=dict(promptTokenCount=800, totalTokenCount=850),
+                    candidates=[dict(finishReason="STOP",content=dict(parts=[dict(text='{"box":[50,50,150,250]}')]))])
+    monkeypatch.setattr(vision, "_payload", lambda *a: b"fake")
+    monkeypatch.setattr(vision, "_generate", lambda *a: response)
+    assert vision.visual_box(ai, SimpleNamespace(size=(1000,500)), "symbol", (-1000,0),
+                             lambda: True) == (-950,25,200,50)
+    assert ai.usage.tokens == 800*3+50*25
+    for bad in ("[-1,10,30,100]", "[1,2,3,1001]", "[true,1,2,30]", "[20,10,10,20]"):
+        response["candidates"][0]["content"]["parts"][0]["text"] = '{"box":'+bad+'}'
+        with pytest.raises(ValueError):
+            vision.decode_box(response, (0,0),(1920,1080))
+
+
+def test_energy_vad_closes_after_pause():
+    from utils.freefall.vad import EnergyVAD
+    vad = EnergyVAD(rate=44100)
+    events = []
+    for block in [b"\x00\x00"*1024]*12 + [b"\x00\x20"*1024]*16 + [b"\x00\x00"*1024]*25:
+        events.extend(vad.feed(block, emit_speech=False))
+    assert [e.kind for e in events] == ["start","end"] and events[1].pcm
