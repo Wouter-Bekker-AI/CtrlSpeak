@@ -361,3 +361,44 @@ def test_coordinator_ignores_late_result_from_superseded_generation():
     assert coordinator.generation == latest_generation
     assert coordinator.state == "up_to_date"
     assert not any(event.message == "stale update" for event in events)
+
+
+@pytest.mark.parametrize("code,failures,calls", [(5, 1, 2), (32, 2, 3), (33, 1, 2), (5, 99, 6), (87, 1, 1)])
+def test_atomic_journal_rename_is_bounded_and_keeps_last_good_copy(tmp_path, monkeypatch, code, failures, calls):
+    journal = tmp_path / "transaction.json"
+    journal.write_bytes(b"old")
+    replace_file = update_manager.os.replace
+    attempts = []
+    def locked(source, target):
+        assert target.read_bytes() == b"old" and source.read_bytes() == b"new"
+        attempts.append(source)
+        if len(attempts) <= failures:
+            error = PermissionError("fixture")
+            error.winerror = code
+            raise error
+        replace_file(source, target)
+    monkeypatch.setattr(update_manager.os, "replace", locked)
+    monkeypatch.setattr(update_manager.time, "sleep", lambda _: None)
+    if failures >= calls:
+        with pytest.raises(PermissionError):
+            update_manager._atomic_write_bytes(journal, b"new")
+        assert journal.read_bytes() == b"old"
+    else:
+        update_manager._atomic_write_bytes(journal, b"new")
+        assert journal.read_bytes() == b"new"
+    assert len(attempts) == calls and len(set(attempts)) == 1
+    assert not list(tmp_path.glob(".transaction.json.*.tmp"))
+
+
+@pytest.mark.skipif(update_manager.os.name != "nt", reason="Windows file sharing")
+def test_reader_temporarily_blocks_windows_journal_replacement(tmp_path, monkeypatch):
+    journal = tmp_path / "transaction.json"
+    journal.write_bytes(b"old")
+    waited = []
+    with journal.open("rb") as reader:
+        def unlock(delay):
+            waited.append(delay)
+            reader.close()
+        monkeypatch.setattr(update_manager.time, "sleep", unlock)
+        update_manager._atomic_write_bytes(journal, b"new")
+        assert waited and journal.read_bytes() == b"new"

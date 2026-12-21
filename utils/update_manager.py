@@ -629,7 +629,19 @@ def _atomic_write_bytes(path: Path, payload: bytes) -> None:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        # Windows readers can briefly deny rename, even for a writable file.
+        # Retry only the atomic rename. Never replay the transfer or unlink
+        # the previous journal, even when the lock persists.
+        delays = iter((.01, .025, .05, .1, .2))
+        while True:
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError as error:
+                delay = next(delays, None)
+                if delay is None or getattr(error, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
     finally:
         temporary.unlink(missing_ok=True)
 

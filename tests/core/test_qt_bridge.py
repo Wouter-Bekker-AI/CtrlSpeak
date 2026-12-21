@@ -514,3 +514,14 @@ def test_google_rescan_requires_login_for_new_path(google, monkeypatch, qt_app):
     assert not b.state["commands"]["helium"] and b.state["cliPath"] == path
     b.enablePlanner(True)
     assert not b.state["commands"]["helium"]
+
+
+def test_previous_receipt_never_opens_the_live_download_journal(bridge, monkeypatch):
+    monkeypatch.setattr(module, "latest_completed_transfer", lambda: {"transfer_mode": "delta", "download_bytes": 91})
+    bridge._apply_update(UpdateEvent(1, "idle", "Idle"))
+    old = bridge.state["updateTransfer"]
+    assert "91 bytes" in old
+    monkeypatch.setattr(module, "latest_completed_transfer", lambda: pytest.fail("opened the live journal"))
+    for phase in ("downloading", "applying_patch", "falling_back", "verifying", "launching_updater"):
+        bridge._apply_update(UpdateEvent(2, phase, phase))
+        assert bridge.state["updateTransfer"] == old

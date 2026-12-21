@@ -888,10 +888,13 @@ class AuroraBridge(QObject):
             status = "Preparing the verified update. CtrlSpeak will restart when the external updater is ready."
         release = event.release
         restoring = bool(getattr(release, "restore_090", False))
-        receipt = None if self._offline else latest_completed_transfer()
-        transfer = ""
-        if receipt:
-            transfer = f"Previous transfer: {receipt.get('transfer_mode', 'full')} · {receipt.get('download_bytes', 0)} bytes"
+        # A previous transfer cannot change in this process while downloading.
+        # Opening the active journal can block a Windows rename from the worker.
+        transfer = self._state.get("updateTransfer", "")
+        if not busy and not self._offline:
+            receipt = latest_completed_transfer()
+            transfer = (f"Previous transfer: {receipt.get('transfer_mode', 'full')} · "
+                        f"{receipt.get('download_bytes', 0)} bytes" if receipt else "")
         self._publish(updateState="launching_updater" if self._update_handoff_pending else event.state, updateStatus=status, updateBusy=busy,
                       updateProgress=round(min(100., 100. * event.downloaded / event.total), 1) if event.total else 0.,
                       updateCanCheck=not busy, updateCanCancel=not self._update_handoff_pending and event.state in {"downloading", "applying_patch", "falling_back"},
