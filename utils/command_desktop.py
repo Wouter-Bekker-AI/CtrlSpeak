@@ -76,6 +76,7 @@ def foreground():
 _PROBE = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $ae = [System.Windows.Automation.AutomationElement]
@@ -138,7 +139,7 @@ def probe(target, labels):
            if k in os.environ}
     env["PATH"] = str(root / "System32")
     try:
-        out = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Command", prelude + _PROBE],
+        out = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Mta", "-Command", prelude + _PROBE],
                              stdin=subprocess.DEVNULL, capture_output=True, timeout=6, env=env,
                              cwd=exe.parent, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
         return json.loads(out.stdout.decode("utf-8-sig"))

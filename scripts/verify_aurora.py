@@ -117,6 +117,7 @@ def verify_local_accessibility():
     """Exercise the static Windows UIA program against our own disposable Qt controls."""
     import ctypes
     from concurrent.futures import ThreadPoolExecutor
+    from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QTabWidget, QPushButton
     from utils.command_desktop import Target, probe, match_label
@@ -138,10 +139,24 @@ def verify_local_accessibility():
         target = Target(hwnd, os.getpid(), hwnd, "Fixture")
         with ThreadPoolExecutor(max_workers=1) as pool:
             for labels in (True, False):
+                # The UI Automation provider lives on the GUI thread. Pump native
+                # messages with the GIL released while the inspector waits.
+                print("Windows accessibility fixture", "labels" if labels else "tabs", flush=True)
                 task = pool.submit(probe, target, labels)
-                while not task.done():
-                    QTest.qWait(25)
-                state = task.result()
+                loop = QEventLoop()
+                timer = QTimer(loop)
+                timer.timeout.connect(lambda: loop.quit() if task.done() else None)
+                timer.start(20)
+                loop.exec()
+                timer.stop()
+                try:
+                    state = task.result()
+                except Exception as exc:
+                    # Only expose diagnostics here, in the disposable test window.
+                    cause = exc.__context__
+                    diagnostic = (getattr(cause, "stderr", None) or b"").decode("utf-8", "replace")
+                    print(type(cause).__name__, diagnostic[:1200], flush=True)
+                    raise
                 if labels:
                     assert match_label("Sample Search", state["labels"])[2] > 0
                 else:
