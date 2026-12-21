@@ -56,7 +56,7 @@ class Commands:
         self.workflows = Workflows()
         self.decision = Decision()
         self.assistant = ScreenAssistant(self)
-        self.listen_after = 0.
+        self.listen_after = self.level = 0.
         self.planner = ""
         self.enabled = self.actions = self.read = False
         self.key = "f8"
@@ -223,6 +223,8 @@ class Commands:
                     vad = EnergyVAD(rate=self.host.RATE, max_utterance_s=12)
 
                     def endpoint(chunk):
+                        from utils.freefall.vad import rms_dbfs
+                        self.level = min(1., max(0., (rms_dbfs(chunk)+52)/40))
                         if self.assistant.live and not job.stop.is_set():
                             for event in vad.feed(chunk, emit_speech=False):
                                 if event.kind == "end":

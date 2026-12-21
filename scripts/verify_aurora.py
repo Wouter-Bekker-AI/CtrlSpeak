@@ -400,6 +400,27 @@ def main() -> int:
                 fixture.update(phase="result", steps=[], rect=[80, 80, 180, 40])
                 dry.refresh()
                 assert dry.outline.flags() & Qt.WindowTransparentForInput
+                fixture.update(assistant=True, key="f8", rect=None, visible=False, phase="idle", steps=[])
+                dry.refresh()
+                QTest.qWait(100)
+                assert dry.dock.isVisible() and not dry.panel.isVisible()
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-ready.png"))
+                fixture.update(phase="listening", visible=True, handsFree=True, message="Esc pauses")
+                dry.refresh()
+                QTest.qWait(100)
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-listening.png"))
+                fixture.update(phase="choose", choices=["Report A", "Report B"])
+                dry.refresh()
+                QTest.qWait(100)
+                assert dry.panel.isVisible()
+                fixture.update(phase="aiming", choices=[])
+                dry.refresh()
+                QTest.qWait(120)
+                assert dry.pointer.isVisible() and dry.pointer.flags() & Qt.WindowTransparentForInput
+                if output:
+                    assert dry.pointer.grabWindow().save(str(output / "assistant-pointer.png"))
             finally:
                 dry.dispose()
             if sys.platform == "win32" and not offscreen:

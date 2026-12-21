@@ -32,8 +32,8 @@ ColumnLayout {
     Label {
         Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
         text: !card.s.commandsSupported ? "Voice integrations require the Windows client. Local workflows are available here."
-            : !card.cmd.enabled ? "First enable this session under Controls. Google features are optional."
-            : "Only Assist, Find and Plan can use Google. Never speak sensitive details. Normal dictation stays separate."
+            : !card.cmd.enabled ? "Start assistant or enable this session. Google features are optional."
+            : "Assist, Find and Plan can use Google. Screen sharing needs its own permission under Controls."
     }
     GlassCard {
         Layout.fillWidth: true; implicitHeight: box.implicitHeight + 34; tint: "#E7EFFF"
@@ -113,7 +113,7 @@ ColumnLayout {
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
                 text: (card.s.decisionStatus ? card.s.decisionStatus + " " : "") +
-                      "Limit applies to this profile at $0.10 per million input tokens. It cannot check your Google credit balance."
+                      "Local estimate per million tokens · Decision 2 $0.10 input · Optional vision $0.30 input / $2.50 output. Google credit balance unavailable."
             }
         }
     }

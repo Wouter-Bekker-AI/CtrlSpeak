@@ -69,6 +69,10 @@ def verify(step, profile, store):
         assert bridge.state["decisionSaved"] == (step == "restore")
         assert field("decisionKey").property("text") == ""
         assert bridge.state["cliPath"] == str(binary.resolve())
+        click("startAssistant")
+        assert bridge.state["commands"]["assistant"] and not bridge.state["commands"]["vision"]
+        click("startAssistant")
+        assert not bridge.state["commands"]["enabled"]
         click("toggleCommands")
         if step == "save":
             assert field("rememberDecision").property("checked")

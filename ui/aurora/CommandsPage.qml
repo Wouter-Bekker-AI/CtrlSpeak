@@ -10,6 +10,7 @@ ScrollView {
     required property var backend
     readonly property var s: backend ? backend.state : ({})
     readonly property var c: s.commands || ({})
+    readonly property bool assistant: !!c.assistant
     readonly property bool armed: c.enabled === true
     readonly property var keys: ["F8", "F9", "F10"]
     clip: true
@@ -29,19 +30,27 @@ ScrollView {
                 Label { text: "Voice commands"; font.pixelSize: 27; font.bold: true; color: Theme.text }
                 Label {
                     Layout.fillWidth: true
-                    text: !page.armed && page.s.decisionSaved
+                    text: page.assistant ? "Assistant active · Tap " + (page.c.key || "f8").toUpperCase() + " for hands-free or hold for one request."
+                        : !page.armed && page.s.decisionSaved
                         ? "Enabling Commands will also use your saved Decision 2 key. API charges may apply."
-                        : "Commands are separate from dictation. Review every shortcut."
+                        : "Right Ctrl still dictates. Choose how to control your screen."
                     color: Theme.muted; wrapMode: Text.Wrap; font.pixelSize: 13
                 }
             }
             Item { Layout.fillWidth: true }
             GlassButton {
-                objectName: "toggleCommands"
+                objectName: "toggleCommands"; visible: !page.assistant
                 text: page.armed ? "Turn off" : "Enable this session"
-                primary: !page.armed
+                primary: false
                 enabled: page.armed || (page.s.commandsSupported === true && page.s.clientEnabled === true)
                 onClicked: page.configure(!page.armed, false, false)
+            }
+            GlassButton {
+                objectName: "startAssistant"
+                text: page.assistant ? "Stop assistant" : "Start assistant"
+                enabled: page.assistant || (page.s.commandsSupported === true && !!page.s.clientEnabled && !page.c.busy)
+                primary: !page.assistant; danger: page.assistant
+                onClicked: page.backend.setAssistant(!page.assistant)
             }
         }
         RowLayout {
@@ -54,6 +63,31 @@ ScrollView {
                     implicitHeight: 36
                     Layout.fillWidth: true; Layout.preferredWidth: 1
                     onClicked: page.section = index
+                }
+            }
+        }
+        GlassCard {
+            visible: page.section === 0; Layout.fillWidth: true
+            implicitHeight: assistantInfo.implicitHeight + 32
+            tint: page.assistant ? "#DBF6F4" : "#E8EFFF"
+            RowLayout {
+                id: assistantInfo; anchors.fill: parent; anchors.margins: 16; spacing: 15
+                AssistantOrb { pulsing: page.assistant; Layout.preferredWidth: 46; Layout.preferredHeight: 46 }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 5
+                    Label { text: page.assistant ? "Screen assistant is on" : "Point and click by voice"; color: Theme.text; font.bold: true; font.pixelSize: 17 }
+                    Label {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.text
+                        text: "Try “Click the YouTube tab” or “Click the Search button”. The assistant reads visible controls and screen text locally, then moves your pointer and clicks. Esc interrupts."
+                    }
+                    GlassCheck {
+                        visible: page.assistant; Layout.fillWidth: true
+                        objectName: "visionOptIn"
+                        checked: !!page.c.vision
+                        enabled: !!page.c.vision || (!!(page.c.ai && page.c.ai.connected) && !page.c.busy)
+                        text: "Ask Gemini 3.5 Flash-Lite when local matching misses. Sends the request and a screenshot of the active window area, including overlaps. Uses your Google AI key and monthly limit."
+                        onClicked: page.backend.shareAssistantScreen(checked)
+                    }
                 }
             }
         }
@@ -76,7 +110,7 @@ ScrollView {
                         implicitHeight: 27; implicitWidth: mode.implicitWidth + 24; radius: 13
                         color: page.armed ? "#D2F4EB" : "#F8FAFF"
                         Label { id: mode; anchors.centerIn: parent; font.bold: true; font.pixelSize: 11
-                            text: !page.armed ? "OFF" : page.c.actions ? "ASK BEFORE RUNNING" : "PREVIEW ONLY"
+                            text: page.assistant ? "ASSISTANT" : !page.armed ? "OFF" : page.c.actions ? "ASK BEFORE RUNNING" : "PREVIEW ONLY"
                             color: page.armed ? Theme.success : Theme.muted }
                     }
                     Label { text: "Hold to speak"; color: Theme.text; font.weight: Font.DemiBold; Layout.leftMargin: 8 }
@@ -95,18 +129,19 @@ ScrollView {
                     Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
                     text: !page.s.commandsSupported ? "Try the local practice field below. Global commands and highlights require Windows."
                           : !page.s.clientEnabled ? "Start the client in System to use voice commands."
-                          : "Hold the selected key in a browser, speak, then release. The shortcut is reserved while enabled. " + (page.s.commandRoute || "")
+                          : page.assistant ? "Tap to listen until Esc or 90 seconds of silence. Each spoken phrase goes to your speech backend. " + (page.s.commandRoute || "")
+                          : "Hold the selected key, speak, then release. Enable this session starts in preview mode. " + (page.s.commandRoute || "")
                 }
-                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.outline }
+                Rectangle { visible: !page.assistant; Layout.fillWidth: true; implicitHeight: 1; color: Theme.outline }
                 GlassCheck {
                     Layout.fillWidth: true
-                    enabled: page.armed; checked: !!page.c.actions
+                    visible: !page.assistant; enabled: page.armed; checked: !!page.c.actions
                     text: "Allow browser shortcuts after I click Run once · Chrome, Edge and Firefox"
                     onClicked: page.configure(true, checked, !!page.c.read)
                 }
                 GlassCheck {
                     Layout.fillWidth: true
-                    enabled: page.armed; checked: !!page.c.read
+                    visible: !page.assistant; enabled: page.armed; checked: !!page.c.read
                     text: "Highlight one exact control using local accessibility labels · No clicks or screenshots"
                     onClicked: page.configure(true, !!page.c.actions, checked)
                 }
@@ -124,7 +159,7 @@ ScrollView {
                     Layout.fillWidth: true
                     spacing: 6
                     Repeater {
-                        model: ["Scroll up", "Scroll down", "Next tab", "Previous tab", "Zoom in", "Zoom out", "Highlight Search", "Next tab then zoom in"]
+                        model: ["Click the YouTube tab", "Go to Property 24 tab", "Click Search", "Next tab then zoom in"]
                         GlassButton { required property string modelData; text: modelData; implicitHeight: 36; onClicked: sample.text = modelData }
                     }
                 }

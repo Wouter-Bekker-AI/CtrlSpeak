@@ -18,6 +18,12 @@ def verify(root):
     from PySide6.QtTest import QTest
     from utils import screen_windows as win, command_desktop as desktop
     from utils.screen_targets import interpret
+    from utils.command_panel import CommandPanel
+    from utils.dictation_integration import DesktopDictationController
+    from utils.voice_commands import Commands
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import patch
 
     app = QApplication.instance() or QApplication(["screen-fixture"])
 
@@ -38,6 +44,52 @@ def verify(root):
         print("Native Windows", phrase, result, flush=True)
         QTest.qWait(200)
 
+    # The GitHub runner can be elevated. Limit its test exception to the
+    # disposable process IDs below. Product builds never relax this check.
+    from utils.dictation_integration import desktop_target
+    pids = {os.getpid()}
+    print("Desktop ready", bool(desktop_target()), "ordinary process", win._ordinary_process(os.getpid()))
+    permission = patch.object(win, "_ordinary_process", lambda pid: pid in pids)
+    permission.start()
+    def record(path, stop, **kwargs):
+        assert stop.wait(3)
+        path.write_bytes(b"fixture"*32)
+
+    host = SimpleNamespace(settings={}, client_enabled=True, RATE=44100, record_audio=record,
+        _set_pyaudio_capture_pending=lambda value: None, _transcription_state_lock=threading.RLock(),
+        is_transcription_busy=lambda: False, create_recording_file_path=lambda: root / "synthetic.wav",
+        cleanup_recording_file=lambda path: path.unlink(missing_ok=True))
+    cmd = host.commands = Commands(host, desktop)
+    owner = DesktopDictationController(host)
+    owner.mouse_ready = True
+    owner.mouse = SimpleNamespace(is_alive=lambda: True)
+    cmd.configure(True, True, True, "f8")
+    cmd.assistant.enabled = True
+    overlay = CommandPanel(cmd)
+
+    def speak(text):
+        def spin():
+            cmd.poll()
+            overlay.refresh()
+            app.processEvents()
+            time.sleep(.014)
+
+        with patch("utils.voice_commands.recognize", lambda *a: (text, "Synthetic")):
+            assert owner.command_edge("f8", True)
+            until = time.monotonic()+.4
+            while time.monotonic()<until:
+                spin()
+            assert owner.command_edge("f8", False)
+            end = time.monotonic()+20
+            orb = False
+            while cmd.busy() and time.monotonic()<end:
+                spin()
+                orb |= overlay.pointer.isVisible()
+            spin()
+            print("Assistant path", text, cmd.phase, cmd.message, "cursor", orb, flush=True)
+            assert cmd.phase == "result" and orb and cmd.message.startswith("Verified")
+            assert overlay.dock.isVisible()
+
     tabs = QTabWidget()
     tabs.resize(680, 370)
     first = QPushButton("Landing")
@@ -55,8 +107,17 @@ def verify(root):
     assert tabs.currentIndex() == 1
     point("click the Violet Observatory button")
     assert counts == [1]
-    point("go to property 24 tab")
+    speak("go to property 24 tab")
     assert tabs.currentIndex() == 2 and counts == [1]
+    from utils.screen_vision import read_text, capture
+    box = win.bounds(desktop.foreground())
+    try:
+        lines = run(read_text, capture(box))
+        print("OCR passes", len(lines), "lines", flush=True)
+        assert lines
+    except Exception as e:
+        print("OCR check", type(e).__name__, str(e), flush=True)
+        raise
     tabs.close()
     QTest.qWait(150)
 
@@ -74,6 +135,7 @@ def verify(root):
                              "--disable-background-networking", "--disable-component-update",
                              "--force-renderer-accessibility", "--disable-default-apps", "--start-maximized",
                              "--disable-features=ChromeWhatsNewUI,PrivacySandboxSettings4", *pages])
+    pids.add(proc.pid)
     try:
         for _ in range(75):
             QTest.qWait(200)
@@ -89,14 +151,14 @@ def verify(root):
             active = desktop.foreground()
             choices = run(win.locate, active, interpret(command), lambda: True)
             assert len(choices) == 1, choices
-            result = run(win.dispatch, choices[0], lambda: desktop.foreground() == active, lambda p: None)
-            print(command, result, flush=True)
-            assert result.startswith("Verified")
+            speak(command)
             QTest.qWait(300)
     finally:
         if proc.poll() is None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
             proc.wait(timeout=10)
+        overlay.dispose()
+        permission.stop()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 """Qt-owned, non-activating review panel and transparent highlight."""
-from PySide6.QtCore import QRect, Qt, QUrl
+from PySide6.QtCore import QRect, Qt, QUrl, QTimer
 from PySide6.QtGui import QColor, QCursor, QGuiApplication
 from PySide6.QtQuick import QQuickView
 
@@ -40,15 +40,67 @@ class CommandPanel:
         self.outline = view("CommandHighlight.qml", True)
         self.panel.rootObject().approve.connect(commands.approve)
         self.panel.rootObject().dismiss.connect(commands.cancel)
+        self.panel.rootObject().choose.connect(lambda n, i: commands.assistant.choose(n, i))
+        self.dock = view("AssistantDock.qml")
+        self.dock.rootObject().pause.connect(commands.cancel)
+        self.dock.rootObject().stop.connect(lambda: commands.configure(False, False, False, commands.key))
+        self.pointer = view("AssistantCursor.qml", True)
+        self.pointer.resize(96, 96)
+        self.tracker = QTimer(self.pointer)
+        self.tracker.timeout.connect(self._follow)
+        self.tracker.setInterval(13)
+        self.ripple = QTimer(self.pointer)
+        self.ripple.setSingleShot(True)
+        self.ripple.timeout.connect(self.pointer.hide)
         self.last = None
         self.screen = None
 
+    def _follow(self):
+        pos = QCursor.pos()
+        self.pointer.setPosition(pos.x()-48, pos.y()-48)
+
+    def _assistant(self, info):
+        if not info.get("assistant"):
+            self.dock.hide()
+            self.pointer.hide()
+            self.tracker.stop()
+            self.ripple.stop()
+            return
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry()
+        width = min(area.width(), 432)
+        self.dock.setGeometry(area.center().x()-width//2, area.bottom()-95, width, 78)
+        self.dock.rootObject().setProperty("info", info)
+        if info["phase"] in ("choose", "review", "aiming", "verify"):
+            self.dock.hide()
+        else:
+            self.dock.show()
+        if info["phase"] == "aiming" and info["visible"]:
+            self.ripple.stop()
+            self._follow()
+            self.pointer.rootObject().setProperty("landed", False)
+            self.pointer.show()
+            self.tracker.start()
+        elif self.tracker.isActive():
+            self.tracker.stop()
+            self._follow()
+            self.pointer.rootObject().setProperty("landed", True)
+            self.ripple.start(700)
+
     def refresh(self):
         info = self.commands.snapshot()
+        if info.get("assistant") and info["phase"] == "listening":
+            self.dock.rootObject().setProperty("level", getattr(self.commands, "level", 0.))
         if info == self.last:
             return
         self.last = info
-        if not info["visible"]:
+        self._assistant(info)
+        if not info["visible"] or (info.get("assistant") and info["phase"] in ("listening", "result", "aiming", "checking", "recognizing")):
+            if info.get("assistant") and info.get("rect") and info["phase"] == "result":
+                self.outline.setGeometry(display_bounds(info["rect"]).adjusted(-5, -5, 5, 5))
+                self.outline.show()
+                self.panel.hide()
+                return
             self.panel.hide()
             self.outline.hide()
             self.commands.panel = None
@@ -59,6 +111,9 @@ class CommandPanel:
         review = info["phase"] in ("review", "verify")
         multi = len(info.get("steps", [])) > 1
         w, h = min(430, area.width()), (245 if multi else 188) if review else 166
+        if info.get("choices"):
+            review = True
+            h = 144 + 47 * len(info["choices"])
         rect = display_bounds(info["rect"]) if info["rect"] else QRect()
         x, y = area.right() - w - 18, area.bottom() - h - 18
         if rect.isValid() and rect.intersects(QRect(x, y, w, h)):
@@ -77,6 +132,8 @@ class CommandPanel:
             self.outline.hide()
 
     def dispose(self):
-        for window in (self.panel, self.outline):
+        self.ripple.stop()
+        self.tracker.stop()
+        for window in (self.panel, self.outline, self.dock, self.pointer):
             window.hide()
             window.deleteLater()

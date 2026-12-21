@@ -319,6 +319,31 @@ class AuroraBridge(QObject):
             self._publish(commandError=str(error))
         self.poll()
 
+    @Slot(bool)
+    def setAssistant(self, enabled):
+        if not self._state["commandsSupported"]:
+            return
+        c = self.system.commands
+        if enabled and (c.busy() or not self.system.client_enabled):
+            self._publish(commandError="Start the client and finish the current request first.")
+            return
+        self.setCommands(enabled, enabled, enabled, c.key)
+        if not self._state["commandError"]:
+            with c.lock:
+                c.assistant.enabled = bool(enabled and c.enabled)
+            self.poll()
+
+    @Slot(bool)
+    def shareAssistantScreen(self, enabled):
+        if not self._state["commandsSupported"]:
+            return
+        c = self.system.commands
+        with c.lock:
+            if not enabled:
+                c.cancel()
+            c.assistant.vision = bool(enabled and c.assistant.enabled and c.decision.enabled and not c.busy())
+        self.poll()
+
     def _read_decision(self, *, activate):
         # Read once for the saved indicator. Only explicit command activation
         # restores the secret into the selector, always without label sharing.
