@@ -97,7 +97,7 @@ class AuroraBridge(QObject):
         self._closed = False
         self._offline = offline
         self._state = {}
-        self._generation = {kind: 0 for kind in ("microphones", "capabilities", "corrections", "system")}
+        self._generation = {kind: 0 for kind in ("microphones", "capabilities", "corrections", "system", "google")}
         self._config_epoch = 0
         self._capabilities = {}
         self._microphones = {DEFAULT_MICROPHONE: None}
@@ -130,7 +130,11 @@ class AuroraBridge(QObject):
                            commandPreview="", commandError="", commands={},
                            commandRoute=("Audio goes to the configured gateway, which can retain transcripts. GPU only."
                                          if remote_commands else "Requires embedded local Whisper in Client + Server mode."))
-        self._state.update(workflows=[], workflowStatus="", workflowFailure=False)
+        from utils.command_planner import executable
+        self._planner_binary = ""
+        self._state.update(workflows=[], workflowStatus="", workflowFailure=False,
+                           cliPath=executable() if not offline else "", googleBusy=False,
+                           googleStatus="", googleReady=False, decisionStatus="")
         if not offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "workflows"):
             self._workflows(self.system.commands.workflows.list)
         self._read_preferences()
@@ -302,9 +306,61 @@ class AuroraBridge(QObject):
         try:
             self.system.commands.configure(enabled, actions, read, key)
             self._publish(commandError="")
+            if not enabled:
+                self._publish(decisionStatus="", googleStatus="Helium off." if self._planner_binary else "")
         except ValueError as error:
             self._publish(commandError=str(error))
         self.poll()
+
+    @Slot(str, int, bool)
+    def configureDecision(self, key, cap, labels):
+        from utils.command_intents import Unavailable
+        if not self._state["commandsSupported"]:
+            return
+        try:
+            self.system.commands.set_decision(key, cap, labels)
+            self._publish(decisionStatus="Enabled for this session. Key checked on first request." if key else "")
+        except (Unavailable, ValueError) as error:
+            self._publish(decisionStatus=str(error))
+        self.poll()
+
+    @Slot(bool)
+    def googleLogin(self, interactive):
+        from utils.command_planner import login
+        if not self._state["commandsSupported"] or self._state["googleBusy"]:
+            return
+        path = self._state["cliPath"]
+        if not path or self.system.commands.busy():
+            return
+        self._planner_binary = ""
+        self.system.commands.set_planner("")
+        self._generation["google"] += 1
+        self._publish(googleBusy=True, googleReady=False,
+                      googleStatus="Finish signing in with Google in your browser." if interactive else "Checking local sign-in…")
+        self._run_job("google", self._generation["google"], lambda: login(path, interactive))
+
+    @Slot(bool)
+    def enablePlanner(self, enable):
+        from utils.command_intents import Unavailable
+        if not self._state["commandsSupported"]:
+            return
+        try:
+            if enable and not self._planner_binary:
+                raise Unavailable("Check your Google sign-in first.")
+            self.system.commands.set_planner(self._planner_binary if enable else "")
+            self._publish(googleStatus="Helium enabled for Plan requests." if enable else "Helium off.")
+        except Unavailable as error:
+            self._publish(googleStatus=str(error))
+        self.poll()
+
+    @Slot(str)
+    def googleHelp(self, page):
+        if self._offline:
+            return
+        urls = {"key": "https://aistudio.google.com/apikey", "credits": "https://me.developers.google.com/benefits",
+                "cli": "https://antigravity.google/docs/install/?tab=cli"}
+        if page in urls:
+            webbrowser.open(urls[page])
 
     @Slot()
     def stopCommand(self):
@@ -554,6 +610,12 @@ class AuroraBridge(QObject):
                 self.refreshCorrections()
             return
         if generation != self._generation[kind] or (epoch is not None and epoch != self._config_epoch):
+            return
+        if kind == "google":
+            self._planner_binary = value if not error else ""
+            self._publish(googleBusy=False, googleReady=bool(self._planner_binary),
+                          googleStatus="Signed in. Confirm Pro and disable overages in the CLI before enabling."
+                          if self._planner_binary else "Sign-in unavailable. Run agy login in a terminal, then check again.")
             return
         if kind in {"capabilities", "corrections"} and value is not None:
             current = get_runtime_backend_config() if kind == "corrections" else get_backend_config()

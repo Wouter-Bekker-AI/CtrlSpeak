@@ -21,7 +21,7 @@ description: Review a browser navigation goal and propose a minimal sequence.
 mainAgent: true
 subagent: false
 excludeDefaultComponents: true
-commandExecutionPolicy: off
+commandExecutionPolicy: "off"
 tools: []
 mcpServers: []
 ---

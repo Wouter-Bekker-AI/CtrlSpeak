@@ -29,7 +29,7 @@ ScrollView {
                 Label { text: "Voice commands"; font.pixelSize: 27; font.bold: true; color: Theme.text }
                 Label {
                     Layout.fillWidth: true
-                    text: "One request at a time. Dictation shortcuts still insert text."
+                    text: "Commands are separate from dictation. Review every shortcut."
                     color: Theme.muted; wrapMode: Text.Wrap; font.pixelSize: 13
                 }
             }
@@ -44,7 +44,7 @@ ScrollView {
         RowLayout {
             Layout.fillWidth: true; spacing: 8
             Repeater {
-                model: ["Controls", "Workflows", "Activity"]
+                model: ["Controls", "Workflows", "Google AI", "Activity"]
                 GlassButton {
                     required property string modelData; required property int index
                     text: modelData; primary: page.section === index
@@ -53,6 +53,9 @@ ScrollView {
                     onClicked: page.section = index
                 }
             }
+        }
+        GooglePanel {
+            Layout.fillWidth: true; visible: page.section === 2; backend: page.backend
         }
         WorkflowEditor {
             Layout.fillWidth: true; visible: page.section === 1; backend: page.backend
@@ -126,8 +129,8 @@ ScrollView {
                     Layout.fillWidth: true; spacing: 12
                     TextField {
                         id: sample; objectName: "practiceCommand"; Layout.fillWidth: true
-                        placeholderText: "Try “Switch to the next tab”"
-                        maximumLength: 120; color: Theme.text; implicitHeight: 42
+                        placeholderText: "Try “Next tab then zoom in”"
+                        maximumLength: 200; color: Theme.text; implicitHeight: 42
                         leftPadding: 12; selectByMouse: true
                         background: Rectangle { color: "white"; radius: 10; border.color: sample.activeFocus ? Theme.accent : Theme.outline }
                         onTextChanged: page.backend.practiceCommand(text)
@@ -136,7 +139,7 @@ ScrollView {
                     Label {
                         Layout.preferredWidth: Math.min(300, page.width * .38)
                         wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        text: sample.text ? (page.s.commandPreview || "") : "Preview only · No input sent"
+                        text: sample.text ? (page.s.commandPreview || "") : "Local preview · No input sent"
                         color: Theme.accent; font.weight: Font.DemiBold
                     }
                 }
@@ -144,14 +147,14 @@ ScrollView {
         }
         GlassCard {
             Layout.fillWidth: true
-            visible: page.section === 2
+            visible: page.section === 3
             implicitHeight: activity.implicitHeight + 36
             ColumnLayout {
                 id: activity; anchors.fill: parent; anchors.margins: 18; spacing: 10
                 Label { text: "Agent activity"; color: Theme.text; font.pixelSize: 17; font.bold: true }
                 Label {
                     Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
-                    text: page.c.busy ? page.c.title + "  ·  " + page.c.message : "Last eight voice requests in memory. Turn off to clear. No paid fallback."
+                    text: page.c.busy ? page.c.title + "  ·  " + page.c.message : "Last eight voice requests in memory. Turn off to clear. No automatic retries."
                     textFormat: Text.PlainText
                 }
                 Repeater {
@@ -160,8 +163,8 @@ ScrollView {
                         required property var modelData
                         Layout.fillWidth: true
                         Label { text: modelData.action; font.bold: true; color: Theme.text; Layout.preferredWidth: 108 }
-                        Label { text: [modelData.app, modelData.route].filter(v => !!v).join(" · "); color: Theme.muted; Layout.preferredWidth: 144; wrapMode: Text.Wrap }
-                        Label { text: modelData.result; color: Theme.text; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                        Label { text: [modelData.app, modelData.route].filter(v => !!v).join(" · "); color: Theme.muted; Layout.preferredWidth: 142; wrapMode: Text.Wrap }
+                        Label { text: modelData.result; textFormat: Text.PlainText; color: Theme.text; Layout.fillWidth: true; wrapMode: Text.Wrap }
                         Label { text: modelData.elapsed + " ms"; color: Theme.muted }
                     }
                 }

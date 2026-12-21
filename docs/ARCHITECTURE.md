@@ -32,7 +32,7 @@ it does not own the control centre or overlay.
 
 ## Commands candidate
 
-[Commands](V0.12.0_COMMANDS.md) reuse the recorder and speech backend through a separate session owner in utils/voice_commands.py. utils/command_intents.py parses completed raw utterances. No command goes to dictation injection. Only a current review ticket can reach the six shortcuts in utils/command_desktop.py. Qt owns the review panel and passive outline. The exercise field cannot create a ticket.
+[Commands](V0.15.0_COMMANDS.md) reuse the recorder and speech backend through a separate session owner in utils/voice_commands.py. utils/command_intents.py parses completed raw utterances. No command goes to dictation injection. Only a current review ticket can reach the six shortcuts in utils/command_desktop.py. Qt owns the review panel and passive outline. The exercise field cannot create a ticket.
 
 ## Remote transcription
 

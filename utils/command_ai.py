@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import http.client
 import json
 import math
-from pathlib import Path
 import re
 import sqlite3
 import ssl

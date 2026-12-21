@@ -56,8 +56,9 @@ class CommandPanel:
         if not self.panel.isVisible() or self.screen not in QGuiApplication.screens():
             self.screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         area = self.screen.availableGeometry()
-        review = info["phase"] == "review"
-        w, h = min(406, area.width()), 182 if review else 137
+        review = info["phase"] in ("review", "verify")
+        multi = len(info.get("steps", [])) > 1
+        w, h = min(430, area.width()), (245 if multi else 188) if review else 166
         rect = display_bounds(info["rect"]) if info["rect"] else QRect()
         x, y = area.right() - w - 18, area.bottom() - h - 18
         if rect.isValid() and rect.intersects(QRect(x, y, w, h)):

@@ -11,7 +11,7 @@ from utils import command_planner
 from utils.command_ai import Decision, safe_goal
 from utils.command_intents import Intent, Unavailable, normalized, parse, recognize
 from utils.config_paths import get_logger
-from utils.command_workflows import Workflows, phrase
+from utils.command_workflows import Workflows, phrase, local_steps
 
 log = get_logger()
 KEYS = ("f8", "f9", "f10")
@@ -30,6 +30,20 @@ class Request:
     intent: object = None
     evidence: object = None
     route: str = ""
+    steps: tuple = ()
+    index: int = 0
+    sent: int = 0
+    confirmed: int = 0
+    source: str = ""
+
+
+def same_context(before, after, action):
+    if not action.endswith(" tab"):
+        return before == after
+    _, tabs, selected = before
+    _, current_tabs, current = after
+    delta = 1 if action == "next tab" else -1
+    return tabs == current_tabs and len(tabs) >= 2 and current == tabs[(tabs.index(selected)+delta) % len(tabs)]
 
 
 class Commands:
@@ -68,6 +82,7 @@ class Commands:
             self.key = key
             self.phase, self.title, self.message = "idle", "Ready", ""
             self.rect = self.panel = None
+            self.until = 0
             if not self.enabled:
                 self.history.clear()
                 self.decision.configure("", 1, False)
@@ -95,6 +110,8 @@ class Commands:
                         phase=self.phase, title=self.title, message=self.message,
                         ai=self.decision.public(), helium=bool(self.planner),
                         number=self.serial, busy=self.busy(), history=list(self.history),
+                        steps=list(job.steps) if job else [], index=job.index if job else 0,
+                        source=job.source if job else "",
                         rect=self.rect, visible=bool(job or now < self.until),
                         seconds=max(0, int(job.deadline - now + .99)) if job else 0)
 
@@ -108,7 +125,11 @@ class Commands:
             self.phase, self.message = "result", message
             self.until = self.clock() + (4 if outline else 3)
             duration = max(0, round(1000 * (self.clock() - (job.released or job.started))))
-            self.history.appendleft(dict(action=job.intent.action.capitalize() if job.intent else "Voice",
+            if len(job.steps) > 1:
+                message = f"{job.sent}/{len(job.steps)} shortcuts sent · " + message
+                self.message = message
+                self.title = "Plan complete" if job.confirmed == len(job.steps) else "Plan stopped" if job.sent else "Plan"
+            self.history.appendleft(dict(action="Plan" if len(job.steps) > 1 else job.intent.action.capitalize() if job.intent else "Voice",
                                          route=job.route, result=message, elapsed=duration,
                                          app=job.target.app if job.target else ""))
             # Keep spoken control labels out of the history and logs.
@@ -191,61 +212,89 @@ class Commands:
 
     def _current(self, job):
         return (self.request is job and not job.cancelled.is_set() and self.enabled
+                and self.clock() - job.started < 180
                 and (not job.deadline or self.clock() < job.deadline)
                 and self.host.client_enabled and self.desktop.foreground() == job.target)
 
-    def _assisted(self, job, text):
-        phrase = normalized(text).rstrip(".!?")
-        prefix, _, goal = phrase.partition(" ")
-        if prefix not in ("assist", "find") or not safe_goal(goal):
+    def _select(self, job, text):
+        """Parse locally first. Only explicit assistance prefixes cross the network."""
+        direct = parse(text)
+        if direct:
+            return direct
+        words = phrase(text)
+        prefix, _, goal = words.partition(" ")
+        if prefix == "run":
+            job.steps = self.workflows.lookup(text)
+            job.source = "Saved"
+            return Intent(job.steps[0])
+        if prefix != "find":
+            job.steps = local_steps(goal if prefix in ("assist", "plan") else text)
+            if job.steps:
+                job.source = "Local"
+                return Intent(job.steps[0])
+        if prefix not in ("assist", "find", "plan") or not safe_goal(goal):
             return None
         if not job.target:
             raise Unavailable("Use a supported window.")
-        valid = lambda: self._current(job)
+
+        def valid():
+            return self._current(job)
+
         if prefix == "find":
             if not self.read:
                 raise Unavailable("Enable local highlighting first.")
             items = self.desktop.visible_controls(job.target)
-            exact = [x for x in items if normalized(x["name"]) == goal]
-            if exact:
+            if any(normalized(x["name"]) == goal for x in items):
                 return Intent("highlight", goal)
             if not self.decision.labels:
                 raise Unavailable("No exact match. Decision 2 label sharing is off.")
-        elif parse(goal):
-            return parse(goal)
-        if not self.decision.enabled:
+        elif job.target.app not in ("Chrome", "Edge", "Firefox"):
+            raise Unavailable("Use a supported browser for navigation.")
+        if self.decision.enabled:
+            with self.lock:
+                if not valid():
+                    return None
+                self.phase, self.message = "checking", "Choosing with Decision 2…"
+                job.route += " · Decision 2"
+                job.source = "Decision 2"
+            if prefix == "find":
+                return Intent("highlight", self.decision.target(goal, items, valid))
+            option = self.decision.action(goal, valid, allow_plan=prefix == "plan")
+            if option != "plan":
+                return Intent(option)
+        elif prefix != "plan":
             raise Unavailable("Decision 2 is off. Use a local command.")
+        if prefix != "plan" or not self.planner:
+            raise Unavailable("Enable Helium or use steps separated by “then”.")
         with self.lock:
             if not valid():
                 return None
-            self.phase, self.message = "checking", "Choosing with Decision 2…"
-            job.route += " · Decision 2"
-        if prefix == "find":
-            return Intent("highlight", self.decision.target(goal, items, valid))
-        return Intent(self.decision.action(goal, valid))
+            job.route += " · Helium"
+            job.source = "Helium"
+            self.phase, self.message = "checking", "Planning in Antigravity…"
+        job.steps = command_planner.checked_steps(command_planner.plan(self.planner, goal, valid))
+        return Intent(job.steps[0])
 
     def propose(self, job, text):
-        with self.lock:
-            if not self._current(job):
-                self._finish(job, "Target changed. No action taken.")
-                return
-            intent = parse(text)
-        if not intent:
-            intent = self._assisted(job, text)
+        if not self._current(job):
+            self._finish(job, "Target changed. No action taken.")
+            return
+        intent = self._select(job, text)
         with self.lock:
             if not self._current(job):
                 self._finish(job, "Window changed. No action taken.")
                 return
             job.intent = intent
             if not intent:
-                self._finish(job, "No match · Use one short command.")
+                self._finish(job, "No match · Try a supported browser command.")
                 return
             self.title = intent.title
             if intent.label and not self.read:
                 self._finish(job, "Preview only · Read-only highlighting is off.")
                 return
             if not intent.label and not self.actions:
-                self._finish(job, "Preview only · No input sent.")
+                detail = " → ".join(job.steps) if len(job.steps) > 1 else "No input sent."
+                self._finish(job, "Preview only · " + detail)
                 return
             if not job.target:
                 self._finish(job, "Unsupported window. No action taken.")
@@ -255,31 +304,86 @@ class Commands:
         with self.lock:
             if not self._current(job):
                 self._finish(job, "Window changed. Try again.")
-                return
-            if intent.label:
+            elif intent.label:
                 self._finish(job, "One exact match · Read only", outline=evidence)
-                return
-            job.evidence = evidence
-            job.deadline = self.clock() + TIMEOUT
-            self.phase, self.message = "review", job.target.app + "  ·  " + job.route
+            else:
+                self._review(job, evidence)
+
+    def _review(self, job, evidence):
+        job.evidence = evidence
+        job.deadline = self.clock() + TIMEOUT
+        count = len(job.steps)
+        self.title = job.intent.title
+        if count > 1:
+            self.title = f"{job.index+1} of {count} · " + self.title
+        self.phase, self.message = "review", job.target.app + "  ·  " + job.route
 
     def approve(self, number):
         with self.lock:
             job = self.request
-            if (not job or self.phase != "review" or number != job.number or not self.actions
-                    or not job.intent or job.intent.label):
+            if (not job or self.phase not in ("review", "verify") or number != job.number
+                    or not self.actions or not job.intent or job.intent.label):
                 return False
             if not self._current(job):
                 self.cancel("Expired or changed target. No input sent.")
                 return False
+            handler = self._advance if self.phase == "verify" else self._execute
             self.phase, self.message = "running", "Rechecking " + job.target.app + "…"
-            self._spawn(job, self._execute)
+            self.panel = None
+            self._spawn(job, handler)
             return True
+
+    def _renew(self, job):
+        self.serial += 1
+        job.number = self.serial
+        job.deadline = self.clock() + TIMEOUT
 
     def _execute(self, job):
         result = self.desktop.execute(job.target, job.intent, job.evidence,
                                       lambda: self.actions and self._current(job))
-        self._finish(job, result)
+        with self.lock:
+            if job is not self.request:
+                return
+            job.sent += 1
+            if len(job.steps) < 2:
+                self._finish(job, result)
+                return
+            if not self._current(job):
+                self._finish(job, "Interrupted. Check the browser.")
+                return
+            if not job.intent.action.endswith(" tab"):
+                self._renew(job)
+                self.phase, self.title = "verify", "Check the result"
+                self.message = job.intent.title + " was sent. Continue only if it worked."
+                return
+            if not result.startswith("Verified"):
+                self._finish(job, "Tab change unverified. No retry.")
+                return
+        self._advance(job)
+
+    def _advance(self, job):
+        # The next step is only a proposal, with a new ticket and new evidence.
+        if not self._current(job):
+            self._finish(job, "Plan interrupted.")
+            return
+        final = job.index + 1 == len(job.steps)
+        intent = job.intent if final else Intent(job.steps[job.index+1])
+        evidence = self.desktop.inspect(job.target, intent)
+        if not same_context(job.evidence, evidence, job.intent.action):
+            self._finish(job, "Browser context changed. No further shortcuts.")
+            return
+        with self.lock:
+            if not self._current(job):
+                self._finish(job, "Expired or interrupted.")
+                return
+            job.confirmed += 1
+            if final:
+                self._finish(job, "All steps checked. No more input.")
+                return
+            job.index += 1
+            job.intent = intent
+            self._renew(job)
+            self._review(job, evidence)
 
     def poll(self, healthy=True):
         with self.lock:
@@ -290,14 +394,14 @@ class Commands:
                     self.cancel()
                 return
             age = self.clock() - job.started
-            if not healthy or not self._current(job) or age > 60:
+            if not healthy or not self._current(job) or age > 180:
                 self.cancel("Expired or interrupted. Try again.")
             elif self.phase == "listening" and age >= 10:
                 self.cancel("Recording limit reached. No audio submitted.")
 
     def mouse(self, x, y, left):
         with self.lock:
-            if self.panel and self.phase == "review" and left:
+            if self.panel and self.phase in ("review", "verify") and left:
                 a, b, w, h = self.panel
                 if a <= x < a+w and b <= y < b+h:
                     return

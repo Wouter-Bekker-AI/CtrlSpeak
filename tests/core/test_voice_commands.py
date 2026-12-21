@@ -223,3 +223,165 @@ def test_only_a_physical_enabled_command_key_can_be_reserved():
     assert hook(256, SimpleNamespace(vkCode=0x78, flags=0)) is True
     assert hook(256, SimpleNamespace(vkCode=0x77, flags=0)) is False
     assert suppressed == [True]
+
+
+@pytest.fixture
+def browser(rig, tmp_path):
+    from utils.command_workflows import Workflows
+    from utils.command_ai import Usage
+    rig.selected = "a"
+    rig.tabs = ("a", "b", "c")
+    rig.verified = True
+    rig.cmd.workflows = Workflows(tmp_path / "workflows.sqlite3")
+    rig.cmd.decision.usage = Usage(tmp_path / "meter.sqlite3")
+    def inspect(target, intent):
+        rig.frames += 1
+        return ("control", rig.tabs, rig.selected)
+    def execute(target, intent, evidence, valid):
+        assert valid()
+        if inspect(target, intent) != evidence:
+            raise speech.Unavailable("Browser changed.")
+        rig.calls.append(intent.action)
+        if intent.action.endswith(" tab") and rig.verified:
+            delta = 1 if intent.action == "next tab" else -1
+            rig.selected = rig.tabs[(rig.tabs.index(rig.selected)+delta) % len(rig.tabs)]
+            return "Verified · Selected the requested tab."
+        return "Shortcut sent · Effect unverified. No retry."
+    rig.cmd.desktop.inspect = inspect
+    rig.cmd.desktop.execute = execute
+    rig.cmd.configure(True, True, True, "f8")
+    def approve():
+        serial = rig.cmd.serial
+        assert rig.cmd.approve(serial)
+        rig.cmd.worker.join(3)
+        assert not rig.cmd.approve(serial)
+        assert not rig.cmd.worker.is_alive()
+    rig.approve = approve
+    return rig
+
+
+def test_run_saved_workflow_never_advances_implicitly(browser):
+    b = browser
+    b.cmd.workflows.save("reading mode", ["next tab", "zoom in", "scroll down"])
+    b.text = "Run, reading mode."
+    b.speak()
+    assert b.cmd.snapshot()["steps"] == ["next tab", "zoom in", "scroll down"]
+    assert not b.calls
+    b.approve()
+    assert b.calls == ["next tab"] and b.cmd.phase == "review"
+    assert b.selected == "b"
+    b.approve()
+    assert b.calls == ["next tab", "zoom in"] and b.cmd.phase == "verify"
+    b.approve()
+    assert b.calls == ["next tab", "zoom in"] and b.cmd.phase == "review"
+    b.approve()
+    assert b.cmd.phase == "verify"
+    b.approve()
+    assert b.calls == ["next tab", "zoom in", "scroll down"] and not b.cmd.busy()
+    assert "All steps checked" in b.cmd.message and "3/3" in b.cmd.message
+    assert "reading mode" not in repr(b.cmd.history)
+
+
+@pytest.mark.parametrize("fault", ["cancel", "timeout", "focus", "tab", "unverified", "stop", "wheel"])
+def test_partial_plan_stops_without_retry(browser, fault):
+    b = browser
+    b.text = "next tab then zoom in"
+    b.verified = fault != "unverified"
+    b.speak()
+    b.approve()
+    if fault == "cancel":
+        b.cmd.cancel()
+    if fault == "timeout":
+        b.now += 16
+    if fault == "focus":
+        b.target = None
+    if fault == "stop":
+        b.cmd.configure(False, False, False, "f8")
+    if fault == "wheel":
+        b.owner._scroll()
+    if fault == "tab":
+        b.selected = "c"
+        b.approve()
+    assert not b.cmd.approve(b.cmd.serial)
+    assert b.calls == ["next tab"] and not b.cmd.busy()
+
+
+def test_no_resume_after_manual_check_if_tab_moves(browser):
+    b = browser
+    b.text = "scroll up then zoom out"
+    b.speak()
+    b.approve()
+    assert b.cmd.phase == "verify"
+    b.selected = "c"
+    b.approve()
+    assert not b.cmd.busy() and b.calls == ["scroll up"]
+
+
+def test_ordinary_phrases_are_never_sent_to_ai(browser, monkeypatch):
+    b = browser
+    b.cmd.set_decision("mock-key-long-enough", 1, True)
+    monkeypatch.setattr(b.cmd.decision, "action", lambda *a, **k: pytest.fail("no delegation"))
+    for phrase in ["do not scroll down", "how are you", "assist don't zoom", "assist next tab",
+                   "next tab then zoom out", "plan next tab then zoom out", "run unknown"]:
+        b.text = phrase
+        b.speak()
+        b.cmd.cancel()
+    assert not b.calls and b.cmd.decision.usage.calls == 0
+    assert "mock-key" not in repr(b.cmd.snapshot())
+    b.cmd.configure(False, False, False, "f8")
+    assert not b.cmd.decision.enabled and not b.cmd.decision.labels
+
+
+def test_decision_chooses_label_but_cannot_click(browser, monkeypatch):
+    b = browser
+    b.cmd.set_decision("mock-key-long-enough", 1, True)
+    b.cmd.desktop.visible_controls = lambda _: [dict(name="Search", rect=[1, 1, 20, 20])]
+    def inspect(t, intent):
+        assert intent.label == "Search"
+        return [1, 1, 20, 20]
+    b.cmd.desktop.inspect = inspect
+    monkeypatch.setattr(b.cmd.decision, "target", lambda *a: "Search")
+    b.text = "find lookup"
+    b.speak()
+    assert b.cmd.rect == [1, 1, 20, 20] and not b.calls
+    assert not b.cmd.approve(b.cmd.serial)
+
+
+def test_opt_in_planning_route(browser, monkeypatch):
+    b = browser
+    b.cmd.set_decision("mock-key-long-enough", 1, False)
+    monkeypatch.setattr(voice.command_planner, "executable", lambda: "test-cli")
+    b.cmd.set_planner("test-cli")
+    stages = []
+    def decide(goal, valid, allow_plan):
+        assert valid() and allow_plan
+        stages.append("first")
+        return "plan"
+    def plan(binary, goal, valid):
+        assert binary == "test-cli" and valid() and goal == "the next tab with larger text"
+        stages.append("second")
+        return ["next tab", "zoom in"]
+    monkeypatch.setattr(b.cmd.decision, "action", decide)
+    monkeypatch.setattr(voice.command_planner, "plan", plan)
+    b.text = "Plan, the next tab with larger text."
+    b.speak()
+    assert stages == ["first", "second"] and b.cmd.phase == "review" and not b.calls
+    b.approve()
+    assert b.calls == ["next tab"]
+    b.cmd.cancel()
+    assert not b.cmd.approve(b.cmd.serial)
+    b.cmd.configure(False, False, False, "f8")
+    assert not b.cmd.planner
+
+
+def test_ai_failure_cannot_upgrade_to_another_provider(browser, monkeypatch):
+    b = browser
+    b.cmd.set_decision("mock-key-long-enough", 1, False)
+    b.cmd.planner = "fake"
+    def refuse(*args, **kwargs):
+        raise speech.Unavailable("No safe match.")
+    monkeypatch.setattr(b.cmd.decision, "action", refuse)
+    monkeypatch.setattr(voice.command_planner, "plan", lambda *a: pytest.fail("no fallback"))
+    b.text = "Plan my reading view"
+    b.speak()
+    assert not b.calls and not b.cmd.busy() and b.cmd.message == "No safe match."

@@ -17,7 +17,8 @@ MAX_WORKFLOWS = 32
 def phrase(text):
     if not isinstance(text, str) or len(text) > 200 or any(ord(c) < 32 for c in text):
         return ""
-    return re.sub(r"[.!?]$", "", normalized(text))
+    words = re.sub(r"[.!?]$", "", normalized(text))
+    return re.sub(r"^(run|plan|assist|find), ", r"\1 ", words)
 
 
 def name_of(value):

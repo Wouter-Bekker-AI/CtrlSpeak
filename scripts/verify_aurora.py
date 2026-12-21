@@ -290,6 +290,21 @@ def main() -> int:
                         name = f"{page.lower()}-{width}x{height}.png"
                         assert frame.save(str(output / name)), f"Unable to save {name}"
                         screenshot_names.append(name)
+                from PySide6.QtCore import QObject
+                window.setProperty("currentPage", "Commands")
+                QTest.qWait(90)
+                commands = window.findChild(QObject, "commandsView")
+                assert commands is not None
+                for section, tab_name in enumerate(("workflows", "google", "activity"), start=1):
+                    assert commands.setProperty("section", section)
+                    QTest.qWait(95)
+                    frame = window.grabWindow()
+                    assert not frame.isNull()
+                    if output:
+                        name = f"commands-{tab_name}-{width}x{height}.png"
+                        assert frame.save(str(output / name))
+                        screenshot_names.append(name)
+                assert commands.setProperty("section", 0)
                 actual_sizes.append([window.width(), window.height()])
 
             from PySide6.QtCore import QObject
@@ -301,6 +316,8 @@ def main() -> int:
             assert field is not None and field.setProperty("text", "Could you switch to the next tab?")
             QTest.qWait(80)
             assert owner.bridge.state["commandPreview"] == "Next tab"
+            assert field.setProperty("text", "next tab then zoom in")
+            assert owner.bridge.state["commandPreview"] == "Next tab → Zoom in"
             assert field.setProperty("text", "do not scroll down")
             assert owner.bridge.state["commandPreview"].startswith("No match")
             fixture = dict(number=42, phase="review", title="Next tab", message="Chrome · Local Whisper",
@@ -311,7 +328,16 @@ def main() -> int:
                 QTest.qWait(140)
                 assert not dry.panel.grabWindow().isNull()
                 assert dry.panel.flags() & Qt.WindowDoesNotAcceptFocus
-                fixture.update(phase="result", rect=[80, 80, 180, 40])
+                fixture.update(steps=["next tab", "zoom in", "scroll down"], title="1 of 3 · Next tab")
+                dry.refresh()
+                QTest.qWait(110)
+                assert not dry.panel.grabWindow().isNull()
+                if output:
+                    assert dry.panel.grabWindow().save(str(output / "plan-review.png"))
+                fixture.update(phase="verify", title="Check the result")
+                dry.refresh()
+                assert dry.panel.rootObject().property("checking")
+                fixture.update(phase="result", steps=[], rect=[80, 80, 180, 40])
                 dry.refresh()
                 assert dry.outline.flags() & Qt.WindowTransparentForInput
             finally:

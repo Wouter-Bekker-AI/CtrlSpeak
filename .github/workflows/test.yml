@@ -131,17 +131,19 @@ jobs:
           bundle = CArchiveReader(str(binary))
           embedded = {name.replace('\\', '/') for name in bundle.toc}
           for filename in ('ui/aurora/CommandsPage.qml', 'ui/aurora/CommandPanel.qml',
-                           'ui/aurora/CommandHighlight.qml', 'assets/aurora/commands.svg'):
+                           'ui/aurora/CommandHighlight.qml', 'assets/aurora/commands.svg',
+                           'ui/aurora/WorkflowEditor.qml', 'ui/aurora/GooglePanel.qml'):
               assert filename in embedded, filename
           modules = bundle.open_embedded_archive('PYZ.pyz')
-          for module in ('utils.voice_commands', 'utils.command_panel', 'utils.command_intents', 'utils.command_desktop'):
+          for module in ('utils.voice_commands', 'utils.command_panel', 'utils.command_intents', 'utils.command_desktop',
+                         'utils.command_workflows', 'utils.command_ai', 'utils.command_planner'):
               assert module in modules.toc, module
           with binary.open('rb') as stream:
               checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
           print('Verified candidate', binary.name, APP_VERSION, os.environ['GITHUB_SHA'], checksum)
           (binary.parent / 'SHA256SUMS').write_text(f'{checksum}  {binary.name}\n', encoding='ascii', newline='\n')
           (binary.parent / 'REVISION.txt').write_text(os.environ['GITHUB_SHA'] + '\n', encoding='ascii')
-          for doc in ('V0.12.0_COMMANDS.md', 'COMMAND_ROADMAP.md'):
+          for doc in ('V0.15.0_COMMANDS.md', 'COMMAND_ROADMAP.md'):
               shutil.copyfile(Path('docs') / doc, binary.parent / doc)
           PY
         timeout-minutes: 4
@@ -150,16 +152,16 @@ jobs:
         if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-')
         uses: actions/upload-artifact@v4
         with:
-          name: CtrlSpeak-candidate-${{ runner.os }}-x64
+          name: CtrlSpeak-0.15.0-preview-${{ runner.os }}-x64
           path: |
             dist/CtrlSpeak*
             dist/ctrlspeak-candidate-health.json
             dist/SHA256SUMS
             dist/REVISION.txt
-            dist/V0.12.0_COMMANDS.md
+            dist/V0.15.0_COMMANDS.md
             dist/COMMAND_ROADMAP.md
           if-no-files-found: error
-          retention-days: ${{ github.ref_name == 'codex/aurora-glass-commands-v012' && 30 || 3 }}
+          retention-days: ${{ (github.ref_name == 'codex/aurora-glass-commands-v012' || github.ref_name == 'codex/aurora-glass-workflows-v015') && 30 || 3 }}
 
       - name: Check diff whitespace
         run: git diff --check

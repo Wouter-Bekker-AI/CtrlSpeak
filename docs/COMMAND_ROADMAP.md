@@ -27,4 +27,4 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 
 Try 50 valid commands and 50 unrelated or ambiguous phrases, including negation. Aim for at least 48 correct valid previews and zero unsafe proposals. Test microphone accuracy separately from deterministic grammar. Exercise approval expiry, a changed target, duplicate approvals, input takeover, sleep, worker failure, protected fields and failed verification. Track median and 95th percentile time to verified outcomes. Prefer no action to a guessed target. Keep the signed stable installer independent of preview downloads.
 
-The 0.10 and 0.11 milestones are development stages within the 0.12 candidate. Subsequent versions are proposals.
+Versions 0.10 and 0.11 were development stages in the 0.12 preview. The [0.15 preview](V0.15.0_COMMANDS.md) includes the 0.13 selector and 0.14 editor. It introduces explicit remote assistance permissions, with all action authorization on the client. Voice execution stays within six reviewed navigation operations. Versions 0.16 and 1.0 remain proposals.

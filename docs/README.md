@@ -6,7 +6,7 @@ verified at that version, not instructions to redeploy those versions.
 
 | Need | Guide |
 | --- | --- |
-| Voice commands and the staged roadmap | [Commands](V0.12.0_COMMANDS.md) · [Roadmap](COMMAND_ROADMAP.md) |
+| Voice commands and the staged roadmap | [Commands](V0.15.0_COMMANDS.md) · [Roadmap](COMMAND_ROADMAP.md) |
 | Install, choose a backend or start dictating | [Project README](../README.md) |
 | Shortcuts, mic feedback, Live safety, text recovery or corrections | [Desktop workflow](user_flow.md) |
 | Integrate a client with the gateway or worker | [API contract](API.md) |
