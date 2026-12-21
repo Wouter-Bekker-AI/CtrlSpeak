@@ -136,7 +136,7 @@ jobs:
               assert filename in embedded, filename
           modules = bundle.open_embedded_archive('PYZ.pyz')
           for module in ('utils.voice_commands', 'utils.command_panel', 'utils.command_intents', 'utils.command_desktop',
-                         'utils.command_workflows', 'utils.command_ai', 'utils.command_planner'):
+                         'utils.command_workflows', 'utils.command_ai', 'utils.command_planner', 'utils.restore_090'):
               assert module in modules.toc, module
           with binary.open('rb') as stream:
               checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -148,11 +148,16 @@ jobs:
           PY
         timeout-minutes: 4
 
+      - name: Restore a disposable copy through the Updates page
+        if: matrix.python-version == '3.12' && github.ref_name == 'codex/aurora-glass-workflows-v015'
+        run: python scripts/verify_restore_090.py --candidate dist/${{ runner.os == 'Windows' && 'CtrlSpeak.exe' || 'CtrlSpeak' }}
+        timeout-minutes: 8
+
       - name: Keep Aurora candidate verification artifacts
         if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-')
         uses: actions/upload-artifact@v4
         with:
-          name: CtrlSpeak-0.15.0-preview-${{ runner.os }}-x64
+          name: CtrlSpeak-0.15.0-candidate-${{ runner.os }}-x64
           path: |
             dist/CtrlSpeak*
             dist/ctrlspeak-candidate-health.json

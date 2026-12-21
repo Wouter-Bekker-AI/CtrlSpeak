@@ -4,12 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
-## 0.15.0 — candidate
+## 0.15.0 — 2026-12-21
 
 - Added optional, session-only Decision 2 routing with a local usage meter and a separate permission for control labels (0.13).
 - Added personal voice shortcuts, saved workflows and local practice on Windows and Linux (0.14).
 - Added bounded browser plans, individual review, tab checks, manual confirmation of scroll and zoom, and optional planning through the official Antigravity CLI (0.15).
-- See the [setup and verification guide](docs/V0.15.0_COMMANDS.md). No change to the stable update channel.
+- Install in place through Updates. Choose Roll back to 0.9.0 to restore that signed desktop release while keeping settings and models.
+- See the [setup and verification guide](docs/V0.15.0_COMMANDS.md).
 
 ## 0.12.0 — candidate
 

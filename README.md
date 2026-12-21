@@ -1,6 +1,6 @@
 # CtrlSpeak v0.15.0 · Aurora Glass
 
-**Development candidate.** Try [Commands](docs/V0.15.0_COMMANDS.md) in a separate folder. Build voice shortcuts and rehearse plans locally. Windows supports individually reviewed browser steps, read-only highlighting and optional Google assistance. See the [roadmap](docs/COMMAND_ROADMAP.md). The stable release links below continue to serve the published channel.
+**[Commands](docs/V0.15.0_COMMANDS.md) is optional.** Build voice shortcuts and rehearse plans locally. Windows supports individually reviewed browser steps, read-only highlighting and optional Google assistance. See the [roadmap](docs/COMMAND_ROADMAP.md).
 
 CtrlSpeak records speech and inserts the transcript into the active text field.
 Use it on Windows or an Ubuntu **X11/Xorg** desktop, with local Whisper or a
@@ -8,9 +8,9 @@ configured CtrlSpeak gateway. **Aurora Glass** brings a light control centre,
 an animated shortcut guide and matching recording overlays. Your existing
 shortcuts, settings and provider preferences carry over.
 
-Already on 0.8.8? Choose **Check for updates** in the tray. Qt is included
-in the download. A full download still uses the normal in-place updater.
-[0.9.0 release notes](docs/V0.9.0_RELEASE.md) · [Previous release](docs/V0.8.8_RELEASE.md)
+In **Updates**, choose **Check for updates → Download update → Install and restart**.
+To return to 0.9.0 from 0.15.0, choose **Roll back to 0.9.0 → Restart with 0.9.0**.
+[0.15.0 release notes](docs/release-notes/v0.15.0.md) · [Previous release](docs/V0.9.0_RELEASE.md)
 
 [Actual Capture screenshot](docs/design/v0.9.0-aurora-glass/capture.png) ·
 [Actual Guide screenshot](docs/design/v0.9.0-aurora-glass/guide.png)

@@ -20,7 +20,7 @@ SettingsScroll {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 4
-                SettingsHeading { text: "Always moving forward"; font.pixelSize: 23 }
+                SettingsHeading { text: "Software updates"; font.pixelSize: 23 }
                 SettingsText { text: "CtrlSpeak " + page.value("version", "") + " · stable channel" }
             }
         }
@@ -53,7 +53,7 @@ SettingsScroll {
             }
             GlassButton {
                 objectName: "installUpdateButton"
-                text: "Install and restart"
+                text: page.value("updateRestoring", false) ? "Restart with 0.9.0" : "Install and restart"
                 primary: true
                 visible: page.value("updateCanInstall", false)
                 enabled: page.value("updateCanInstall", false) && !screen.busy
@@ -76,6 +76,12 @@ SettingsScroll {
                 onClicked: page.backend.action("viewRelease")
             }
             GlassButton { text: "Copy diagnostics"; onClicked: page.backend.action("copyUpdateDiagnostics") }
+            GlassButton {
+                objectName: "restore090Button"
+                text: "Roll back to 0.9.0"
+                visible: page.value("updateCanRestore", false)
+                onClicked: page.backend.action("restore090")
+            }
         }
     }
     SettingsCard {

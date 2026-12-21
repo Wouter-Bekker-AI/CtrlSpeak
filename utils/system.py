@@ -2668,6 +2668,7 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
         metavar="TRANSACTION",
         help=argparse.SUPPRESS,
     )
+    parser.add_argument("--restore-090", metavar="TRANSACTION", help=argparse.SUPPRESS)
     parser.add_argument(
         "--post-update",
         metavar="TRANSACTION_ID",
