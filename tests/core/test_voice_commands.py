@@ -210,6 +210,23 @@ def test_dispatch_rechecks_selected_tab_and_verifies_effect(monkeypatch):
     assert message.startswith("Verified") and sent == [(17,9)]
 
 
+def test_slow_recheck_cannot_use_expired_consent(browser, monkeypatch):
+    b = browser
+    b.text = "next tab then zoom in"
+    b.speak()
+    assert b.cmd.phase == "review"
+    b.cmd.desktop.execute = desktop.execute
+
+    def slow_inspection(*_):
+        b.now += voice.TIMEOUT + .1
+        return b.cmd.request.evidence
+
+    monkeypatch.setattr(desktop, "inspect", slow_inspection)
+    monkeypatch.setattr(desktop, "_send", lambda *args: b.calls.append("unexpected"))
+    b.approve()
+    assert not b.calls and not b.cmd.busy()
+
+
 def test_only_a_physical_enabled_command_key_can_be_reserved():
     from utils.hotkeys import create_global_listener
     suppressed = []

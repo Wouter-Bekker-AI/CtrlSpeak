@@ -11,6 +11,10 @@ import sys
 
 from utils.command_intents import Unavailable, normalized
 
+# A cold PowerShell and UI Automation startup can exceed six seconds on
+# constrained Windows desktops. This only bounds the read. It never extends
+# consent, which is checked again after the read and immediately at dispatch.
+INSPECTION_TIMEOUT = 18
 BROWSERS = {"chrome.exe": "Chrome", "msedge.exe": "Edge", "firefox.exe": "Firefox"}
 APPS = {**BROWSERS, "notepad.exe": "Notepad", "calculatorapp.exe": "Calculator"}
 SHORTCUTS = {
@@ -146,7 +150,7 @@ def probe(target, labels):
     env["PSModulePath"] = str(exe.parent / "Modules")
     try:
         out = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Mta", "-Command", prelude + _PROBE],
-                             stdin=subprocess.DEVNULL, capture_output=True, timeout=6, env=env,
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=INSPECTION_TIMEOUT, env=env,
                              cwd=exe.parent, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
         return json.loads(out.stdout.decode("utf-8-sig"))
     except (ValueError, OSError, subprocess.SubprocessError):
@@ -212,7 +216,7 @@ def _send(keys, valid):
 
 def execute(target, intent, evidence, valid):
     if (intent.label or intent.action not in SHORTCUTS or not valid()
-            or inspect(target, intent) != evidence):
+            or inspect(target, intent) != evidence or not valid()):
         raise Unavailable("Browser or tab changed. No shortcut sent.")
     _send(SHORTCUTS[intent.action], valid)
     if intent.action.endswith(" tab"):
