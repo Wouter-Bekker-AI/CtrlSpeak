@@ -1,0 +1,24 @@
+name: Windows F8 and hands-free offline worker fallback
+on:
+  push:
+    branches: ["codex/verify-speech-0157"]
+permissions:
+  contents: read
+jobs:
+  offline-routing:
+    runs-on: windows-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install -r requirements.txt fastapi==0.139.0 httpx==0.28.1 python-multipart==0.0.32 pytest==8.4.2
+      - name: Save a synthetic key in the test profile, restart, use F8 and hands-free, remove it
+        env:
+          QT_QUICK_BACKEND: software
+        run: python scripts/test_windows_fallback.py
