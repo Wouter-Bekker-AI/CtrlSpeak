@@ -8,6 +8,7 @@ import threading
 import time
 
 from utils import command_planner
+from utils.screen_assistant import ScreenAssistant
 from utils.command_ai import Decision, safe_goal
 from utils.command_intents import Intent, Unavailable, normalized, parse, recognize
 from utils.config_paths import get_logger
@@ -27,6 +28,8 @@ class Request:
     cancelled: threading.Event = field(default_factory=threading.Event)
     released: float = 0
     deadline: float = 0
+    choices: tuple = ()
+    delivered: tuple | None = None
     intent: object = None
     evidence: object = None
     route: str = ""
@@ -52,6 +55,8 @@ class Commands:
         self.lock = threading.RLock()
         self.workflows = Workflows()
         self.decision = Decision()
+        self.assistant = ScreenAssistant(self)
+        self.listen_after = self.level = 0.
         self.planner = ""
         self.enabled = self.actions = self.read = False
         self.key = "f8"
@@ -84,6 +89,7 @@ class Commands:
             self.rect = self.panel = None
             self.until = 0
             if not self.enabled:
+                self.assistant.off()
                 self.history.clear()
                 self.decision.configure("", 1, False)
                 self.planner = ""
@@ -93,6 +99,8 @@ class Commands:
             if key != "" and (not self.enabled or self.busy()):
                 raise Unavailable("Enable Commands and finish any current request first.")
             self.cancel()
+            if key == "":
+                self.assistant.vision = False
             self.decision.configure(key.strip() if key is not None else None, cap, labels,
                                     remember=remember)
 
@@ -110,6 +118,8 @@ class Commands:
             return dict(enabled=self.enabled, actions=self.actions, read=self.read, key=self.key,
                         phase=self.phase, title=self.title, message=self.message,
                         ai=self.decision.public(), helium=bool(self.planner),
+                        assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
+                        choices=[h.caption for h in job.choices] if job else [],
                         number=self.serial, busy=self.busy(), history=list(self.history),
                         steps=list(job.steps) if job else [], index=job.index if job else 0,
                         source=job.source if job else "",
@@ -121,6 +131,7 @@ class Commands:
             if job is not self.request:
                 return
             self.request = None
+            self.listen_after = self.clock() + .45
             self.rect, self.panel = outline, None
             self.outline_target = job.target
             self.phase, self.message = "result", message
@@ -135,10 +146,11 @@ class Commands:
                                          app=job.target.app if job.target else ""))
             # Keep spoken control labels out of the history and logs.
             if not job.intent or job.intent.label:
-                self.title = "Highlight" if job.intent else "Command"
+                self.title = job.intent.action.capitalize() if job.intent else "Command"
 
     def cancel(self, message="Cancelled"):
         with self.lock:
+            self.assistant.live = False
             job = self.request
             if not job:
                 self.until = 0
@@ -146,7 +158,7 @@ class Commands:
                 return False
             job.cancelled.set()
             job.stop.set()
-            if self.phase == "running":
+            if self.phase in ("running", "aiming"):
                 message = "Stopped · Check the browser before trying again."
             self._finish(job, message)
             return True
@@ -168,7 +180,7 @@ class Commands:
             log.warning("Command worker stopped [%s]", type(error).__name__)
             self._finish(job, "Command interrupted. Check the microphone, provider or browser.")
 
-    def start(self):
+    def start(self, *, continuing=False):
         with self.lock:
             if not self.enabled or self.busy() or not self.host.client_enabled:
                 return False
@@ -176,7 +188,10 @@ class Commands:
             job = self.request = Request(self.serial, self.clock(), self.desktop.foreground())
             self.rect = self.panel = None
             self.phase, self.title = "listening", "Listening for a command"
-            self.message = "Release " + self.key.upper() + " to preview  ·  Esc cancels"
+            if self.assistant.enabled:
+                self.message = "Hands-free · Esc pauses" if continuing else "Release to act · Tap for hands-free"
+            else:
+                self.message = "Release " + self.key.upper() + " to preview  ·  Esc cancels"
             self._spawn(job, self._listen)
             return True
 
@@ -185,6 +200,11 @@ class Commands:
             job = self.request
             if job and self.phase == "listening":
                 job.released = self.clock()
+                if self.assistant.enabled and job.released - job.started < .23:
+                    job.released = 0
+                    self.assistant.live = True
+                    self.message = "Hands-free · Esc pauses"
+                    return
                 if job.released - job.started < .2 or job.released - job.started > 10:
                     self.cancel("Hold the key for 0.2 to 10 seconds.")
                     return
@@ -198,7 +218,26 @@ class Commands:
                 return
             self.host._set_pyaudio_capture_pending(True)
             try:
-                self.host.record_audio(path, job.stop)
+                if self.assistant.enabled:
+                    from utils.freefall.vad import EnergyVAD
+                    vad = EnergyVAD(rate=self.host.RATE, max_utterance_s=12)
+
+                    def endpoint(chunk):
+                        from utils.freefall.vad import rms_dbfs
+                        self.level = min(1., max(0., (rms_dbfs(chunk)+52)/40))
+                        if self.assistant.live and not job.stop.is_set():
+                            for event in vad.feed(chunk, emit_speech=False):
+                                if event.kind == "end":
+                                    with self.lock:
+                                        if self._current(job):
+                                            job.released = self.clock()
+                                            self.phase, self.title, self.message = "recognizing", "Understanding", "Esc pauses"
+                                            return event.pcm
+                        return None
+
+                    self.host.record_audio(path, job.stop, endpoint=endpoint)
+                else:
+                    self.host.record_audio(path, job.stop)
             finally:
                 self.host._set_pyaudio_capture_pending(False)
             if job.cancelled.is_set() or not job.released:
@@ -280,6 +319,8 @@ class Commands:
         if not self._current(job):
             self._finish(job, "Target changed. No action taken.")
             return
+        if self.assistant.handle(job, text):
+            return
         intent = self._select(job, text)
         with self.lock:
             if not self._current(job):
@@ -302,6 +343,10 @@ class Commands:
                 return
             self.phase, self.message = "checking", "Checking " + job.target.app + " locally…"
         evidence = self.desktop.inspect(job.target, intent)
+        if self.assistant.enabled and not intent.label and not job.steps:
+            job.evidence = evidence
+            self._execute(job)
+            return
         with self.lock:
             if not self._current(job):
                 self._finish(job, "Window changed. Try again.")
@@ -394,15 +439,23 @@ class Commands:
                                   self.desktop.foreground() != self.outline_target):
                     self.cancel()
                 return
+            if job.delivered:
+                return
             age = self.clock() - job.started
             if not healthy or not self._current(job) or age > 180:
                 self.cancel("Expired or interrupted. Try again.")
-            elif self.phase == "listening" and age >= 10:
+            elif self.phase == "listening" and self.assistant.live and age >= 90:
+                self.cancel("Hands-free paused after inactivity.")
+            elif self.phase == "listening" and not self.assistant.live and age >= 10:
                 self.cancel("Recording limit reached. No audio submitted.")
 
     def mouse(self, x, y, left):
         with self.lock:
-            if self.panel and self.phase in ("review", "verify") and left:
+            if self.request and self.request.delivered and left:
+                a,b = self.request.delivered
+                if abs(a-x) <= 2 and abs(b-y) <= 2:
+                    return
+            if self.panel and self.phase in ("review", "verify", "choose") and left:
                 a, b, w, h = self.panel
                 if a <= x < a+w and b <= y < b+h:
                     return

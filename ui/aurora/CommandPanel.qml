@@ -10,6 +10,7 @@ Rectangle {
     readonly property bool reviewing: info.phase === "review" || checking
     signal approve(int number)
     signal dismiss()
+    signal choose(int number, int index)
     color: "#FAFCFF"
     border.width: 2; border.color: "#9AB8FA"; radius: 19
     ColumnLayout {
@@ -28,6 +29,18 @@ Rectangle {
             text: (panel.info.steps || []).map((v,i) => (i+1) + ". " + v).join("   →   ")
             textFormat: Text.PlainText; wrapMode: Text.Wrap; font.pixelSize: 13
             color: Theme.accent; Layout.fillWidth: true
+        }
+        Repeater {
+            model: panel.info.choices || []
+            GlassButton {
+                required property int index
+                required property string modelData
+                property int ticket: -1
+                Layout.fillWidth: true
+                text: (panel.info.choices.length === 1 ? "Click   " : (index + 1) + "    ") + modelData
+                onPressed: ticket = panel.info.number
+                onClicked: panel.choose(ticket, index)
+            }
         }
         RowLayout {
             Layout.fillWidth: true
