@@ -115,7 +115,7 @@ def _verify_startup(output: Path | None) -> dict:
 
 def verify_workflow_editor(owner, profile):
     """Exercise real QML delegates, including destruction during a confirmed delete."""
-    from PySide6.QtCore import QMetaObject, QObject, QPointF
+    from PySide6.QtCore import QObject, QPointF, Qt
     from PySide6.QtTest import QTest
     from utils.command_workflows import Workflows
 
@@ -135,9 +135,7 @@ def verify_workflow_editor(owner, profile):
         assert item is not None and item.isEnabled(), label
         position = item.mapToScene(QPointF(item.width()/2, item.height()/2)).toPoint()
         assert 0 <= position.x() < window.width() and 0 <= position.y() < window.height(), (label, position)
-        # Offscreen QPA can expose a display smaller than this test's desktop.
-        # Activate the real Qt button as in verify_google_windows, without an OS pointer.
-        assert QMetaObject.invokeMethod(item, "click"), label
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, position)
         QTest.qWait(100)
 
     # Permit only local workflow edits against a throwaway database. No polling

@@ -14,6 +14,7 @@ ScrollView {
     readonly property bool armed: c.enabled === true
     readonly property var keys: ["F8", "F9", "F10"]
     clip: true
+    implicitWidth: 0
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
     function configure(enabled, actions, read, key) {
@@ -26,6 +27,7 @@ ScrollView {
         RowLayout {
             Layout.fillWidth: true
             ColumnLayout {
+                Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1
                 spacing: 4
                 Label { text: "Voice commands"; font.pixelSize: 27; font.bold: true; color: Theme.text }
                 Label {
@@ -37,7 +39,6 @@ ScrollView {
                     color: Theme.muted; wrapMode: Text.Wrap; font.pixelSize: 13
                 }
             }
-            Item { Layout.fillWidth: true }
             GlassButton {
                 objectName: "toggleCommands"; visible: !page.assistant
                 text: page.armed ? "Turn off" : "Enable this session"
@@ -95,7 +96,7 @@ ScrollView {
             Layout.fillWidth: true; visible: page.section === 2; backend: page.backend
         }
         WorkflowEditor {
-            Layout.fillWidth: true; visible: page.section === 1; backend: page.backend
+            Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.maximumWidth: page.availableWidth - 12; visible: page.section === 1; backend: page.backend
             onPractice: phrase => { page.section = 0; sample.text = ""; sample.text = phrase; sample.forceActiveFocus() }
         }
         GlassCard {
