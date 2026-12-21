@@ -108,11 +108,16 @@ def verify(root):
     QTest.qWait(600)
     point("click on the YouTube tab")
     assert tabs.currentIndex() == 1
+    point("click the Project Timber tab")
+    assert tabs.currentIndex() == 0
     speak("Click the YouTube tab then click Violet Observatory", "Click sent · Native button")
     QTest.qWait(200)
     assert counts == [1]
     speak("go to property 24 tab")
     assert tabs.currentIndex() == 2 and counts == [1]
+    speak("Go back to the tab I was using")
+    assert tabs.currentIndex() == 1
+    speak("Go to Property 24 tab")
     speak("Show numbers", "Say", pointer=False)
     assert overlay.numbers and all(v.isVisible() for v in overlay.numbers.values())
     pick = next(i for i, (hit, _, _) in enumerate(cmd.assistant.badges, 1)
@@ -166,10 +171,50 @@ def verify(root):
     assert edits == ["Shipping"]
     speak("Click the Daily digest checkbox")
     assert digest.isChecked()
+    speak("Click that again")
+    assert not digest.isChecked()
     speak("Minimize Lunar Ledger", pointer=False)
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
     assert not tabs.isMinimized()
+    other.setWindowTitle("CtrlSpeak 0.15.8 · Aurora Glass")
+    speak("Minimize the Control Speak window", pointer=False)
+    assert other.isMinimized()
+    speak("Restore it", pointer=False)
+    assert not other.isMinimized()
+    other.activateWindow()
+    QTest.qWait(300)
+    from PySide6.QtWidgets import QListWidget, QSlider
+    results = QListWidget()
+    results.addItems(["Blue mountain", "Quiet forest", "Yellow field"])
+    results.setAccessibleName("Search results")
+    other_layout.addWidget(results)
+    slider = QSlider()
+    slider.setAccessibleName("Audio level")
+    other_layout.addWidget(slider)
+    zoom = QPushButton("Zoom in")
+    zoom.clicked.connect(lambda: edits.append("zoom"))
+    other_layout.addWidget(zoom)
+    other.resize(460, 540)
+    QTest.qWait(400)
+    rows = run(win.elements, desktop.foreground())
+    print("Expanded UIA", [(h.name, h.role, h.actions, h.parent) for h in rows], flush=True)
+    assert any(h.role == "slider" and "adjust" in h.actions for h in rows)
+    speak("Click the second result", ("Verified", "Click sent", "Activation sent"))
+    assert results.currentRow() == 1
+    import json
+    def decide(key, body):
+        choices = json.loads(body)["questions"]["match"]["criteria"]
+        choice = next(k for k, value in choices.items() if "Zoom in" in value)
+        return {"usage": {"total_input_tokens": 96}, "answers": {
+            "match": {"type": "choice", "confidence": .98, "choice": choice,
+                      "probabilities": {k: float(k == choice) for k in choices}},
+            "risk": {"type": "noul", "noul": .01}}}
+    cmd.set_decision("AIza" + "x"*35, 1, True)
+    with patch("utils.command_ai._post", decide):
+        speak("Click the button that makes the text bigger", "Click sent")
+    assert edits == ["Shipping", "zoom"] and "Decision 2" in cmd.history[0]["route"]
+    cmd.set_decision("", 1, False)
     other.close()
     QTest.qWait(150)
 

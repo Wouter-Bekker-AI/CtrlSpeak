@@ -52,7 +52,9 @@ def _words(text):
     if not isinstance(text, str) or len(text) > 260 or any(ord(x) < 32 for x in text):
         return ""
     clean = normalized(re.sub(r"[,;]+", " ", text)).strip(" .!?").removesuffix(" please")
-    return _PREFIX.sub("", clean)
+    clean = re.sub(r"^(?:i (?:want|need) you to|would you mind|please could you) ", "", clean)
+    clean = re.sub(r"^(?:okay |ok )?(?:could|can|would|will) you (?:please )?", "", clean)
+    return _PREFIX.sub("", clean).strip()
 
 
 def _screen(value):
@@ -101,6 +103,9 @@ def window_command(text):
     words = _words(text)
     if not words or _BLOCK.search(words):
         return None
+    resize = re.fullmatch(r"(?:make|resize) (.+?) (?:a little |a bit |slightly |somewhat )?(bigger|larger|wider|smaller|narrower)", words)
+    if resize:
+        return WindowCommand("resize", _scope(resize[1]), placement=resize[2])
     m = _WINDOW.fullmatch(words)
     if not m:
         return None
@@ -153,6 +158,8 @@ def scoped_control(text):
     match = re.fullmatch(r"(.+?) in (.+)", words)
     if not match:
         match = re.fullmatch(r"(.+? .+?) on (.+ (?:window|app|application))", words)
+    if match and re.fullmatch(r"(?:the )?(?:top|bottom)[ -](?:right|left)(?: corner)?", match[2]):
+        return text, None
     if match and not match[1].endswith("sign"):
         scope = _scope(match[2] + suffix)
         if scope.name == "browser" and not scope.screen:

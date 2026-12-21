@@ -15,12 +15,18 @@ for tens in ("twenty", "thirty", "forty"):
 
 def command(text, active):
     words = normalized(text).strip(" .!?").removeprefix("please ")
+    if words in ("next numbers", "more numbers", "next page of numbers") or active and words == "next page":
+        return "next"
+    if words in ("previous numbers", "previous page of numbers") or active and words == "previous page":
+        return "previous"
     if re.fullmatch(r"(?:show|display) (?:the )?(?:numbers|numbered controls)", words):
         return "show"
     if re.fullmatch(r"(?:hide|clear|dismiss) (?:the )?numbers", words):
         return "hide"
     m = re.fullmatch(r"(?:click|choose|press|select|pick)(?: on)? (?:the )?(number |#)?(.*)", words)
     if not m:
+        if active and (words in WORDS or words.isdigit() or words.startswith("number ")):
+            return command("click " + words, True)
         return None
     value = m[2].replace("-", " ")
     if not m[1] and not active:
@@ -34,8 +40,20 @@ def command(text, active):
     return index if 0 < index <= LIMIT else 0
 
 
-def layout(items, work, scale=1.0):
+def layout(items, work, scale=1.0, *, all_pages=False):
     """Place badges beside controls first. Only badge positions reach Qt."""
+    if all_pages:
+        # Keep displaced controls for later pages, including overlapping centres.
+        remaining = sorted(items, key=lambda h: (h.rect[1], h.rect[0]))
+        pages = []
+        while remaining:
+            page = layout(remaining, work, scale)
+            if not page:
+                break
+            pages.append(tuple(page))
+            used = {id(h) for h, _, _ in page}
+            remaining = [h for h in remaining if id(h) not in used]
+        return pages
     left, top, right, bottom = work
     half = round(14 * scale)
     pad = half + round(2 * scale)

@@ -25,7 +25,7 @@ from utils.command_intents import Unavailable
 from utils.keyboard_guide import KEY_LABELS, build_lesson, effective_keys
 from utils.languages import WHISPER_LANGUAGES
 from utils.transcription_backend import (
-    ApiTranscriptionClient, BackendConfig, forget_openai_api_key, get_backend_config,
+    ApiTranscriptionClient, BackendConfig, CHAINS, route_providers, forget_openai_api_key, get_backend_config,
     get_backend_status, get_runtime_backend_config, get_session_openai_api_key,
     persist_openai_api_key, save_backend_config, secure_storage_available,
 )
@@ -45,12 +45,6 @@ STRATEGIES = {
     "server-default": "Gateway default", "ubuntu-gpu-preferred": "GPU preferred",
     "openai-preferred": "OpenAI preferred", "ubuntu-gpu-only": "GPU only",
     "openai-only": "OpenAI only", "gateway-tiny-only": "Gateway tiny only",
-}
-CHAINS = {
-    "ubuntu-gpu-preferred": ["ubuntu-gpu-large-v3-turbo", "openai-gpt-transcribe", "gateway-tiny"],
-    "openai-preferred": ["openai-gpt-transcribe", "ubuntu-gpu-large-v3-turbo", "gateway-tiny"],
-    "ubuntu-gpu-only": ["ubuntu-gpu-large-v3-turbo"],
-    "openai-only": ["openai-gpt-transcribe"], "gateway-tiny-only": ["gateway-tiny"],
 }
 LIVE_NOTICE = (
     "Live Dictation inserts stable phrases, not revisable word-by-word text. It uses "
@@ -126,11 +120,8 @@ class AuroraBridge(QObject):
             device="cpu", model="small", cudaSupported=False, cudaInstallSupported=False,
             confirmationTitle="", confirmationMessage="",
         )
-        remote_commands = not offline and get_runtime_backend_config().backend == "api"
         self._state.update(commandsSupported=sys.platform == "win32" and not offline,
-                           commandPreview="", commandError="", commands={},
-                           commandRoute=("Audio goes to the configured gateway, which can retain transcripts. GPU only."
-                                         if remote_commands else "Requires embedded local Whisper in Client + Server mode."))
+                           commandPreview="", commandError="", commands={})
         from utils.command_planner import executable
         self._planner_binary = ""
         self._state.update(workflows=[], workflowStatus="", workflowFailure=False,
@@ -204,7 +195,15 @@ class AuroraBridge(QObject):
             gateway_label += f":{endpoint.port}"
         if configured != active:
             gateway_label += " · Saved backend changes apply after restart."
+        command_route = "Requires embedded local Whisper in Client + Server mode."
+        if active.backend == "api":
+            name = STRATEGIES.get(active.provider_strategy, "Custom")
+            command_route = f"Active route · {name}. The gateway may retain transcripts."
+            if "openai-gpt-transcribe" in route_providers(active.provider_strategy):
+                command_route += (" OpenAI API charges may apply to each phrase."
+                                  if get_session_openai_api_key() else " No OpenAI key configured.")
         self._publish(
+            commandRoute=command_route,
             backend=configured.backend, backendStatus=status, apiUrl=configured.api_url,
             apiTokenPresent=bool(configured.api_token), openaiKeyPresent=bool(get_session_openai_api_key()) if not self._offline else False,
             secureStorageAvailable=secure_storage_available() if not self._offline else False,
@@ -317,6 +316,31 @@ class AuroraBridge(QObject):
                 self._publish(decisionStatus="", googleStatus="Helium off." if self._planner_binary else "")
         except ValueError as error:
             self._publish(commandError=str(error))
+        self.poll()
+
+    @Slot(bool)
+    def setAssistant(self, enabled):
+        if not self._state["commandsSupported"]:
+            return
+        c = self.system.commands
+        if enabled and (c.busy() or not self.system.client_enabled):
+            self._publish(commandError="Start the client and finish the current request first.")
+            return
+        self.setCommands(enabled, enabled, enabled, c.key)
+        if not self._state["commandError"]:
+            with c.lock:
+                c.assistant.enabled = bool(enabled and c.enabled)
+            self.poll()
+
+    @Slot(bool)
+    def shareAssistantScreen(self, enabled):
+        if not self._state["commandsSupported"]:
+            return
+        c = self.system.commands
+        with c.lock:
+            if not enabled:
+                c.cancel()
+            c.assistant.vision = bool(enabled and c.assistant.enabled and c.decision.enabled and not c.busy())
         self.poll()
 
     def _read_decision(self, *, activate):
@@ -864,15 +888,18 @@ class AuroraBridge(QObject):
             status = "Preparing the verified update. CtrlSpeak will restart when the external updater is ready."
         release = event.release
         restoring = bool(getattr(release, "restore_090", False))
-        receipt = None if self._offline else latest_completed_transfer()
-        transfer = ""
-        if receipt:
-            transfer = f"Previous transfer: {receipt.get('transfer_mode', 'full')} · {receipt.get('download_bytes', 0)} bytes"
+        # A previous transfer cannot change in this process while downloading.
+        # Opening the active journal can block a Windows rename from the worker.
+        transfer = self._state.get("updateTransfer", "")
+        if not busy and not self._offline:
+            receipt = latest_completed_transfer()
+            transfer = (f"Previous transfer: {receipt.get('transfer_mode', 'full')} · "
+                        f"{receipt.get('download_bytes', 0)} bytes" if receipt else "")
         self._publish(updateState="launching_updater" if self._update_handoff_pending else event.state, updateStatus=status, updateBusy=busy,
                       updateProgress=round(min(100., 100. * event.downloaded / event.total), 1) if event.total else 0.,
                       updateCanCheck=not busy, updateCanCancel=not self._update_handoff_pending and event.state in {"downloading", "applying_patch", "falling_back"},
                       updateCanDownload=bool(not busy and writable and release and not restoring and event.state in {"available", "failed"}),
-                      updateCanRestore=bool(not busy and writable and APP_VERSION == "0.15.1"
+                      updateCanRestore=bool(not busy and writable and APP_VERSION == "0.15.7"
                                             and event.state != "ready_to_install"),
                       updateRestoring=restoring,
                       updateCanInstall=bool(not busy and writable and event.state == "ready_to_install" and release and event.transaction),
@@ -937,7 +964,7 @@ class AuroraBridge(QObject):
             self._run_job("updateHandoff", generation, lambda: prepare_update_handoff(transaction, **options))
         if restoring:
             self._ask("installUpdate", "Restart with CtrlSpeak 0.9.0?",
-                      "CtrlSpeak will close and restart on 0.9.0. If startup fails, the updater will restore 0.15.1. "
+                      "CtrlSpeak will close and restart on 0.9.0. If startup fails, the updater will restore 0.15.7. "
                       "Use Check for updates in 0.9.0 to upgrade again.", install)
         else:
             self._ask("installUpdate", "Restart and install?", "CtrlSpeak will close, apply the verified update, and restart. The updater can restore the previous executable if startup verification fails.", install)

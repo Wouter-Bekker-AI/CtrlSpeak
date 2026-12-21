@@ -42,7 +42,7 @@ Other bundled components retain their respective upstream licenses.
 
 https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71
 Source files src/freefall/audio/vad.py, capture/gate.py, act/mapping.py, act/windows.py, src/freefall/elements.py and clients/windows/src/uia.rs.
-The label cleaner is copied from Freefall. The Windows element identity and action selection are adapted from its UIA implementation.
+The label cleaner, AX scoring and ordinal matching from src/freefall/live/resolve.py and the request encoder from src/freefall/decide/gemini_decisions.py are copied from Freefall. The Windows element identity and action selection are adapted from its UIA implementation.
 CtrlSpeak uses the voice activity detector and adapts the image helpers and coordinate mapping under utils/freefall.
 
 MIT License

@@ -67,13 +67,13 @@ def foreground():
     thread = u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     gui = GUITHREADINFO()
     gui.cbSize = ctypes.sizeof(gui)
-    if not thread or not u.GetGUIThreadInfo(thread, ctypes.byref(gui)) or gui.flags & 0x1E:
+    if not thread or not u.GetGUIThreadInfo(thread, ctypes.byref(gui)) or gui.flags & 0x02:
         return None
     process = get_window_process_name(hwnd)
     app = APPS.get(process, process.removesuffix(".exe"))
-    if not app or not gui.hwndFocus or u.GetForegroundWindow() != hwnd:
+    if not app or u.GetForegroundWindow() != hwnd:
         return None
-    return Target(hwnd, pid.value, gui.hwndFocus, app)
+    return Target(hwnd, pid.value, gui.hwndFocus or gui.hwndActive or hwnd, app)
 
 
 # A fixed program. No transcript, selected label or page content is evaluated as code.

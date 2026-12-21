@@ -37,6 +37,10 @@ def protect(window, *, allow_minimized=False):
         raise Unavailable("The window is no longer visible.")
 
 
+class ReadFailed(Unavailable):
+    """A failed accessibility query can still be resolved by local OCR."""
+
+
 def elements(window, tabs=False):
     protect(window)
     try:
@@ -48,7 +52,7 @@ def elements(window, tabs=False):
         p.check_returncode()
         return from_rows(window, json.loads(p.stdout.decode("utf-8-sig")))
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
-        raise Unavailable("Windows could not read this app. Try another window.") from None
+        raise ReadFailed("Windows could not read this app. Try another window.") from None
 
 
 def visible(window, point):
@@ -61,10 +65,15 @@ def visible(window, point):
 
 
 def visible_matches(query, hits):
-    return [h for h in matches(query, hits) if visible(h.window, h.center)]
+    from utils.screen_context import context_match
+    if not hits:
+        return []
+    snapshot = [h for h in hits if visible(h.window, h.center)]
+    area = bounds(hits[0].window) if query.position else None
+    return context_match(query, snapshot, area)
 
 
-def locate(active, query, valid, *, scoped=False):
+def locate(active, query, valid, *, scoped=False, decide=None):
     """Prefer the current window, then look across the visible desktop."""
     from concurrent.futures import ThreadPoolExecutor
     from utils.desktop_windows import inventory
@@ -73,15 +82,27 @@ def locate(active, query, valid, *, scoped=False):
     tabs = query.role == "tabitem" and not query.context
     local = []
     if active and (not query.browser or active.app in BROWSER_APPS.values()):
-        local = elements(active, tabs)
+        try:
+            local = elements(active, tabs)
+        except ReadFailed:
+            local = []
+        if not valid():
+            return []
         hits = visible_matches(query, local)
+        if len(hits) == 1:
+            return hits
+        if decide and local and not query.position and valid():
+            from utils.screen_context import shortlist
+            candidates = shortlist(query, hits or [h for h in local if visible(h.window, h.center)])
+            if candidates and (chosen := decide(candidates)) is not None:
+                return [chosen]
         if hits:
             return hits
 
     def similar():
         return [h for h in suggestions(query, local) if valid() and visible(h.window, h.center)]
 
-    if scoped or not valid():
+    if scoped or query.context or query.position or not valid():
         return similar()
     windows, _ = inventory(active)
     candidates = [w for w in windows if not w.minimized and w.target != active and
@@ -165,7 +186,7 @@ def glide(end, valid):
 
 def unchanged(hit):
     if hit.source == "Windows":
-        return replace(hit, suggestion=False) in elements(hit.window, hit.role == "tabitem" and not hit.parent)
+        return replace(hit, suggestion=False) in elements(hit.window, hit.role == "tabitem" and not (hit.parent or hit.owner))
     from utils.screen_vision import same_pixels
     return same_pixels(hit)
 
@@ -177,13 +198,15 @@ def numbered(window, valid):
     if not valid():
         raise Unavailable("Selection cancelled.")
     scale = (ctypes.windll.user32.GetDpiForWindow(w.HWND(window.hwnd)) or 96) / 96
-    items = [h for h in rows if h.role not in ("text", "custom") and visible(window, h.center)]
-    return layout(items, rect, scale)
+    from utils.screen_context import interactive
+    items = [h for h in rows if interactive(h) and visible(window, h.center)]
+    return layout(items, rect, scale, all_pages=True)
 
 
 def _activate(hit):
-    payload = dict(id=hit.identity, name=hit.name, role=hit.role, state=hit.state,
-                   method=hit.method, parent=hit.parent, rect=hit.rect)
+    payload = dict(id=hit.identity, name=hit.name if hit.raw_name is None else hit.raw_name, role=hit.role, state=hit.state,
+                   method=hit.method, parent=hit.raw_parent or hit.parent, rect=hit.rect,
+                   automation=hit.automation, owner=hit.owner)
     try:
         result = subprocess.run([str(reader()), str(hit.window.hwnd), str(hit.window.pid), "activate"],
                                 input=json.dumps(payload).encode()+b"\n", capture_output=True,
@@ -203,7 +226,8 @@ def _outcome(hit, native):
                 rows = elements(hit.window, hit.role == "tabitem")
             except Unavailable:
                 break
-            observed = next((h for h in rows if h.identity == hit.identity and h.role == hit.role), None)
+            observed = next((h for h in rows if h.identity == hit.identity and h.role == hit.role
+                             and (hit.role == "tabitem" or (h.parent, h.name) == (hit.parent, hit.name))), None)
             if not observed:
                 break
             if observed.role == "tabitem" and observed.selected:
