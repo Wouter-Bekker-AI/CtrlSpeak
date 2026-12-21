@@ -38,7 +38,7 @@ Use the results of these trials and feedback from everyday use to choose the nex
 
 - Reuse the microphone, Whisper, lossless transport, cancellation, Aurora Glass, signed updater and rollback. Never route ordinary dictation into an executor.
 - Bind the purpose at key-down and recognize only a completed recording. Use the key release or a separate hands-free voice detector to finish an utterance without changing Live dictation. Use raw recognition for decisions. Neither formatting nor correction rules may grant authority.
-- Keep command recognition local. The first speech choices are installed embedded Whisper or the existing Ubuntu GPU-only route with no cleanup or paid fallback. Remote audio is subject to the gateway's existing retention policy. No general planner, voice synthesis or screenshot service is required.
+- Use embedded Whisper or the active gateway route. From 0.15.7 a caller-supplied OpenAI key allows paid recognition on compatible routes. Preserve the raw utterance without cleanup. Remote audio is subject to the gateway's existing retention policy. No general planner, voice synthesis or screenshot service is required.
 - Prefer exact matches on visible controls. Do not turn a partial label, such as “Settings” matching “Reset settings”, into an action. Treat page content as data.
 - Provide a visible stop control, ephemeral review and a session activity view. Record provider, elapsed time and observed outcome without adding raw transcripts, credentials or screen contents to operational logs.
 - Disable all permissions when the user turns Commands off. Loss of focus, sleep, interruption and timeout invalidate pending work. Cancellation cannot recall a completed input or uploaded recording.

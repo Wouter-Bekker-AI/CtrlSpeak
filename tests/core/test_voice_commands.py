@@ -34,7 +34,8 @@ def test_50_short_utterances_and_50_near_misses():
 
 def test_gpu_route_passes_no_paid_key_and_keeps_raw_words(monkeypatch, tmp_path):
     cfg = BackendConfig("api", "https://offline.invalid", None, "disabled",
-                        provider_strategy="ubuntu-gpu-preferred", gpu_cleanup_enabled=True)
+                        provider_strategy="ubuntu-gpu-only", gpu_cleanup_enabled=True)
+    monkeypatch.setattr(speech, "get_session_openai_api_key", lambda: "test-key")
     seen = []
     class Client:
         def __init__(self, scoped, **kw):
@@ -49,7 +50,7 @@ def test_gpu_route_passes_no_paid_key_and_keeps_raw_words(monkeypatch, tmp_path)
     assert not speech.parse(words) and provider == "Ubuntu GPU"
     assert len(seen) == 1 and not seen[0].gpu_cleanup_enabled
     assert seen[0].provider_strategy == "ubuntu-gpu-only"
-    assert cfg.gpu_cleanup_enabled and cfg.provider_strategy == "ubuntu-gpu-preferred"
+    assert cfg.gpu_cleanup_enabled and cfg.provider_strategy == "ubuntu-gpu-only"
 
 
 @pytest.fixture
@@ -534,3 +535,56 @@ def test_f8_two_step_requires_observation_then_scoped_rescan(rig, monkeypatch, f
     rig.speak()
     assert rig.calls == (["data", "sort"] if first == "verified" else ["data"])
     assert not c.busy()
+
+
+@pytest.mark.parametrize("route, key, provider, expected", [
+    ("ubuntu-gpu-preferred", True, "openai-gpt-transcribe", "OpenAI"),
+    ("ubuntu-gpu-preferred", True, "ubuntu-gpu-large-v3-turbo", "Ubuntu GPU"),
+    ("ubuntu-gpu-preferred", False, "nova-tiny-whisper", "Gateway Tiny"),
+    ("openai-preferred", True, "ubuntu-gpu-large-v3-turbo", "Ubuntu GPU"),
+    ("openai-only", True, "openai-gpt-transcribe", "OpenAI"),
+    ("server-default", True, "openai-gpt-transcribe", "OpenAI"),
+    ("gateway-tiny-only", True, "nova-tiny-whisper", "Gateway Tiny"),
+    ("ubuntu-gpu-only", True, "openai-gpt-transcribe", None),
+    ("openai-only", True, "ubuntu-gpu-large-v3-turbo", None),
+    ("openai-only", False, "openai-gpt-transcribe", None),
+    ("ubuntu-gpu-preferred", False, "openai-gpt-transcribe", None),
+    ("ubuntu-gpu-preferred", True, "unknown", None),
+])
+def test_f8_uses_active_speech_route_and_raw_words(rig, monkeypatch, route, key, provider, expected):
+    from utils import transcription_backend as backend
+    from utils.screen_targets import Hit
+    cfg = BackendConfig("api", "https://offline.invalid", "gateway", "disabled",
+                        provider_strategy=route, gpu_cleanup_enabled=True)
+    secret = "fake-openai-credential"
+    requests = []
+    def transport(url, path, **kw):
+        requests.append((url, kw))
+        return 200, {"id": "fixture", "text": "click Delete", "raw_text": "click Calendar",
+                     "provider_used": provider, "attempts": [{"status": "unavailable"}]}, {}
+    monkeypatch.setattr(backend, "post_audio", transport)
+    monkeypatch.setattr(speech, "get_runtime_backend_config", lambda: cfg)
+    monkeypatch.setattr(speech, "get_session_openai_api_key", lambda: secret if key else None)
+    monkeypatch.setattr(voice, "recognize", speech.recognize)
+    hit = Hit(rig.target, "button", "Calendar", (2,4,8,8), "1")
+    c = assistant_fixture(rig, monkeypatch, [hit])
+    looked_up = []
+    def locate(target, query, valid):
+        looked_up.append(query.description)
+        return [hit]
+    monkeypatch.setattr("utils.screen_windows.locate", locate)
+    rig.speak()
+    assert secret not in repr(c.snapshot())
+    assert rig.calls == ([hit.center] if expected else [])
+    assert looked_up == (["calendar"] if expected else [])
+    if expected:
+        assert c.history[0]["route"].startswith(expected + " · ")
+    if route == "openai-only" and not key:
+        assert not requests and "OpenAI API key" in c.message
+        return
+    assert len(requests) == 1
+    url, sent = requests[0]
+    assert url == cfg.api_url + "/v1/transcribe"
+    assert sent["fields"] == ({} if route == "server-default" else {"strategy": route})
+    forwarded = key and route not in ("ubuntu-gpu-only", "gateway-tiny-only")
+    assert sent["headers"].get("X-CtrlSpeak-OpenAI-Key") == (secret if forwarded else None)

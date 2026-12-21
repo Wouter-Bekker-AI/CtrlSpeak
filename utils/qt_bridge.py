@@ -25,7 +25,7 @@ from utils.command_intents import Unavailable
 from utils.keyboard_guide import KEY_LABELS, build_lesson, effective_keys
 from utils.languages import WHISPER_LANGUAGES
 from utils.transcription_backend import (
-    ApiTranscriptionClient, BackendConfig, forget_openai_api_key, get_backend_config,
+    ApiTranscriptionClient, BackendConfig, CHAINS, route_providers, forget_openai_api_key, get_backend_config,
     get_backend_status, get_runtime_backend_config, get_session_openai_api_key,
     persist_openai_api_key, save_backend_config, secure_storage_available,
 )
@@ -45,12 +45,6 @@ STRATEGIES = {
     "server-default": "Gateway default", "ubuntu-gpu-preferred": "GPU preferred",
     "openai-preferred": "OpenAI preferred", "ubuntu-gpu-only": "GPU only",
     "openai-only": "OpenAI only", "gateway-tiny-only": "Gateway tiny only",
-}
-CHAINS = {
-    "ubuntu-gpu-preferred": ["ubuntu-gpu-large-v3-turbo", "openai-gpt-transcribe", "gateway-tiny"],
-    "openai-preferred": ["openai-gpt-transcribe", "ubuntu-gpu-large-v3-turbo", "gateway-tiny"],
-    "ubuntu-gpu-only": ["ubuntu-gpu-large-v3-turbo"],
-    "openai-only": ["openai-gpt-transcribe"], "gateway-tiny-only": ["gateway-tiny"],
 }
 LIVE_NOTICE = (
     "Live Dictation inserts stable phrases, not revisable word-by-word text. It uses "
@@ -126,11 +120,8 @@ class AuroraBridge(QObject):
             device="cpu", model="small", cudaSupported=False, cudaInstallSupported=False,
             confirmationTitle="", confirmationMessage="",
         )
-        remote_commands = not offline and get_runtime_backend_config().backend == "api"
         self._state.update(commandsSupported=sys.platform == "win32" and not offline,
-                           commandPreview="", commandError="", commands={},
-                           commandRoute=("Audio goes to the configured gateway, which can retain transcripts. GPU only."
-                                         if remote_commands else "Requires embedded local Whisper in Client + Server mode."))
+                           commandPreview="", commandError="", commands={})
         from utils.command_planner import executable
         self._planner_binary = ""
         self._state.update(workflows=[], workflowStatus="", workflowFailure=False,
@@ -204,7 +195,15 @@ class AuroraBridge(QObject):
             gateway_label += f":{endpoint.port}"
         if configured != active:
             gateway_label += " · Saved backend changes apply after restart."
+        command_route = "Requires embedded local Whisper in Client + Server mode."
+        if active.backend == "api":
+            name = STRATEGIES.get(active.provider_strategy, "Custom")
+            command_route = f"Active route · {name}. The gateway may retain transcripts."
+            if "openai-gpt-transcribe" in route_providers(active.provider_strategy):
+                command_route += (" OpenAI API charges may apply to each phrase."
+                                  if get_session_openai_api_key() else " No OpenAI key configured.")
         self._publish(
+            commandRoute=command_route,
             backend=configured.backend, backendStatus=status, apiUrl=configured.api_url,
             apiTokenPresent=bool(configured.api_token), openaiKeyPresent=bool(get_session_openai_api_key()) if not self._offline else False,
             secureStorageAvailable=secure_storage_available() if not self._offline else False,

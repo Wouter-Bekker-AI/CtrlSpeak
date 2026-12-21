@@ -1,6 +1,6 @@
 # CtrlSpeak API v0.15.5 (desktop 0.15.7)
 
-The Commands candidate uses existing v0.9.0 fields. Remote command audio uses ubuntu-gpu-only and omits cleanup and the caller's paid key. No screen data or new desktop authority is sent through the speech endpoint.
+Commands use the active dictation strategy and the session OpenAI key on routes that allow OpenAI. The desktop checks the reported provider, reads only raw speech and disables cleanup and feedback capture. No screen data or new desktop authority is sent through the speech endpoint.
 
 Aurora Glass changes the desktop interface. The gateway, worker and helper
 use the unchanged 0.15.5 service code with desktop 0.15.7. Endpoints, authentication, language rules,
