@@ -150,7 +150,7 @@ def scoped_control(text):
     suffix = ""
     if monitor:
         words, suffix = words[:monitor.start()], " on " + monitor[1]
-    match = re.fullmatch(r"(.+?) (?:inside|in|within) (.+)", words)
+    match = re.fullmatch(r"(.+?) in (.+)", words)
     if not match:
         match = re.fullmatch(r"(.+? .+?) on (.+ (?:window|app|application))", words)
     if match and not match[1].endswith("sign"):

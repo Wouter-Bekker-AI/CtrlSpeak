@@ -1,7 +1,9 @@
 """Resolve a spoken description against live elements, never a catalogue of sites."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
+from utils.freefall.labels import _clean_text
 import re
 import unicodedata
 
@@ -15,6 +17,7 @@ class Query:
     point: bool = False
     browser: bool = False
     visual: bool = False
+    context: str = ""
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,10 @@ class Hit:
     identity: str
     source: str = "Windows"
     selected: bool = False
+    parent: str = ""
+    state: bool | None = None
+    method: str = ""
+    suggestion: bool = False
 
     @property
     def center(self):
@@ -36,11 +43,12 @@ class Hit:
     def caption(self):
         name = " ".join(self.name.split())[:72]
         app = getattr(self.window, "app", "")
-        return f"{app} · {name}" if app else name
+        context = self.parent.split(" / ")[-1][:32] if self.parent else app
+        return f"{context} · {name}" if context else name
 
     @property
     def needs_review(self):
-        return self.source == "Gemini" or (self.role != "tabitem" and bool(_SENSITIVE.search(self.name)))
+        return self.suggestion or self.source == "Gemini" or (self.role != "tabitem" and bool(_SENSITIVE.search(self.name)))
 
 
 # Scope describes the kind of gesture, never the names of potential targets.
@@ -79,6 +87,11 @@ def interpret(text):
     if re.search(r" (?:in|on) (?:my |the )?(?:browser(?: window)?|chrome|edge|firefox)$", label):
         label = re.sub(r" (?:in|on) (?:my |the )?(?:browser(?: window)?|chrome|edge|firefox)$", "", label)
         browser = True
+    context = ""
+    owner = re.fullmatch(r"(.+?) (?:under|within|inside|beneath|next to) (?:the )?(.+)", label)
+    if owner:
+        label, context = owner.groups()
+        context = re.sub(r" (?:panel|section|group|toolbar)$", "", context)
     kind = ""
     pre = re.fullmatch(r"(" + _KIND + r") (?:called |named |for |that says |labelled |labeled |with )?(.+)", label)
     post = re.fullmatch(r"(.+?) (?:browser )?(" + _KIND + r")", label)
@@ -89,7 +102,7 @@ def interpret(text):
     label = label.strip(" '\"“”")
     if not label or label in ("it", "that", "this", "here", "there", "something", "everything", "anything"):
         return None
-    return Query(label, _ROLES.get(kind, ""), point, browser)
+    return Query(label, _ROLES.get(kind, ""), point, browser, context=context)
 
 
 def tokens(text):
@@ -107,7 +120,39 @@ def tokens(text):
     return result
 
 
+def _inside(context, parent):
+    requested = tokens(context)
+    if not requested:
+        return False
+    for group in parent.split(" / "):
+        path = tokens(group)
+        if any(path[i:i+len(requested)] == requested for i in range(len(path))):
+            return True
+    return False
+
+
+def suggestions(query, rows):
+    """Near matches are proposals. Even a unique proposal needs a user choice."""
+    label = " ".join(tokens(query.description))
+    if len(label) < 5 or query.context or query.visual:
+        return []
+    result = []
+    for hit in rows:
+        if hit.role in ("text", "custom") or (query.role and query.role != hit.role):
+            continue
+        actual = " ".join(tokens(hit.name))
+        if len(actual) < 5 or abs(len(actual)-len(label)) > 3:
+            continue
+        similarity = SequenceMatcher(None, label, actual, autojunk=False).ratio()
+        if .8 <= similarity < 1.:
+            result.append((similarity, replace(hit, suggestion=True)))
+    result.sort(key=lambda item: -item[0])
+    return [hit for score, hit in result[:4]]
+
+
 def _match(query, hit):
+    if query.context and not _inside(query.context, hit.parent):
+        return 0
     if query.role and hit.role != query.role:
         return 0
     requested, actual = tokens(query.description), tokens(hit.name)
@@ -155,10 +200,12 @@ def from_rows(window, rows):
         x, y, w, h = row["rect"]
         if not all(type(v) is int for v in (x,y,w,h)) or not (2 < w <= 32768 and 2 < h <= 16384):
             continue
-        if not row["id"] or not row["name"].strip():
+        name = _clean_text(row["name"])
+        if not row["id"] or not name:
             continue
-        hits.append(Hit(window, row["role"], row["name"], (x,y,w,h), row["id"],
-                        selected=bool(row.get("selected"))))
+        hits.append(Hit(window, row["role"], name, (x,y,w,h), row["id"],
+                        selected=bool(row.get("selected")), parent=_clean_text(row.get("parent")) or "",
+                        method=row.get("method", ""), state=row.get("state")))
     return hits
 
 

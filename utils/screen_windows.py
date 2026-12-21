@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes as w
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import time
 from utils.command_desktop import BROWSERS, _ordinary_process
 from utils.command_intents import Unavailable
 from utils.freefall.mapping import normalize_absolute
-from utils.screen_targets import from_rows, matches
+from utils.screen_targets import from_rows, matches, suggestions
 
 BROWSER_APPS = {**BROWSERS, "brave.exe":"Brave", "opera.exe":"Opera", "vivaldi.exe":"Vivaldi",
                 "arc.exe":"Arc", "zen.exe":"Zen", "browser.exe":"Browser"}
@@ -69,13 +70,19 @@ def locate(active, query, valid, *, scoped=False):
     from utils.desktop_windows import inventory
     if not active and not query.browser:
         raise Unavailable("Focus a window or name an application.")
-    tabs = query.role == "tabitem"
+    tabs = query.role == "tabitem" and not query.context
+    local = []
     if active and (not query.browser or active.app in BROWSER_APPS.values()):
-        hits = visible_matches(query, elements(active, tabs))
-        if hits or scoped:
+        local = elements(active, tabs)
+        hits = visible_matches(query, local)
+        if hits:
             return hits
+
+    def similar():
+        return [h for h in suggestions(query, local) if valid() and visible(h.window, h.center)]
+
     if scoped or not valid():
-        return []
+        return similar()
     windows, _ = inventory(active)
     candidates = [w for w in windows if not w.minimized and w.target != active and
                   (not query.browser or w.target.app in BROWSER_APPS.values())]
@@ -91,7 +98,7 @@ def locate(active, query, valid, *, scoped=False):
 
     # UIA bridges run outside the application. Limit simultaneous processes.
     with ThreadPoolExecutor(max_workers=3) as executor:
-        return [hit for group in executor.map(inspect, candidates) for hit in group]
+        return [hit for group in executor.map(inspect, candidates) for hit in group] or similar()
 
 
 def bounds(window):
@@ -158,9 +165,57 @@ def glide(end, valid):
 
 def unchanged(hit):
     if hit.source == "Windows":
-        return any(h == hit for h in elements(hit.window, hit.role == "tabitem"))
+        return replace(hit, suggestion=False) in elements(hit.window, hit.role == "tabitem" and not hit.parent)
     from utils.screen_vision import same_pixels
     return same_pixels(hit)
+
+
+def numbered(window, valid):
+    from utils.opensky.numbers import layout
+    rect = bounds(window)
+    rows = elements(window)
+    if not valid():
+        raise Unavailable("Selection cancelled.")
+    scale = (ctypes.windll.user32.GetDpiForWindow(w.HWND(window.hwnd)) or 96) / 96
+    items = [h for h in rows if h.role not in ("text", "custom") and visible(window, h.center)]
+    return layout(items, rect, scale)
+
+
+def _activate(hit):
+    payload = dict(id=hit.identity, name=hit.name, role=hit.role, state=hit.state,
+                   method=hit.method, parent=hit.parent, rect=hit.rect)
+    try:
+        result = subprocess.run([str(reader()), str(hit.window.hwnd), str(hit.window.pid), "activate"],
+                                input=json.dumps(payload).encode()+b"\n", capture_output=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW, cwd=reader().parent, timeout=5)
+        if result.returncode:
+            raise Unavailable("Windows declined activation. Check the current control.")
+    except (subprocess.SubprocessError, OSError):
+        # Do not fall back to pointer input after an uncertain invocation.
+        raise Unavailable("Activation unconfirmed. Check the app before trying again.") from None
+
+
+def _outcome(hit, native):
+    if hit.state is not None or hit.role == "tabitem":
+        for delay in (.10, .18):
+            time.sleep(delay)
+            try:
+                rows = elements(hit.window, hit.role == "tabitem")
+            except Unavailable:
+                break
+            observed = next((h for h in rows if h.identity == hit.identity and h.role == hit.role), None)
+            if not observed:
+                break
+            if observed.role == "tabitem" and observed.selected:
+                return "Verified · Tab selected"
+            if observed.role in ("radiobutton", "listitem") and observed.state is True:
+                return "Verified · Selected"
+            if observed.state is not None and observed.state != hit.state:
+                if observed.role in ("treeitem", "menuitem"):
+                    return "Verified · Expanded" if observed.state else "Verified · Collapsed"
+                return "Verified · On" if observed.state else "Verified · Off"
+        return "Activation sent · Check the result"
+    return "Click sent · Native button" if native else "Click sent"
 
 
 def dispatch(hit, valid, arrived, gesture="click"):
@@ -178,6 +233,10 @@ def dispatch(hit, valid, arrived, gesture="click"):
     arrived(dest)
     if not valid():
         raise Unavailable("Cancelled.")
+    if (gesture == "click" and hit.method in ("invoke", "select", "toggle") and
+            ctypes.windll.user32.GetForegroundWindow() == window.hwnd):
+        _activate(hit)
+        return _outcome(hit, True)
     down, up = (8, 16) if gesture == "right click" else (2, 4)
     packets = [(down, 0, 0), (up, 0, 0)] * (2 if gesture == "double click" else 1)
     sent = _input(*packets)
@@ -187,15 +246,7 @@ def dispatch(hit, valid, arrived, gesture="click"):
         raise Unavailable("Click incomplete. Check the screen.")
     if gesture != "click":
         return gesture.capitalize() + " sent"
-    if hit.role == "tabitem":
-        time.sleep(.10)
-        try:
-            if any(h.identity == hit.identity and h.selected for h in elements(window, True)):
-                return "Verified · Tab selected"
-        except Unavailable:
-            pass
-        return "Clicked · Check the selected tab"
-    return "Click sent"
+    return _outcome(hit, False)
 
 
 def scroll(window, action, valid, arrived):
@@ -208,10 +259,25 @@ def scroll(window, action, valid, arrived):
     protect(window)
     if not (_free() and _near(cursor(), dest, 1) and visible(window, cursor()) and valid()):
         raise Unavailable("Scroll interrupted.")
+    from utils.screen_vision import capture
+    from utils.opensky.outcome import scroll_moved
+    box = (max(left, dest[0]-420), max(top, dest[1]-420),
+           min(right, dest[0]+420), min(bottom, dest[1]+420))
+    try:
+        before = capture(box)
+    except OSError:
+        before = None
     event = INPUT()
     event.type = 0
     event.union.mi = MOUSEINPUT(0, 0, 360 if action == "scroll up" else -360, 0x0800, 0, 0)
     arrived(dest)
     if not valid() or _send_input(1, ctypes.byref(event), ctypes.sizeof(INPUT)) != 1:
         raise Unavailable("Scroll interrupted.")
+    if before is not None:
+        time.sleep(.24)
+        try:
+            if valid() and scroll_moved(before, capture(box), action == "scroll down"):
+                return "Verified · Scrolled"
+        except OSError:
+            pass
     return "Scroll sent"

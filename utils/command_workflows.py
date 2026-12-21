@@ -108,6 +108,11 @@ class Workflows:
                 return " → ".join(x.capitalize() for x in steps)
             from utils.screen_targets import interpret
             from utils.window_intents import window_command, scoped_control, pointer_request
+            from utils.opensky.numbers import command
+            badge = command(text, False)
+            if badge:
+                title = {"show": "Show numbers", "hide": "Hide numbers"}.get(badge, f"Click number {badge}")
+                return title + " · Preview only"
             window = window_command(text)
             if window:
                 return window.caption + " · Preview only"

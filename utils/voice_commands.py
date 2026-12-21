@@ -122,7 +122,7 @@ class Commands:
                         phase=self.phase, title=self.title, message=self.message,
                         ai=self.decision.public(), helium=bool(self.planner),
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
-                        choices=[h.caption for h in job.choices] if job else [],
+                        numbers=self.assistant.points(), choices=[h.caption for h in job.choices] if job else [],
                         number=self.serial, busy=self.busy(), history=list(self.history),
                         steps=list(job.steps) if job else [], index=job.index if job else 0,
                         source=job.source if job else "",
@@ -154,6 +154,7 @@ class Commands:
     def cancel(self, message="Cancelled"):
         with self.lock:
             self.assistant.live = False
+            self.assistant.clear_numbers()
             job = self.request
             if not job:
                 self.until = 0
@@ -162,7 +163,7 @@ class Commands:
             job.cancelled.set()
             job.stop.set()
             if self.phase in ("running", "aiming"):
-                message = "Stopped · Check the browser before trying again."
+                message = "Stopped · Check the app before trying again."
             self._finish(job, message)
             return True
 
@@ -437,6 +438,9 @@ class Commands:
 
     def poll(self, healthy=True):
         with self.lock:
+            if self.assistant.badges and (not healthy or self.clock() >= self.assistant.expires or
+                                          self.desktop.foreground() != self.assistant.badge_window):
+                self.assistant.clear_numbers()
             job = self.request
             if not job:
                 if self.rect and (self.clock() >= self.until or
