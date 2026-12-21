@@ -30,6 +30,25 @@ from utils.cancellable_http import TransportFailure, post_audio
 
 
 DEFAULT_API_URL = "http://127.0.0.1:8765"
+CHAINS = {
+    "ubuntu-gpu-preferred": ["ubuntu-gpu-large-v3-turbo", "openai-gpt-transcribe", "gateway-tiny"],
+    "openai-preferred": ["openai-gpt-transcribe", "ubuntu-gpu-large-v3-turbo", "gateway-tiny"],
+    "ubuntu-gpu-only": ["ubuntu-gpu-large-v3-turbo"],
+    "openai-only": ["openai-gpt-transcribe"], "gateway-tiny-only": ["gateway-tiny"],
+}
+
+def route_providers(strategy):
+    """Known gateway results for each preset, including older strategy names."""
+    if strategy == "server-default":
+        return set(CHAINS["ubuntu-gpu-preferred"])
+    if strategy == "private-first":
+        return {"ubuntu-gpu-large-v3-turbo", "gateway-tiny"}
+    if strategy == "openai-then-local":
+        return {"openai-gpt-transcribe", "gateway-tiny"}
+    route = {"resilient-quality": "ubuntu-gpu-preferred", "local-fallback-only": "gateway-tiny-only"}
+    return set(CHAINS.get(route.get(strategy, strategy), ()))
+
+
 VALID_BACKENDS = {"bundled", "api"}
 VALID_FEEDBACK_CAPTURE_METHODS = {"disabled", "active_field_on_enter"}
 BACKEND_DISPLAY_NAMES = {

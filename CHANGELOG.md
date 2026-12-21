@@ -9,6 +9,7 @@ replacing its assets.
 - Includes the multi-display controls from the unpublished 0.15.6 candidate.
 - Ask for numbered controls, distinguish matching labels by their group, and review near matches.
 - Use native Windows actions where available. Confirm state changes, check scroll direction locally and re-read controls for a second step after verified navigation.
+- Follow the active speech route for commands. OpenAI can transcribe commands when the GPU is offline, with a configured key and an eligible route. API charges may apply.
 - Ship the desktop patch against the unchanged 0.15.5 service. Preserve signed updates and the 0.9.0 rollback.
 
 ## 0.15.6 — 2026-12-21
