@@ -170,30 +170,35 @@ def scoped_control(text):
     return text, None
 
 
-def desktop_pair(text):
-    """Resolve both clauses up front. The second must stay inside the first app."""
+def desktop_steps(text):
+    """Resolve all clauses before starting. Reinspect the same app after each step."""
     from utils.screen_targets import interpret
     from utils.opensky.numbers import command
     pieces = re.split(r" (?:and )?then ", _words(text))
-    if len(pieces) != 2:
+    if not 2 <= len(pieces) <= 5:
         return None
-    first, last = pieces
+    first, *rest = pieces
     task = window_command(first)
     if task:
-        if task.action not in ("focus", "maximize", "restore", "move"):
+        if task.action not in ("focus", "maximize", "restore", "move", "resize"):
             return None
     else:
         start = interpret(first)
-        if not start or start.point or start.role != "tabitem":
+        if not start or start.point or start.role not in ("tabitem", "checkbox", "listitem", "radiobutton", "menuitem"):
             return None
-    control, scope = scoped_control(last)
-    if scope or command(control, False) is not None:
-        return None
-    gesture, control = pointer_request(control)
-    query = interpret(control)
-    if not query or query.browser or window_command(last):
-        return None
-    return first, ("point" if query.point else gesture), query
+    steps = []
+    for i, clause in enumerate(rest):
+        control, scope = scoped_control(clause)
+        if scope or command(control, False) is not None:
+            return None
+        gesture, control = pointer_request(control)
+        query = interpret(control)
+        if not query or query.browser or window_command(clause):
+            return None
+        if i < len(rest)-1 and (query.point or gesture != "click"):
+            return None
+        steps.append(("point" if query.point else gesture, query))
+    return first, tuple(steps)
 
 
 def pointer_request(text):

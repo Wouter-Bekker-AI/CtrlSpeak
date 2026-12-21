@@ -21,6 +21,7 @@ class Query:
     relation: str = ""
     position: str = ""
     icon: bool = False
+    desired: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,11 @@ def interpret(text):
     words = normalized(re.sub(r"[,;]+", " ", text)).strip(" .!?").removesuffix(" please")
     if not words:
         return None
+    desired = None
+    toggle = re.fullmatch(r"(?:(?:can|could|would) you )?(?:please )?(?:(turn|switch) (on|off) (.+)|(?:turn|switch) (.+) (on|off)|(check|uncheck|enable|disable) (.+))", words)
+    if toggle:
+        desired = (toggle[2] or toggle[5] or toggle[6]) in ("on", "check", "enable")
+        words = "click " + (toggle[3] or toggle[4] or toggle[7])
     m = _VERB.fullmatch(words)
     if not m or _REJECT.search(m["what"]):
         return None
@@ -128,7 +134,7 @@ def interpret(text):
     if not label or label in ("it", "that", "this", "here", "there", "something", "everything", "anything"):
         return None
     return Query(label, _ROLES.get(kind, "") if kind != "icon" else "", point, browser,
-                 context=context, relation=relation, position=position, icon=kind == "icon")
+                 context=context, relation=relation, position=position, icon=kind == "icon", desired=desired)
 
 
 def tokens(text):

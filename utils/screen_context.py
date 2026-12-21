@@ -71,6 +71,8 @@ def context_match(query, snapshot, bounds=None):
     label = query.description
     rows = [h for h in snapshot if (not query.role or h.role == query.role)
             and (h.role not in CONTAINERS or query.role == h.role)]
+    if query.desired is not None:
+        rows = [h for h in rows if h.state is not None and (h.method == "toggle" or h.role == "checkbox")]
     if query.icon:
         rows = [h for h in rows if h.role in ("button", "image", "splitbutton", "menuitem", "hyperlink", "custom")]
     if query.context and query.relation in ("", "inside", "within", "under"):
@@ -115,7 +117,8 @@ def context_match(query, snapshot, bounds=None):
                       all(w in ax.words(ax.candidate_text(c)) for w in content)]
             if not strong:
                 return []
-            rows = [c["hit"] for s, c in strong if s >= max(v for v, _ in strong) - .04]
+            best = max(v for v, _ in strong)
+            rows = [c["hit"] for s, c in strong if s >= best - .04 and not c["hit"].needs_review]
     if query.context and (query.relation not in ("", "inside", "within", "under") or
                           not any(_inside(query.context, h.parent) for h in rows)):
         anchors = [h for h in snapshot if tokens(h.name) == tokens(query.context)]
@@ -133,6 +136,8 @@ def shortlist(query, rows, limit=32):
     ranked = []
     for h in rows:
         if not interactive(h) or h.anonymous or h.needs_review:
+            continue
+        if query.desired is not None and (h.state is None or h.method != "toggle"):
             continue
         if query.role and h.role != query.role:
             continue

@@ -6,7 +6,7 @@ from utils.command_intents import Intent, Unavailable, normalized, parse
 from utils.opensky import numbers
 from utils.screen_targets import Query, interpret
 from utils import desktop_windows, screen_windows, screen_vision
-from utils.window_intents import Scope, WindowCommand, desktop_pair, scoped_control, window_command, pointer_request
+from utils.window_intents import Scope, WindowCommand, desktop_steps, scoped_control, window_command, pointer_request
 
 
 class ScreenAssistant:
@@ -110,10 +110,9 @@ class ScreenAssistant:
             return self._recall(job, True)
         if words.startswith(("plan ", "plan,", "assist ", "assist,", "run ", "run,")):
             return False
-        pair = desktop_pair(text)
-        if pair:
-            text, gesture, query = pair
-            job.follow_up = (gesture, query)
+        sequence = desktop_steps(text)
+        if sequence:
+            text, job.follow_up = sequence
         task = window_command(text)
         control, scope = scoped_control(text)
         direct = parse(control)
@@ -241,6 +240,8 @@ class ScreenAssistant:
             if c.decision.enabled and c.decision.labels:
                 options["decide"] = decide
             hits = screen_windows.locate(target, query, valid, **options)
+        if not hits and query.desired is not None:
+            raise Unavailable("No matching switch with a readable on/off state.")
         if not hits and query.context and not self.vision:
             raise Unavailable("No control in that group. Try “Show numbers”.")
         if not hits and valid():
@@ -312,6 +313,13 @@ class ScreenAssistant:
         with c.lock:
             if not valid():
                 return
+            query = job.control_query
+            if query and query.desired is not None:
+                if hit.state is None or hit.method != "toggle":
+                    raise Unavailable("That control does not expose an on/off switch.")
+                if hit.state == query.desired:
+                    self._complete(job, "Verified · Already " + ("on" if hit.state else "off"))
+                    return
             job.route += " · " + hit.source
             job.source = hit.source
             c.title = "Pointing" if job.intent.action == "point" else job.intent.action.capitalize()
@@ -345,7 +353,7 @@ class ScreenAssistant:
             self._complete(job, outcome)
 
     def _complete(self, job, result):
-        """Only an observed outcome can start a second, newly grounded action."""
+        """Only an observed outcome can start the next, newly grounded action."""
         c = self.commands
         with c.lock:
             if not job.follow_up:
@@ -356,18 +364,20 @@ class ScreenAssistant:
             current = c.desktop.foreground()
             if (not result.startswith("Verified · ") or not current or not job.target
                     or (current.hwnd, current.pid) != (job.target.hwnd, job.target.pid)):
-                c._finish(job, result + " · Second step skipped")
+                c._finish(job, result + " · Remaining steps skipped")
                 return
             job.target = current
             job.changing_window = False
             if not c._current(job):
-                c._finish(job, result + " · Second step expired")
+                c._finish(job, result + " · Remaining steps expired")
                 return
-            gesture, query = job.follow_up
-            job.follow_up = ()
+            gesture, query = job.follow_up[0]
+            job.follow_up = job.follow_up[1:]
+            job.index += 1
+            job.decision_error = ""
             job.window_task = job.delivered = c.rect = None
             job.control_query = query
             job.intent = Intent(gesture, query.description)
             job.deadline = c.clock() + 15
-            c.title, c.phase, c.message = "Step 2 of 2", "checking", "Reading the updated window…"
+            c.title, c.phase, c.message = f"Step {job.index+1} of {job.index+1+len(job.follow_up)}", "checking", "Reading the updated window…"
         self._controls(job, current, scoped=True)
