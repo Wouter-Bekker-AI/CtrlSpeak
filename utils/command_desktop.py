@@ -76,9 +76,11 @@ def foreground():
 _PROBE = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName WindowsBase
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
+# Load the exact .NET Framework assemblies. Avoid PowerShell's partial-name
+# assembly search and module auto-discovery on every command.
+foreach ($assembly in 'WindowsBase','UIAutomationTypes','UIAutomationClient') {
+    [void][Reflection.Assembly]::Load($assembly + ', Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+}
 $ae = [System.Windows.Automation.AutomationElement]
 $ct = [System.Windows.Automation.ControlType]
 $ts = [System.Windows.Automation.TreeScope]
@@ -124,6 +126,7 @@ if ($labelsOnly) {
         }
     }
 }
+Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')
 [Console]::WriteLine(($output | ConvertTo-Json -Depth 5 -Compress))
 """
 
@@ -143,7 +146,7 @@ def probe(target, labels):
     env["PSModulePath"] = str(exe.parent / "Modules")
     try:
         out = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Mta", "-Command", prelude + _PROBE],
-                             stdin=subprocess.DEVNULL, capture_output=True, timeout=12, env=env,
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=6, env=env,
                              cwd=exe.parent, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
         return json.loads(out.stdout.decode("utf-8-sig"))
     except (ValueError, OSError, subprocess.SubprocessError):

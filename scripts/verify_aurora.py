@@ -126,9 +126,9 @@ def verify_local_accessibility():
     trace = Path(os.environ["APPDATA"]) / "uia-stages.txt"
     def traced_probe(target, labels):
         script = _PROBE
-        for marker in ("$ErrorActionPreference", "Add-Type -AssemblyName WindowsBase",
+        for marker in ("$ErrorActionPreference", "foreach ($assembly",
                        "$ae =", "$root =", "$focus =", "$node = $focus", "$output =",
-                       "$items =", "$tabs =", "[Console]::WriteLine"):
+                       "$items =", "$tabs =", "Import-Module", "[Console]::WriteLine"):
             script = script.replace(marker, f"[IO.File]::AppendAllText(($env:APPDATA + '\\\\uia-stages.txt'), "
                                     f"' {marker}')\n" + marker, 1)
         with patch("utils.command_desktop._PROBE", script):
