@@ -86,6 +86,8 @@ jobs:
           python scripts/build_screen_reader.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/verify_screen_windows.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/verify_assistant_aurora.py
         timeout-minutes: 3
 
       - name: Native Linux UI smoke checks
@@ -177,7 +179,7 @@ jobs:
         if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-preview-')
         uses: actions/upload-artifact@v4
         with:
-          name: CtrlSpeak-0.15.7-candidate-${{ runner.os }}-x64
+          name: CtrlSpeak-0.15.8-candidate-${{ runner.os }}-x64
           path: |
             dist/CtrlSpeak*
             dist/ctrlspeak-candidate-health.json

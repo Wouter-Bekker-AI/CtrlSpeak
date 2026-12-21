@@ -74,12 +74,12 @@ ColumnLayout {
             }
             GlassCheck {
                 id: sharing; objectName: "shareLabels"; Layout.fillWidth: true; visible: card.needsKey || card.online; enabled: card.active
-                text: "Also let Find send up to 60 filtered control labels when a local match fails. No screenshots."
+                text: "Send the request and filtered labels when local matching misses. Up to 32 controls with group names for Assistant, or 60 labels for Find. Screenshots have a separate switch."
                 onVisibleChanged: if (!visible) checked = !!card.ai.share
             }
             Label {
                 Layout.fillWidth: true; visible: card.online; wrapMode: Text.Wrap; color: Theme.text
-                text: (card.ai.share ? "Find label sharing on" : "Command text only") + "   ·   " + (card.ai.calls || 0) +
+                text: (card.ai.share ? "Control label sharing on" : "Command text only") + "   ·   " + (card.ai.calls || 0) +
                       " calls   ·   $" + (card.ai.cost || "0") + " / $" + (card.ai.cap || 1) + " estimated, UTC " + (card.ai.month || "")
             }
             Label {

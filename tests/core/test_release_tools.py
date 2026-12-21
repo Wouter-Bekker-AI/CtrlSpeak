@@ -18,7 +18,7 @@ pytestmark = pytest.mark.core_headless
 
 
 def test_release_version_gate_matches_current_release():
-    assert APP_VERSION == "0.15.7"
+    assert APP_VERSION == "0.15.8"
     assert release.read_app_version() == APP_VERSION
     assert release.read_server_versions() == ("0.15.5", "0.15.5")
     assert release.check_version(f"v{APP_VERSION}") == APP_VERSION

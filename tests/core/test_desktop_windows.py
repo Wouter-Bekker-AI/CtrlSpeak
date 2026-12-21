@@ -148,3 +148,14 @@ def test_move_to_second_screen_through_native_adapter(monkeypatch, adjust_size):
     assert len(moves) == (2 if adjust_size else 1)
     assert rect == [-2560, -360, -1280, 1040]
     assert outcome == "Verified · Moved to screen 2"
+
+
+def test_spoken_app_name_and_relative_size():
+    aurora = desktop.Window(Target(77, 15, 0, "ctrlspeak"), "CtrlSpeak 0.15.8 · Aurora Glass", left, False)
+    task = window_command("Could you please minimize the Control Speak window?")
+    assert desktop.resolve(task.source, active, windows+[aurora], displays) == [aurora]
+    task = window_command("Make this window slightly bigger")
+    assert task.action == "resize" and task.placement == "bigger"
+    x, y, right, bottom = desktop.relative_bounds((-1000, 0, 0, 800), left.work, task.placement)
+    assert x < -1000 and right == 0 and bottom-y > 800
+    assert desktop.relative_bounds((0, 0, 800, 640), main.work, "narrower") == (48, 0, 752, 640)

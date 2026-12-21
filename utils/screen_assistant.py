@@ -1,21 +1,24 @@
 """Resolve windows and controls dynamically for one spoken desktop request."""
 from __future__ import annotations
 
+import re
 from utils.command_intents import Intent, Unavailable, normalized, parse
 from utils.opensky import numbers
 from utils.screen_targets import Query, interpret
 from utils import desktop_windows, screen_windows, screen_vision
-from utils.window_intents import Scope, WindowCommand, desktop_pair, scoped_control, window_command, pointer_request
+from utils.window_intents import Scope, WindowCommand, desktop_steps, scoped_control, window_command, pointer_request
 
 
 class ScreenAssistant:
     def __init__(self, commands):
         self.commands = commands
         self.enabled = self.vision = self.live = False
-        self.previous = None
+        self.previous = self.last_hit = self.last_tab = None
         self.clear_numbers()
 
     def clear_numbers(self):
+        self.pages = ()
+        self.page = 0
         self.badges = ()
         self.badge_window = None
         self.expires = 0.
@@ -30,7 +33,16 @@ class ScreenAssistant:
         with c.lock:
             if not self.enabled or not c._current(job):
                 return True
-            badges = self.badges if job.target == self.badge_window and c.clock() < self.expires else ()
+            badges = self.badges if self.badges and c._same_window(self.badge_window) and c.clock() < self.expires else ()
+            if command in ("next", "previous"):
+                if not badges:
+                    raise Unavailable("Say “Show numbers” to refresh.")
+                self.page = (self.page + (1 if command == "next" else -1)) % len(self.pages)
+                self.badges = self.pages[self.page]
+                self.expires = c.clock()+numbers.LIFETIME
+                job.intent = Intent("numbers")
+                c._finish(job, f"Page {self.page+1} of {len(self.pages)} · Say a number")
+                return True
             self.clear_numbers()
             if command is None:
                 return False
@@ -56,7 +68,8 @@ class ScreenAssistant:
             if valid():
                 if not positions:
                     raise Unavailable("No visible controls to number in this window.")
-                self.badges = tuple(positions)
+                self.pages = tuple(positions) if isinstance(positions[0][0], tuple) else (tuple(positions),)
+                self.badges = self.pages[0]
                 self.badge_window = job.target
                 self.expires = c.clock() + numbers.LIFETIME
                 c._finish(job, "Say “Click number 1” · Esc hides numbers")
@@ -65,7 +78,21 @@ class ScreenAssistant:
     def off(self):
         self.clear_numbers()
         self.enabled = self.vision = self.live = False
-        self.previous = None
+        self.previous = self.last_hit = self.last_tab = None
+
+    def _recall(self, job, back):
+        c = self.commands
+        prior = self.last_tab if back else self.last_hit
+        if not prior or not job.target or (prior.window.hwnd, prior.window.pid) != (job.target.hwnd, job.target.pid):
+            raise Unavailable("No recent target for this window.")
+        hits = [h for h in screen_windows.elements(job.target, prior.role == "tabitem")
+                if h.identity == prior.identity and h.role == prior.role and h.name == prior.name
+                and (h.role == "tabitem" or h.owner == prior.owner) and screen_windows.visible(job.target, h.center)]
+        if len(hits) != 1:
+            raise Unavailable("That control has changed. Try the name.")
+        job.intent = Intent("click", prior.name)
+        job.route += " · History"
+        return self._present(job, hits, Query(prior.name))
 
     def handle(self, job, text):
         c = self.commands
@@ -77,12 +104,15 @@ class ScreenAssistant:
             return True
         if self._numbers(job, numbers.command(text, bool(self.badges))):
             return True
+        if re.fullmatch(r"(?:please )?(?:click|press|tap)(?: on)? (?:that|it) again", words):
+            return self._recall(job, False)
+        if re.fullmatch(r"(?:go|switch|take me) back to (?:the |my )?(?:tab i was (?:using|on)|last used tab|previously used tab)", words):
+            return self._recall(job, True)
         if words.startswith(("plan ", "plan,", "assist ", "assist,", "run ", "run,")):
             return False
-        pair = desktop_pair(text)
-        if pair:
-            text, gesture, query = pair
-            job.follow_up = (gesture, query)
+        sequence = desktop_steps(text)
+        if sequence:
+            text, job.follow_up = sequence
         task = window_command(text)
         control, scope = scoped_control(text)
         direct = parse(control)
@@ -191,12 +221,28 @@ class ScreenAssistant:
         if not valid():
             return
         hits = []
+        def decide(options):
+            if not valid():
+                return None
+            with c.lock:
+                c.message = f"Decision 2 · Comparing {len(options)} controls…"
+            try:
+                hit = c.decision.control(query.description, options, valid)
+            except Unavailable as exc:
+                job.decision_error = str(exc)
+                return None
+            if hit and valid():
+                job.route += " · Decision 2"
+                return hit
+
         if not query.visual:
-            if scoped:
-                hits = screen_windows.locate(target, query, valid, scoped=True)
-            else:
-                hits = screen_windows.locate(target, query, valid)
-        if not hits and query.context:
+            options = {"scoped": True} if scoped else {}
+            if c.decision.enabled and c.decision.labels:
+                options["decide"] = decide
+            hits = screen_windows.locate(target, query, valid, **options)
+        if not hits and query.desired is not None:
+            raise Unavailable("No matching switch with a readable on/off state.")
+        if not hits and query.context and not self.vision:
             raise Unavailable("No control in that group. Try “Show numbers”.")
         if not hits and valid():
             if not target or (query.browser and target.app not in screen_windows.BROWSER_APPS.values()):
@@ -215,7 +261,7 @@ class ScreenAssistant:
             if not valid():
                 return True
             if not hits:
-                raise Unavailable("No visible match. Try the label or enable Gemini vision.")
+                raise Unavailable(job.decision_error or "No visible match. Try “Show numbers” or enable Gemini vision.")
             if len(hits) > 1:
                 if len(hits) > 5:
                     raise Unavailable("Several matches. Say more of the name.")
@@ -264,6 +310,15 @@ class ScreenAssistant:
                 if valid():
                     job.delivered = point
 
+        query = job.control_query
+        if query and query.desired is not None:
+            if hit.state is None or hit.method != "toggle":
+                raise Unavailable("That control does not expose an on/off switch.")
+            if hit.state == query.desired:
+                if not valid() or not screen_windows.unchanged(hit):
+                    raise Unavailable("Switch changed. Try again.")
+                self._complete(job, "Verified · Already " + ("on" if hit.state else "off"))
+                return
         with c.lock:
             if not valid():
                 return
@@ -278,6 +333,13 @@ class ScreenAssistant:
                 raise Unavailable("The target moved.")
             c._finish(job, "Located on screen", outline=list(hit.rect))
         else:
+            previous_tab = None
+            if job.intent.action == "click" and hit.role == "tabitem" and hit.source == "Windows":
+                try:
+                    previous_tab = next((h for h in screen_windows.elements(hit.window, True)
+                                         if h.selected and h.identity != hit.identity), None)
+                except Unavailable:
+                    pass
             if job.intent.action == "click":
                 outcome = screen_windows.dispatch(hit, valid, arrived)
             else:
@@ -285,11 +347,15 @@ class ScreenAssistant:
             with c.lock:
                 if c.request is job and self.enabled:
                     self.previous = hit.window
+                    if hit.source == "Windows" and job.intent.action == "click":
+                        self.last_hit = hit
+                    if previous_tab and outcome == "Verified · Tab selected":
+                        self.last_tab = previous_tab
                     job.target = hit.window
             self._complete(job, outcome)
 
     def _complete(self, job, result):
-        """Only an observed outcome can start a second, newly grounded action."""
+        """Only an observed outcome can start the next, newly grounded action."""
         c = self.commands
         with c.lock:
             if not job.follow_up:
@@ -300,18 +366,20 @@ class ScreenAssistant:
             current = c.desktop.foreground()
             if (not result.startswith("Verified · ") or not current or not job.target
                     or (current.hwnd, current.pid) != (job.target.hwnd, job.target.pid)):
-                c._finish(job, result + " · Second step skipped")
+                c._finish(job, result + " · Remaining steps skipped")
                 return
             job.target = current
             job.changing_window = False
             if not c._current(job):
-                c._finish(job, result + " · Second step expired")
+                c._finish(job, result + " · Remaining steps expired")
                 return
-            gesture, query = job.follow_up
-            job.follow_up = ()
+            gesture, query = job.follow_up[0]
+            job.follow_up = job.follow_up[1:]
+            job.index += 1
+            job.decision_error = ""
             job.window_task = job.delivered = c.rect = None
             job.control_query = query
             job.intent = Intent(gesture, query.description)
             job.deadline = c.clock() + 15
-            c.title, c.phase, c.message = "Step 2 of 2", "checking", "Reading the updated window…"
+            c.title, c.phase, c.message = f"Step {job.index+1} of {job.index+1+len(job.follow_up)}", "checking", "Reading the updated window…"
         self._controls(job, current, scoped=True)

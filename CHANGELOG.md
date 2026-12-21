@@ -4,6 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.8 — 2026-12-21
+
+- Show microphone state, a Listen button, the last spoken phrase and a typed Run field on Windows. Keep practice separate.
+- Resolve controls using UI Automation, Freefall matching, optional Decision 2 label selection, local OCR and separately enabled Gemini vision. Use relative positions, icons, ordering, recent interactions and multiple pages of numbers.
+- Verify switch states, use a real click for list rows, resize windows and inspect the app again between up to five explicit steps.
+- Keep the existing service base and the rollback to 0.9.0. Retry brief Windows file locks during update handoff.
+
 ## 0.15.7 — 2026-12-21
 
 - Includes the multi-display controls from the unpublished 0.15.6 candidate.

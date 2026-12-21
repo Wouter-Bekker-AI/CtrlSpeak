@@ -32,7 +32,7 @@ ScrollView {
                 Label { text: "Voice commands"; font.pixelSize: 27; font.bold: true; color: Theme.text }
                 Label {
                     Layout.fillWidth: true
-                    text: page.assistant ? "Assistant active · Tap " + (page.c.key || "f8").toUpperCase() + " for hands-free or hold for one request."
+                    text: page.assistant ? (page.c.phase === "listening" ? "Listening · Esc pauses" : page.c.busy ? page.c.title : "Microphone off · Click Listen in the dock or hold " + (page.c.key || "f8").toUpperCase() + " to speak.")
                         : !page.armed && page.s.decisionSaved
                         ? "Enabling Commands will also use your saved Decision 2 key. API charges may apply."
                         : "Right Ctrl still dictates. Choose how to control your screen."
@@ -80,6 +80,28 @@ ScrollView {
                     Label {
                         Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.text
                         text: "Say “Show numbers”, then “Click number three”. Try “Click Edit under Shipping” or “Move Outlook to screen two”. Esc interrupts."
+                    }
+                    RowLayout {
+                        visible: page.assistant; Layout.fillWidth: true
+                        TextField {
+                            objectName: "assistantText"; id: request; Layout.fillWidth: true; maximumLength: 260
+                            placeholderText: "Type a request, e.g. Maximize Notepad"
+                            color: Theme.text; implicitHeight: 38; leftPadding: 12
+                            background: Rectangle { color: "white"; radius: 10; border.color: request.activeFocus ? Theme.accent : Theme.outline }
+                            onAccepted: if (execute.enabled) execute.clicked()
+                        }
+                        GlassButton {
+                            id: execute; objectName: "runAssistantText"; text: "Run"
+                            enabled: page.assistant && !page.c.busy && request.text.trim().length > 0
+                            onClicked: if (page.backend.runAssistantText(request.text)) request.clear()
+                        }
+                    }
+                    GlassCheck {
+                        visible: page.assistant && !!(page.c.ai && page.c.ai.connected); Layout.fillWidth: true
+                        objectName: "assistantLabels"; enabled: !page.c.busy
+                        checked: !!(page.c.ai && page.c.ai.share)
+                        text: "Let Decision 2 resolve unclear requests using filtered control and group labels. Uses your Google AI key and limit. Also enables Find."
+                        onClicked: page.backend.configureDecision("", page.c.ai.cap, checked, false)
                     }
                     GlassCheck {
                         visible: page.assistant; Layout.fillWidth: true

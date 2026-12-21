@@ -83,16 +83,33 @@ def placement(rect, source, dest, edge):
     return x, y, right, bottom
 
 
+def relative_bounds(rect, work, size):
+    l, t, r, b = rect
+    x, y, right, bottom = work
+    factor = .88 if size in ("smaller", "narrower") else 1.12
+    width = min(right-x, max(1, round((r-l)*factor)))
+    height = min(bottom-y, max(1, round((b-t)*(1 if size in ("wider", "narrower") else factor))))
+    left = max(x, min((l+r-width)//2, right-width))
+    top = max(y, min((t+b-height)//2, bottom-height))
+    return left, top, left+width, top+height
+
+
+def _key(value):
+    # Control keys and common application abbreviations are spoken in full.
+    aliases = {"control": "ctrl", "microsoft": "ms"}
+    return "".join(aliases.get(w, w) for w in tokens(value))
+
+
 def _score(window, name):
-    key = "".join(tokens(name))
+    key = _key(name)
     if not key:
         return 1
     if key == "browser":
         return int(window.target.app in win.BROWSER_APPS.values())
     for value in (window.target.app, window.title):
-        if key == "".join(tokens(value)):
+        if key == _key(value):
             return 3
-    words = tokens(window.title)
+    words = [_key(word) for word in tokens(window.title)]
     for i in range(len(words)):
         chunk = ""
         for token in words[i:]:
@@ -277,7 +294,7 @@ def operate(row, task, valid, begin, foreground):
             u.SetForegroundWindow(hwnd)
             _wait(focused, valid)
         return "Verified · Window focused"
-    if task.action not in ("move", "restore"):
+    if task.action not in ("move", "restore", "resize"):
         raise Unavailable("Unknown window operation.")
     if minimized():
         show(9, lambda: not minimized())
@@ -287,7 +304,10 @@ def operate(row, task, valid, begin, foreground):
     if task.action == "restore":
         return "Verified · Restored"
     check()
-    x, y, r, b = placement(_rect(row.target.hwnd), row.display, dest, task.placement)
+    if task.action == "resize":
+        x, y, r, b = relative_bounds(_rect(row.target.hwnd), dest.work, task.placement)
+    else:
+        x, y, r, b = placement(_rect(row.target.hwnd), row.display, dest, task.placement)
     # SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS
     if not u.SetWindowPos(hwnd, None, x, y, r-x, b-y, 0x4014):
         raise Unavailable("Windows declined the move.")
@@ -307,4 +327,6 @@ def operate(row, task, valid, begin, foreground):
     _wait(arrived, valid)
     if was_maximized and not task.placement:
         show(3, maximized)
+    if task.action == "resize":
+        return "Verified · Resized"
     return f"Verified · Moved to screen {dest.number}"

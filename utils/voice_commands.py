@@ -32,6 +32,7 @@ class Request:
     window_task: object = None
     control_query: object = None
     follow_up: tuple = ()
+    decision_error: str = ''
     changing_window: bool = False
     delivered: tuple | None = None
     intent: object = None
@@ -61,6 +62,7 @@ class Commands:
         self.decision = Decision()
         self.assistant = ScreenAssistant(self)
         self.listen_after = self.level = 0.
+        self.heard = ''
         self.planner = ""
         self.enabled = self.actions = self.read = False
         self.key = "f8"
@@ -123,6 +125,7 @@ class Commands:
                         phase=self.phase, title=self.title, message=self.message,
                         ai=self.decision.public(), helium=bool(self.planner),
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
+                        numberPage=self.assistant.page+1, numberPages=len(self.assistant.pages),
                         numbers=self.assistant.points(), choices=[h.caption for h in job.choices] if job else [],
                         number=self.serial, busy=self.busy(), history=list(self.history),
                         steps=list(job.steps) if job else [], index=job.index if job else 0,
@@ -135,11 +138,13 @@ class Commands:
             if job is not self.request:
                 return
             self.request = None
+            if (self.phase == "listening" and not job.released) or self.phase == "recognizing":
+                self.assistant.live = False
             self.listen_after = self.clock() + .45
             self.rect, self.panel = outline, None
             self.outline_target = job.target
             self.phase, self.message = "result", message
-            self.until = self.clock() + (4 if outline else 3)
+            self.until = self.clock() + (5 if self.assistant.enabled else 4 if outline else 3)
             duration = max(0, round(1000 * (self.clock() - (job.released or job.started))))
             if len(job.steps) > 1:
                 message = f"{job.sent}/{len(job.steps)} shortcuts sent · " + message
@@ -154,6 +159,7 @@ class Commands:
 
     def cancel(self, message="Cancelled"):
         with self.lock:
+            self.heard = ""
             self.assistant.live = False
             self.assistant.clear_numbers()
             job = self.request
@@ -182,8 +188,36 @@ class Commands:
         except Unavailable as error:
             self._finish(job, str(error))
         except Exception as error:
-            log.warning("Command worker stopped [%s]", type(error).__name__)
-            self._finish(job, "Command interrupted. Check the microphone, provider or window.")
+            log.warning("Command stopped in %s [%s]", self.phase, type(error).__name__)
+            reason = {"listening": "Microphone failed. Check System → Audio input.",
+                      "recognizing": "Speech recognition failed. Check Routing.",
+                      "checking": "Could not inspect the app. Try Show numbers.",
+                      "aiming": "Could not activate the selected control."}
+            self._finish(job, reason.get(self.phase, "Command interrupted. Try again."))
+
+    def listen(self):
+        owner = getattr(self.host, "_dictation_controller", None)
+        if owner and owner.listen_hands_free():
+            return
+        with self.lock:
+            if not self.busy():
+                self.message = "Microphone unavailable. Check the client and audio input."
+                self.phase, self.until = "result", self.clock()+5
+
+    def run_text(self, text):
+        """Use the same target resolution and execution as recognized speech."""
+        with self.host._transcription_state_lock:
+            if self.host.is_transcription_busy():
+                return False
+            with self.lock:
+                if (not self.enabled or not self.assistant.enabled or self.busy() or
+                        not self.host.client_enabled or not text.strip() or len(text) > 260):
+                    return False
+                self.serial += 1
+                job = self.request = Request(self.serial, self.clock(), self.desktop.foreground(), route="Typed")
+                self.phase, self.title, self.message = "checking", "Finding the target", ""
+                self._spawn(job, lambda request: self.propose(request, text))
+                return True
 
     def start(self, *, continuing=False):
         with self.lock:
@@ -255,11 +289,18 @@ class Commands:
             self.host.cleanup_recording_file(path)
         self.propose(job, text)
 
+    def _same_window(self, target):
+        live = self.desktop.foreground()
+        if live == target:
+            return True
+        return bool(self.assistant.enabled and live and target and
+                    (live.hwnd, live.pid) == (target.hwnd, target.pid))
+
     def _current(self, job):
         return (self.request is job and not job.cancelled.is_set() and self.enabled
                 and self.clock() - job.started < 180
                 and (not job.deadline or self.clock() < job.deadline)
-                and self.host.client_enabled and (job.changing_window or self.desktop.foreground() == job.target))
+                and self.host.client_enabled and (job.changing_window or self._same_window(job.target)))
 
     def _select(self, job, text):
         """Parse locally first. Only explicit assistance prefixes cross the network."""
@@ -323,6 +364,14 @@ class Commands:
     def propose(self, job, text):
         if not self._current(job):
             self._finish(job, "Target changed. No action taken.")
+            return
+        if self.assistant.enabled:
+            with self.lock:
+                if not self._current(job):
+                    return
+                self.heard = " ".join(text.split())[:110]
+        if not text.strip():
+            self._finish(job, "No speech recognized. Check System → Audio input and try again.")
             return
         if self.assistant.handle(job, text):
             return
@@ -440,9 +489,11 @@ class Commands:
     def poll(self, healthy=True):
         with self.lock:
             if self.assistant.badges and (not healthy or self.clock() >= self.assistant.expires or
-                                          self.desktop.foreground() != self.assistant.badge_window):
+                                          not self._same_window(self.assistant.badge_window)):
                 self.assistant.clear_numbers()
             job = self.request
+            if self.clock() >= self.until and (not job or self.phase == "listening"):
+                self.heard = ""
             if not job:
                 if self.rect and (self.clock() >= self.until or
                                   self.desktop.foreground() != self.outline_target):

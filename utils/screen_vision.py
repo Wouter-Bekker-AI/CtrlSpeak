@@ -174,7 +174,7 @@ def locate(window, query, valid, selector=None):
     image = capture(box)
     origin = box[:2]
     hits = []
-    if not query.visual:
+    if not (query.context or query.position):
         try:
             lines = read_text(image)
             hits = ocr_matches(window, query, lines, origin)
@@ -185,7 +185,9 @@ def locate(window, query, valid, selector=None):
         if query.role == "tabitem":
             hits = [h for h in hits if h.center[1] < origin[1]+min(130, image.height//6)]
     if not hits and selector and valid():
-        rect = visual_box(selector, image, query.description, origin, valid)
+        goal = " ".join(filter(None, (query.description, "icon" if query.icon else query.role,
+                                      query.relation, query.context, query.position)))
+        rect = visual_box(selector, image, goal, origin, valid)
         if rect:
             hits = [Hit(window, "region", query.description, rect, "", "Gemini")]
     output = []

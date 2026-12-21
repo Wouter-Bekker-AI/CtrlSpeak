@@ -107,12 +107,12 @@ class Workflows:
             if steps:
                 return " → ".join(x.capitalize() for x in steps)
             from utils.screen_targets import interpret
-            from utils.window_intents import desktop_pair, window_command, scoped_control, pointer_request
+            from utils.window_intents import desktop_steps, window_command, scoped_control, pointer_request
             from utils.opensky.numbers import command
-            pair = desktop_pair(text)
-            if pair:
-                first, gesture, query = pair
-                return f"{first.capitalize()} → {gesture} {query.description} · Preview only"
+            sequence = desktop_steps(text)
+            if sequence:
+                first, rest = sequence
+                return " → ".join([first.capitalize(), *(f"{g} {q.description}" for g, q in rest)]) + " · Preview only"
             badge = command(text, False)
             if badge:
                 title = {"show": "Show numbers", "hide": "Hide numbers"}.get(badge, f"Click number {badge}")

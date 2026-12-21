@@ -151,3 +151,50 @@ def test_no_second_click_after_native_timeout(monkeypatch):
     monkeypatch.setattr(win, "_activate", fail)
     with pytest.raises(Unavailable, match="uncertain"):
         win.dispatch(item, lambda: True, lambda p: None)
+
+
+def test_context_at_multiple_resolutions_and_negative_monitor_origin():
+    from utils.screen_context import context_match
+    from utils.screen_targets import from_rows
+    rows = from_rows("w", [
+        dict(name="Country", role="text", rect=[-945, 320, 90, 24], id="label", owner="group"),
+        dict(name="", role="combobox", rect=[-830, 320, 160, 24], id="near", owner="group", sibling=2),
+        dict(name="", role="combobox", rect=[-830, 370, 160, 24], id="far", owner="group"),
+        dict(name="", role="button", rect=[-590, 250, 24, 24], id="gear", help="Settings", actions=["invoke"]),
+        dict(name="", role="button", rect=[-150, 240, 24, 24], id="zoom", automation="ZoomIn"),
+        dict(name="Close", role="button", rect=[-30, 1, 24, 24], id="x"),
+        dict(name="Close", role="button", rect=[-250, 420, 24, 24], id="x2")])
+    def pick(text):
+        hit, = context_match(interpret(text), rows, (-1000, 0, 0, 540))
+        return hit
+    assert pick("Click the dropdown next to Country").identity == "near"
+    assert pick("Click the gear icon").actions == ("invoke",)
+    assert pick("Click Zoom In").identity == "zoom"
+    assert pick("Click the X in the top right").identity == "x"
+    assert rows[1].anonymous and rows[1].sibling == 2
+
+
+def test_ordinal_result_and_button_with_overlapping_dialog():
+    from utils.screen_context import context_match
+    from dataclasses import replace
+    options = [Hit(1, "listitem", name, (30, n*30, 100, 30), name, parent="Search results")
+               for n, name in enumerate(["North", "West", "South"])]
+    assert context_match(interpret("Click the second result"), options[::-1]) == [options[1]]
+    assert not context_match(interpret("Click the fourth result"), options)
+    buttons = [replace(h, role="button") for h in options]
+    assert context_match(interpret("Click the last button"), buttons) == [buttons[-1]]
+    raised = replace(buttons[0], layer="dialog", identity="modal")
+    assert context_match(interpret("Click North"), buttons + [raised]) == [raised]
+    wrong = replace(buttons[0], name="Reset settings")
+    assert not context_match(interpret("Click Settings"), [wrong])
+
+
+def test_dense_layout_makes_every_control_reachable():
+    from utils.opensky import numbers
+    rows = [Hit("w", "button", "Test", (20+i%10, 30+i//10, 20, 20), str(i)) for i in range(57)]
+    pages = numbers.layout(rows, (0, 0, 300, 200), all_pages=True)
+    assert len(pages) > 1 and all(0 < len(p) <= 48 for p in pages)
+    assert sorted(int(h.identity) for page in pages for h, _, _ in page) == list(range(len(rows)))
+    assert numbers.command("next page", True) == "next"
+    assert numbers.command("previous numbers", True) == "previous"
+    assert numbers.command("next page", False) is None

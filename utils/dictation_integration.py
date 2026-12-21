@@ -129,6 +129,28 @@ class DesktopDictationController:
             return self.session.mode
         return "hold" if self.hold_committed and self.host.recording else None
 
+    def listen_hands_free(self):
+        """Start listening directly from the non-activating assistant dock."""
+        cmd = self.commands
+        with self.lock:
+            if (not cmd or not cmd.assistant.enabled or self._closed or self._command_down or
+                    self._await_release or self.resume_requested.is_set() or self.keyboard_fault or
+                    self.gestures.keys_down or self.pending_start or self.busy() or not self.mouse_ready
+                    or not self.mouse or not self.mouse.is_alive()):
+                return False
+            with self.host._transcription_state_lock:
+                if self.host.is_transcription_busy() or not self.host.client_enabled:
+                    return False
+                with cmd.lock:
+                    if not cmd.assistant.enabled or cmd.busy():
+                        return False
+                    self.gestures.reset()
+                    cmd.assistant.live = True
+                    if cmd.start(continuing=True):
+                        return True
+                    cmd.assistant.live = False
+                    return False
+
     def command_edge(self, key, down):
         """Called only for a physical Windows function key, before normal dispatch."""
         cmd = self.commands

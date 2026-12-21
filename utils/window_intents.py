@@ -52,7 +52,9 @@ def _words(text):
     if not isinstance(text, str) or len(text) > 260 or any(ord(x) < 32 for x in text):
         return ""
     clean = normalized(re.sub(r"[,;]+", " ", text)).strip(" .!?").removesuffix(" please")
-    return _PREFIX.sub("", clean)
+    clean = re.sub(r"^(?:i (?:want|need) you to|would you mind|please could you) ", "", clean)
+    clean = re.sub(r"^(?:okay |ok )?(?:could|can|would|will) you (?:please )?", "", clean)
+    return _PREFIX.sub("", clean).strip()
 
 
 def _screen(value):
@@ -101,6 +103,9 @@ def window_command(text):
     words = _words(text)
     if not words or _BLOCK.search(words):
         return None
+    resize = re.fullmatch(r"(?:make|resize) (.+?) (?:a little |a bit |slightly |somewhat )?(bigger|larger|wider|smaller|narrower)", words)
+    if resize:
+        return WindowCommand("resize", _scope(resize[1]), placement=resize[2])
     m = _WINDOW.fullmatch(words)
     if not m:
         return None
@@ -153,6 +158,8 @@ def scoped_control(text):
     match = re.fullmatch(r"(.+?) in (.+)", words)
     if not match:
         match = re.fullmatch(r"(.+? .+?) on (.+ (?:window|app|application))", words)
+    if match and re.fullmatch(r"(?:the )?(?:top|bottom)[ -](?:right|left)(?: corner)?", match[2]):
+        return text, None
     if match and not match[1].endswith("sign"):
         scope = _scope(match[2] + suffix)
         if scope.name == "browser" and not scope.screen:
@@ -163,30 +170,35 @@ def scoped_control(text):
     return text, None
 
 
-def desktop_pair(text):
-    """Resolve both clauses up front. The second must stay inside the first app."""
+def desktop_steps(text):
+    """Resolve all clauses before starting. Reinspect the same app after each step."""
     from utils.screen_targets import interpret
     from utils.opensky.numbers import command
     pieces = re.split(r" (?:and )?then ", _words(text))
-    if len(pieces) != 2:
+    if not 2 <= len(pieces) <= 5:
         return None
-    first, last = pieces
+    first, *rest = pieces
     task = window_command(first)
     if task:
-        if task.action not in ("focus", "maximize", "restore", "move"):
+        if task.action not in ("focus", "maximize", "restore", "move", "resize"):
             return None
     else:
         start = interpret(first)
-        if not start or start.point or start.role != "tabitem":
+        if not start or start.point or start.role not in ("tabitem", "checkbox", "listitem", "radiobutton", "menuitem"):
             return None
-    control, scope = scoped_control(last)
-    if scope or command(control, False) is not None:
-        return None
-    gesture, control = pointer_request(control)
-    query = interpret(control)
-    if not query or query.browser or window_command(last):
-        return None
-    return first, ("point" if query.point else gesture), query
+    steps = []
+    for i, clause in enumerate(rest):
+        control, scope = scoped_control(clause)
+        if scope or command(control, False) is not None:
+            return None
+        gesture, control = pointer_request(control)
+        query = interpret(control)
+        if not query or query.browser or window_command(clause):
+            return None
+        if i < len(rest)-1 and (query.point or gesture != "click"):
+            return None
+        steps.append(("point" if query.point else gesture, query))
+    return first, tuple(steps)
 
 
 def pointer_request(text):

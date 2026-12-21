@@ -18,6 +18,10 @@ class Query:
     browser: bool = False
     visual: bool = False
     context: str = ""
+    relation: str = ""
+    position: str = ""
+    icon: bool = False
+    desired: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -33,7 +37,15 @@ class Hit:
     state: bool | None = None
     method: str = ""
     suggestion: bool = False
-    raw_name: str = ""
+    raw_name: str | None = None
+    automation: str = ""
+    help: str = ""
+    owner: str = ""
+    sibling: int = 0
+    depth: int = 0
+    layer: str = ""
+    actions: tuple = ()
+    anonymous: bool = False
     raw_parent: str = ""
 
     @property
@@ -50,7 +62,8 @@ class Hit:
 
     @property
     def needs_review(self):
-        return self.suggestion or self.source == "Gemini" or (self.role != "tabitem" and bool(_SENSITIVE.search(self.name)))
+        return (self.suggestion or self.source == "Gemini" or (self.role != "tabitem" and
+                bool(_SENSITIVE.search(" ".join((self.name, self.help, self.automation))))))
 
 
 # Scope describes the kind of gesture, never the names of potential targets.
@@ -68,7 +81,10 @@ _SENSITIVE = re.compile(r"\b(?:send|delete|remove|pay|buy|purchase|order|post|sh
                         r"confirm|authorize|allow|accept|install|run|reset|erase|overwrite|subscribe|"
                         r"checkout|sign in|log in|password|sign out|close|disconnect|place bid|save|discard)\b", re.I)
 _ROLES = {"tab": "tabitem", "button": "button", "link": "hyperlink", "menu item": "menuitem",
-          "checkbox": "checkbox", "check box": "checkbox", "field": "edit", "text box": "edit"}
+          "checkbox": "checkbox", "check box": "checkbox", "field": "edit", "text box": "edit",
+          "drop down": "combobox", "dropdown": "combobox", "combo box": "combobox",
+          "slider": "slider", "document": "document", "image": "image", "list item": "listitem",
+          "radio button": "radiobutton", "text field": "edit", "input": "edit", "icon": "icon"}
 _KIND = "|".join(_ROLES)
 _TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
 _DIGITS = "zero one two three four five six seven eight nine".split()
@@ -80,6 +96,11 @@ def interpret(text):
     words = normalized(re.sub(r"[,;]+", " ", text)).strip(" .!?").removesuffix(" please")
     if not words:
         return None
+    desired = None
+    toggle = re.fullmatch(r"(?:(?:can|could|would) you )?(?:please )?(?:(turn|switch) (on|off) (.+)|(?:turn|switch) (.+) (on|off)|(check|uncheck|enable|disable) (.+))", words)
+    if toggle:
+        desired = (toggle[2] or toggle[5] or toggle[6]) in ("on", "check", "enable")
+        words = "click " + (toggle[3] or toggle[4] or toggle[7])
     m = _VERB.fullmatch(words)
     if not m or _REJECT.search(m["what"]):
         return None
@@ -89,22 +110,31 @@ def interpret(text):
     if re.search(r" (?:in|on) (?:my |the )?(?:browser(?: window)?|chrome|edge|firefox)$", label):
         label = re.sub(r" (?:in|on) (?:my |the )?(?:browser(?: window)?|chrome|edge|firefox)$", "", label)
         browser = True
-    context = ""
-    owner = re.fullmatch(r"(.+?) (?:under|within|inside|beneath|next to) (?:the )?(.+)", label)
+    label = label.replace("drop-down", "dropdown")
+    context = relation = position = ""
+    corner = re.fullmatch(r"(.+?) (?:at|on|in|near) (?:the )?((?:top|bottom)[ -](?:left|right))(?: corner)?", label)
+    if corner:
+        label, position = corner.groups()
+        position = position.replace("-", " ")
+    owner = re.fullmatch(r"(.+?) (under|within|inside|beneath|next to|beside|above|below|left of|right of|to the left of|to the right of) (?:the )?(.+)", label)
     if owner:
-        label, context = owner.groups()
+        label, relation, context = owner.groups()
+        relation = relation.removeprefix("to the ")
         context = re.sub(r" (?:panel|section|group|toolbar)$", "", context)
     kind = ""
     pre = re.fullmatch(r"(" + _KIND + r") (?:called |named |for |that says |labelled |labeled |with )?(.+)", label)
     post = re.fullmatch(r"(.+?) (?:browser )?(" + _KIND + r")", label)
-    if post:
+    if label in _ROLES and (context or position):
+        kind = label
+    elif post:
         label, kind = post.groups()
     elif pre:
         kind, label = pre.groups()
     label = label.strip(" '\"“”")
     if not label or label in ("it", "that", "this", "here", "there", "something", "everything", "anything"):
         return None
-    return Query(label, _ROLES.get(kind, ""), point, browser, context=context)
+    return Query(label, _ROLES.get(kind, "") if kind != "icon" else "", point, browser,
+                 context=context, relation=relation, position=position, icon=kind == "icon", desired=desired)
 
 
 def tokens(text):
@@ -136,7 +166,7 @@ def _inside(context, parent):
 def suggestions(query, rows):
     """Near matches are proposals. Even a unique proposal needs a user choice."""
     label = " ".join(tokens(query.description))
-    if len(label) < 5 or query.context or query.visual:
+    if len(label) < 5 or query.context or query.visual or query.position:
         return []
     result = []
     for hit in rows:
@@ -202,13 +232,25 @@ def from_rows(window, rows):
         x, y, w, h = row["rect"]
         if not all(type(v) is int for v in (x,y,w,h)) or not (2 < w <= 32768 and 2 < h <= 16384):
             continue
-        name = _clean_text(row["name"])
-        if not row["id"] or not name:
+        if not row["id"]:
             continue
+        auto = row.get("automation") or ""
+        help_text = _clean_text(row.get("help")) or ""
+        title = _clean_text(row["name"])
+        hint = re.sub(r"(?<=[a-z])(?=[A-Z])|[._-]+", " ", auto)
+        name = title or help_text or _clean_text(hint)
+        if not name:
+            if row["role"] in ("text", "custom", "group", "toolbar", "menubar", "document"):
+                continue
+            name = "Unlabelled " + row["role"]
         hits.append(Hit(window, row["role"], name, (x,y,w,h), row["id"],
                         selected=bool(row.get("selected")), parent=_clean_text(row.get("parent")) or "",
                         method=row.get("method", ""), state=row.get("state"),
-                        raw_name=row["name"], raw_parent=row.get("parent") or ""))
+                        raw_name=row["name"], raw_parent=row.get("parent") or "",
+                        automation=auto, help=help_text, owner=row.get("owner") or "",
+                        sibling=row.get("sibling", 0), depth=row.get("depth", 0),
+                        layer=row.get("layer", ""), actions=tuple(row.get("actions") or ()),
+                        anonymous=not bool(title or help_text or _clean_text(hint))))
     return hits
 
 

@@ -15,7 +15,9 @@ internal static class ScreenReader {
         ControlType.TabItem, ControlType.Button, ControlType.Hyperlink, ControlType.MenuItem,
         ControlType.RadioButton, ControlType.CheckBox, ControlType.ListItem, ControlType.TreeItem,
         ControlType.SplitButton, ControlType.ComboBox, ControlType.Edit, ControlType.DataItem,
-        ControlType.HeaderItem, ControlType.Text, ControlType.Custom
+        ControlType.HeaderItem, ControlType.Text, ControlType.Custom, ControlType.Image,
+        ControlType.Slider, ControlType.Document, ControlType.Spinner, ControlType.ScrollBar,
+        ControlType.Menu, ControlType.MenuBar, ControlType.ToolBar, ControlType.Group
     };
 
   // Ignore UIA defaults. A missing pattern must never look like "off".
@@ -46,6 +48,8 @@ internal static class ScreenReader {
         public string method { get; set; }
         public bool? state { get; set; }
         public string parent { get; set; }
+        public string automation { get; set; }
+        public string owner { get; set; }
     }
 
     static bool Available(AutomationElement el, AutomationProperty prop) {
@@ -60,6 +64,18 @@ internal static class ScreenReader {
         if (role == "button" && Available(el, AutomationElement.IsInvokePatternAvailableProperty))
             return "invoke";
         return "";
+    }
+
+    static string[] Interactions(AutomationElement el) {
+        var list = new List<string>();
+        if (Available(el, AutomationElement.IsInvokePatternAvailableProperty)) list.Add("invoke");
+        if (Available(el, AutomationElement.IsTogglePatternAvailableProperty)) list.Add("toggle");
+        if (Available(el, AutomationElement.IsSelectionItemPatternAvailableProperty)) list.Add("select");
+        if (Available(el, AutomationElement.IsExpandCollapsePatternAvailableProperty)) list.Add("expand");
+        if (Available(el, AutomationElement.IsRangeValuePatternAvailableProperty)) list.Add("adjust");
+        if (Available(el, AutomationElement.IsScrollPatternAvailableProperty)) list.Add("scroll");
+        if (Available(el, AutomationElement.IsValuePatternAvailableProperty)) list.Add("value");
+        return list.ToArray();
     }
 
     static bool? CachedState(AutomationElement el, string role) {
@@ -97,24 +113,31 @@ internal static class ScreenReader {
     static int visited;
     static bool truncated;
 
-    static void Visit(AutomationElement element, string parent, int depth, bool flat) {
+    static void Visit(AutomationElement element, string parent, int depth, bool flat,
+                      string owner = "", int sibling = 0, string layer = "") {
         if (++visited > 8000 || depth > 48 || rows.Count >= 2500) { truncated = true; return; }
         var c = element.Cached;
         if (c.IsPassword || !c.IsEnabled) return;
         var r = c.BoundingRectangle;
         var type = c.ControlType;
         string name = Name(c.Name), role = Role(type);
+        string automation = Name(c.AutomationId), help = Name(c.HelpText);
+        if (type == ControlType.Menu || type == ControlType.MenuBar) layer = "menu";
+        if (type == ControlType.Window && (depth > 0 ||
+            Available(element, WindowPattern.IsModalProperty))) layer = "dialog";
+        var runtime = element.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty) as int[];
+        string id = runtime == null ? "" : String.Join(".", runtime);
         if (!c.IsOffscreen && !r.IsEmpty && r.Width >= 3 && r.Height >= 3 &&
-                name != "" && Array.IndexOf(Types, type) >= 0) {
-            var runtime = element.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty) as int[];
+                Array.IndexOf(Types, type) >= 0) {
             if (runtime != null) {
-                string id = String.Join(".", runtime);
                 var rect = Box(r);
                 string method = Method(element, role);
                 bool? state = CachedState(element, role);
-                rows.Add(new { name, role, rect, id, parent, state, method, selected = state == true });
+                var actions = Interactions(element);
+                rows.Add(new { name, role, rect, id, parent, state, method, selected = state == true,
+                               automation, help, owner, sibling, depth, layer, actions });
                 if (request != null && request.id == id && request.role == role && request.name == name &&
-                    request.parent == parent && request.method == method && request.state == state &&
+                    request.parent == parent && request.owner == owner && request.automation == automation && request.method == method && request.state == state &&
                     Array.TrueForAll(new int[]{0,1,2,3}, i => request.rect[i] == rect[i])) {
                     if (target != null) throw new InvalidOperationException();
                     target = element;
@@ -129,8 +152,9 @@ internal static class ScreenReader {
             parent = parent == "" ? name : parent + " / " + name;
             if (parent.Length > 240) parent = parent.Substring(parent.Length-240);
         }
+        int index = 0;
         foreach (AutomationElement child in children) {
-            Visit(child, parent, depth+1, false);
+            Visit(child, parent, depth+1, false, id, index++, layer);
             if (truncated) break;
         }
     }
@@ -167,10 +191,14 @@ internal static class ScreenReader {
             var focus = AutomationElement.FocusedElement;
             if (focus != null && focus.Current.IsPassword) return 2;
             var json = new JavaScriptSerializer();
+            json.MaxJsonLength = 8388608;
             if (args[2] == "activate") request = json.Deserialize<Request>(Console.ReadLine());
             var cache = new CacheRequest();
             foreach (var prop in new[] { AutomationElement.NameProperty, AutomationElement.ControlTypeProperty,
-                    AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty,
+                    AutomationElement.AutomationIdProperty, AutomationElement.HelpTextProperty,
+                    AutomationElement.IsRangeValuePatternAvailableProperty, AutomationElement.IsScrollPatternAvailableProperty,
+                    AutomationElement.IsExpandCollapsePatternAvailableProperty, AutomationElement.IsValuePatternAvailableProperty,
+                    WindowPattern.IsModalProperty, AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty,
                     AutomationElement.IsPasswordProperty, AutomationElement.BoundingRectangleProperty,
                     AutomationElement.RuntimeIdProperty, SelectionItemPattern.IsSelectedProperty,
                     AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsSelectionItemPatternAvailableProperty,

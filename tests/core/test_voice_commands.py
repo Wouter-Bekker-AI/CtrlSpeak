@@ -588,3 +588,78 @@ def test_f8_uses_active_speech_route_and_raw_words(rig, monkeypatch, route, key,
     assert sent["fields"] == ({} if route == "server-default" else {"strategy": route})
     forwarded = key and route not in ("ubuntu-gpu-only", "gateway-tiny-only")
     assert sent["headers"].get("X-CtrlSpeak-OpenAI-Key") == (secret if forwarded else None)
+
+
+def test_assistant_typed_and_mic_use_same_dispatch_and_dock_only_transcript(rig, monkeypatch):
+    from utils.screen_targets import Hit
+    hit = Hit(rig.target, "button", "Observatory", (10, 20, 20, 20), "button")
+    c = assistant_fixture(rig, monkeypatch, [hit])
+    rig.text = "Click Observatory"
+    assert c.run_text(rig.text)
+    c.worker.join(2)
+    assert c.history[0]["route"].startswith("Typed") and c.heard == rig.text
+    assert "Observatory" not in repr(c.snapshot())
+    rig.speak()
+    assert rig.calls == [hit.center, hit.center]
+    rig.now += 6
+    c.poll()
+    assert not c.heard
+    c.configure(False, False, False, "f8")
+    assert not c.run_text(rig.text)
+
+
+def test_listen_button_uses_same_controller_and_voice_endpoint(rig, monkeypatch):
+    from utils.screen_targets import Hit
+    hit = Hit(rig.target, "button", "Home", (10, 20, 20, 20), "button")
+    c = assistant_fixture(rig, monkeypatch, [hit])
+    c.host._dictation_controller = rig.owner
+    rig.text = "Click Home"
+    def record(path, stop, endpoint):
+        assert endpoint(b"\xff\x22" * 11200) is None
+        path.write_bytes(endpoint(b"\0\0" * 30000))
+    c.host.record_audio = record
+    c.listen()
+    c.worker.join(2)
+    assert c.assistant.live and rig.calls == [hit.center]
+    assert c.heard == rig.text
+    c.cancel()
+    assert not c.assistant.live and not c.heard
+    rig.owner.mouse_ready = False
+    c.listen()
+    assert not c.assistant.live and "unavailable" in c.message
+
+
+def test_three_steps_refresh_after_each_verified_transition(rig, monkeypatch):
+    from utils import screen_windows
+    from utils.screen_targets import Hit
+    c = assistant_fixture(rig, monkeypatch, [])
+    def read(target, query, valid, *, scoped=False):
+        assert valid() and scoped == bool(rig.calls)
+        assert query.description == ["accounts", "daily digest", "details"][len(rig.calls)]
+        return [Hit(target, query.role or "button", query.description, (2,4,8,8), str(len(rig.calls)))]
+    def activate(hit, valid, arrived):
+        assert valid()
+        rig.calls.append(hit.name)
+        arrived(hit.center)
+        return "Verified · Tab selected" if len(rig.calls) == 1 else "Verified · On"
+    monkeypatch.setattr(screen_windows, "elements", lambda *_: [])
+    monkeypatch.setattr(screen_windows, "locate", read)
+    monkeypatch.setattr(screen_windows, "dispatch", activate)
+    rig.text = "Click the Accounts tab then click the Daily digest checkbox then click Details"
+    rig.speak()
+    assert rig.calls == ["accounts", "daily digest", "details"] and not c.busy()
+    rig.text = "Click the Accounts tab then click Details then erase the folder"
+    rig.speak()
+    assert len(rig.calls) == 3
+
+
+def test_child_focus_changes_do_not_cancel_assistant_requests(rig, monkeypatch):
+    c = assistant_fixture(rig, monkeypatch, [])
+    target = rig.target
+    rig.target = desktop.Target(target.hwnd, target.pid, 211, target.app)
+    assert c._same_window(target)
+    c.assistant.enabled = False
+    assert not c._same_window(target)
+    c.assistant.enabled = True
+    rig.target = desktop.Target(target.hwnd, 51, target.focus, target.app)
+    assert not c._same_window(target)
