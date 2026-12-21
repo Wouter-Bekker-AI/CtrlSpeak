@@ -1,4 +1,4 @@
-# CtrlSpeak API v0.15.1
+# CtrlSpeak API v0.15.5
 
 The Commands candidate uses existing v0.9.0 fields. Remote command audio uses ubuntu-gpu-only and omits cleanup and the caller's paid key. No screen data or new desktop authority is sent through the speech endpoint.
 

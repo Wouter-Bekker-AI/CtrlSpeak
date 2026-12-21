@@ -23,6 +23,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux'
@@ -76,6 +78,16 @@ jobs:
         run: python scripts/verify_google_windows.py
         timeout-minutes: 2
 
+      - name: Verify Windows assistant, pointer, OCR and Chrome tabs
+        if: runner.os == 'Windows' && matrix.python-version == '3.12'
+        env:
+          QT_QUICK_BACKEND: software
+        run: |
+          python scripts/build_screen_reader.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/verify_screen_windows.py
+        timeout-minutes: 3
+
       - name: Native Linux UI smoke checks
         if: runner.os == 'Linux'
         env:
@@ -85,12 +97,12 @@ jobs:
         timeout-minutes: 2
 
       - name: Build Aurora feature-branch candidate
-        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-')
+        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-preview-')
         run: python -m utils.build_exe
         timeout-minutes: 15
 
       - name: Verify packaged Aurora candidate
-        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-')
+        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-preview-')
         shell: bash
         env:
           QT_QUICK_BACKEND: software
@@ -157,15 +169,15 @@ jobs:
         timeout-minutes: 4
 
       - name: Restore a disposable copy through the Updates page
-        if: matrix.python-version == '3.12' && github.ref_name == 'codex/aurora-glass-google-v0151'
+        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-preview-')
         run: python scripts/verify_restore_090.py --candidate dist/${{ runner.os == 'Windows' && 'CtrlSpeak.exe' || 'CtrlSpeak' }}
         timeout-minutes: 8
 
       - name: Keep Aurora candidate verification artifacts
-        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-')
+        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-preview-')
         uses: actions/upload-artifact@v4
         with:
-          name: CtrlSpeak-0.15.1-candidate-${{ runner.os }}-x64
+          name: CtrlSpeak-0.15.5-candidate-${{ runner.os }}-x64
           path: |
             dist/CtrlSpeak*
             dist/ctrlspeak-candidate-health.json
@@ -174,7 +186,7 @@ jobs:
             dist/V0.15.0_COMMANDS.md
             dist/COMMAND_ROADMAP.md
           if-no-files-found: error
-          retention-days: ${{ (github.ref_name == 'codex/aurora-glass-commands-v012' || github.ref_name == 'codex/aurora-glass-google-v0151') && 30 || 3 }}
+          retention-days: 3
 
       - name: Check diff whitespace
         run: git diff --check
@@ -194,6 +206,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: server/whisper_transcription/pyproject.toml
 
       - name: Install API test dependencies without CUDA runtime wheels
         run: |

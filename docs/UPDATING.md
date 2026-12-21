@@ -1,5 +1,9 @@
 # Updating and releasing CtrlSpeak
 
+## Fast validation
+
+Regular Aurora branches run desktop and service checks in parallel, including native Windows assistant tests. Use a branch matching `codex/aurora-glass-preview-*` for a standalone candidate bundle. Release builds check the packaged resources and exercise rollback on disposable copies of the exact binaries before signing.
+
 ## Moving to Aurora Glass
 
 Update from 0.8.8 using the existing signed updater. The release includes
@@ -17,14 +21,14 @@ on Linux. Versions before 0.5 need one manual replacement; install a current
 verified standard executable under the stable name.
 
 1. Review the current and target versions and the expected download size.
-   **Download and install** starts the transfer; you can cancel before handoff.
+   **Download update** starts the transfer; you can cancel before handoff.
 2. An exact supported base can use a signed differential patch. CtrlSpeak
    verifies the patch and reconstructs the complete new executable in a private
    transaction directory, not over the running file. If no patch applies, or
    reconstruction fails, it uses the verified full download. Direct patches
    are generated from up to three recent patch-aware signed releases (0.8.2+).
 3. When the candidate is verified, finish any active dictation and choose
-   **Restart and install**. The detached helper waits for exit, preserves the
+   **Install and restart**. The detached helper waits for exit, preserves the
    previous executable, replaces it atomically, and waits for the new app's
    startup health receipt. If startup fails, it restores the previous build.
 4. Check the running version in the tray or control center. The Updates page
@@ -34,12 +38,12 @@ A small patch still needs disk space for reconstruction, startup extraction
 and failed-start recovery. Successful update payload caches retain two recent
 installs. Logs and audit metadata stay; active, failed and unrecognized
 transactions are not automatically pruned. **Check for updates** only offers upgrades.
-In 0.15.1 a separate **Roll back to 0.9.0** action checks the original public
+In 0.15.5 a separate **Roll back to 0.9.0** action checks the original public
 0.9.0 manifest and signature bundled with the app. It stages a matching local
 backup for this installation or retrieves that exact signed full asset from
 GitHub. Confirm **Restart with 0.9.0** after verification. This replaces only
 the desktop executable. Saved workflows stay on disk and are unavailable
-until you upgrade again. The helper retains 0.15.1 if 0.9.0 fails startup.
+until you upgrade again. The helper retains 0.15.5 if 0.9.0 fails startup.
 A manual rollback does not revert the gateway, worker or helper.
 Source checkouts can discover releases but must use Git to update themselves.
 

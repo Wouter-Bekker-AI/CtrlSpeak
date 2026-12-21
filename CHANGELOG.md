@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.5 — 2026-12-21
+
+- Windows can find and click visible targets by name. It reads accessible controls and falls back to Windows text recognition. Gemini vision is optional and requires permission to send the active window area to Google.
+- Choose **Commands → Start assistant**, then hold F8 for one command or tap it for hands-free listening. The floating bar shows microphone state, and an animated pointer marks the target.
+- Use the existing signed updater and retain the 0.9.0 recovery option. This release combines the 0.15.2 through 0.15.5 development milestones.
+
 ## 0.15.1 — 2026-12-21
 
 - Save a Gemini Decision 2 key and its monthly limit in Windows Credential Manager. Enabling Commands restores them without restoring label sharing, shortcut permissions or Helium.

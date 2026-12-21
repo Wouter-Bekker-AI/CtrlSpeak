@@ -67,6 +67,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux'
@@ -171,6 +173,32 @@ jobs:
           python -c "import json,os; p=json.load(open(os.environ['RUNNER_TEMP']+'/ctrlspeak-health.json'))['presentation']; assert p['ok'] and p['qml_loaded'] and p['toolkit']=='Qt Quick'"
           cp dist/CtrlSpeak release/CtrlSpeak-linux-x86_64
           chmod 755 release/CtrlSpeak-linux-x86_64
+
+      - name: Check packaged assistant resources
+        shell: bash
+        run: |
+          python - <<'PYTHON'
+          import os
+          from PyInstaller.archive.readers import CArchiveReader
+          windows = os.name == 'nt'
+          bundle = CArchiveReader('dist/CtrlSpeak.exe' if windows else 'dist/CtrlSpeak')
+          files = {name.replace(chr(92), '/') for name in bundle.toc}
+          for ui in ('CommandsPage', 'CommandPanel', 'CommandHighlight', 'WorkflowEditor',
+                     'GooglePanel', 'AssistantCursor', 'AssistantOrb', 'AssistantDock'):
+              assert 'ui/aurora/' + ui + '.qml' in files, ui
+          assert 'assets/aurora/commands.svg' in files
+          if windows:
+              assert 'tools/assistant/ScreenReader.exe' in files
+          modules = bundle.open_embedded_archive('PYZ.pyz').toc
+          for module in ('voice_commands', 'command_panel', 'command_intents', 'command_desktop',
+                         'command_workflows', 'command_ai', 'command_planner', 'credential_store',
+                         'restore_090', 'screen_assistant', 'screen_windows', 'screen_targets', 'screen_vision'):
+              assert 'utils.' + module in modules, module
+          PYTHON
+
+      - name: Restore a disposable release copy through the Updates page
+        run: python scripts/verify_restore_090.py --candidate dist/${{ runner.os == 'Windows' && 'CtrlSpeak.exe' || 'CtrlSpeak' }}
+        timeout-minutes: 8
 
       - name: Record build provenance
         shell: bash

@@ -34,6 +34,8 @@ it does not own the control centre or overlay.
 
 [Commands](V0.15.0_COMMANDS.md) reuse the recorder and speech backend through a separate session owner in utils/voice_commands.py. utils/command_intents.py parses completed raw utterances. No command goes to dictation injection. Only a current review ticket can reach the six shortcuts in utils/command_desktop.py. Qt owns the review panel and passive outline. The exercise field cannot create a ticket.
 
+In screen assistant mode, utils/screen_assistant.py uses Windows UI Automation, then local OCR or separately enabled Gemini vision. The bundled ScreenReader helper reads labels and bounds. The Python desktop adapter rechecks the target, drives mouse input and checks tab selection. Qt owns the floating controls and cursor animation. Hands-free segmentation uses the Freefall energy detector. See [third-party credits](../packaging/THIRD_PARTY_NOTICES.md).
+
 On Windows, the optional Decision 2 credential and limit share a dedicated Windows Credential Manager entry. The UI reads saved status at startup and the selector receives the key when the user enables Commands. Permissions for label sharing and Helium remain session scoped. The CLI runs by absolute path, with its own login and a filtered environment.
 
 ## Remote transcription

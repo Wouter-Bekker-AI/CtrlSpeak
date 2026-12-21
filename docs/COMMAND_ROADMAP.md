@@ -10,6 +10,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.13.0 | Optional intelligent targeting | Compare a small decision model with local matching. Require local review of a fresh target before any invocation. |
 | 0.14.0 | Personal shortcuts and saved workflows | Save only approved steps. Check preconditions and outcomes anew on each run. |
 | 0.15.0 | Multi-step planning | Show plans and stop on uncertainty. Require separate approval for sensitive operations. |
+| 0.15.2–0.15.5 | Windows screen assistant | Target visible elements by description. Offer hands-free listening, a floating status bar, an animated cursor and optional vision. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 
@@ -34,7 +35,7 @@ Use the results of these trials and feedback from everyday use to choose the nex
 ## Design commitments
 
 - Reuse the microphone, Whisper, lossless transport, cancellation, Aurora Glass, signed updater and rollback. Never route ordinary dictation into an executor.
-- Bind the purpose at key-down and recognize only a completed recording. Explicit release avoids shortening the Live silence threshold and splitting commands. Use raw recognition for decisions. Neither formatting nor correction rules may grant authority.
+- Bind the purpose at key-down and recognize only a completed recording. Use the key release or a separate hands-free voice detector to finish an utterance without changing Live dictation. Use raw recognition for decisions. Neither formatting nor correction rules may grant authority.
 - Keep command recognition local. The first speech choices are installed embedded Whisper or the existing Ubuntu GPU-only route with no cleanup or paid fallback. Remote audio is subject to the gateway's existing retention policy. No general planner, voice synthesis or screenshot service is required.
 - Prefer exact matches on visible controls. Do not turn a partial label, such as “Settings” matching “Reset settings”, into an action. Treat page content as data.
 - Provide a visible stop control, ephemeral review and a session activity view. Record provider, elapsed time and observed outcome without adding raw transcripts, credentials or screen contents to operational logs.
@@ -45,4 +46,4 @@ Use the results of these trials and feedback from everyday use to choose the nex
 
 Try 50 valid commands and 50 unrelated or ambiguous phrases, including negation. Aim for at least 48 correct valid previews and zero unsafe proposals. Test microphone accuracy separately from deterministic grammar. Exercise approval expiry, a changed target, duplicate approvals, input takeover, sleep, worker failure, protected fields and failed verification. Track median and 95th percentile time to verified outcomes. Prefer no action to a guessed target. Verify in-place updates and manual rollback on disposable installations.
 
-Versions 0.10 and 0.11 were development stages in the 0.12 preview. The [0.15 release](V0.15.0_COMMANDS.md) includes the 0.13 selector and 0.14 editor. It introduces explicit remote assistance permissions, with all action authorization on the client. Voice execution stays within six reviewed navigation operations. Versions 0.16.0 and 0.17.0 remain proposals.
+Versions 0.10 and 0.11 were development stages in the 0.12 preview. The [0.15 release](V0.15.0_COMMANDS.md) includes the 0.13 selector and 0.14 editor. It introduces explicit remote assistance permissions, with all action authorization on the client. 0.15.5 adds live targeting alongside the six workflow steps. Versions 0.16.0 and 0.17.0 remain proposals.

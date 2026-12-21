@@ -1,6 +1,6 @@
-# CtrlSpeak v0.15.1 · Aurora Glass
+# CtrlSpeak v0.15.5 · Aurora Glass
 
-**[Commands](docs/V0.15.0_COMMANDS.md) is optional.** Build voice shortcuts and rehearse plans locally. Windows supports individually reviewed browser steps, read-only highlighting and optional Google assistance. See the [roadmap](docs/COMMAND_ROADMAP.md).
+**[Commands](docs/V0.15.0_COMMANDS.md) is optional.** Build voice shortcuts and rehearse plans locally. On Windows choose **Commands → Start assistant**, hold F8 and say “Click the YouTube tab”. Tap F8 for hands-free listening. Press Esc to interrupt. See the [roadmap](docs/COMMAND_ROADMAP.md).
 
 CtrlSpeak records speech and inserts the transcript into the active text field.
 Use it on Windows or an Ubuntu **X11/Xorg** desktop, with local Whisper or a
@@ -9,8 +9,8 @@ an animated shortcut guide and matching recording overlays. Your existing
 shortcuts, settings and provider preferences carry over.
 
 In **Updates**, choose **Check for updates → Download update → Install and restart**.
-To return to 0.9.0 from 0.15.1, choose **Roll back to 0.9.0 → Restart with 0.9.0**.
-[0.15.1 release notes](docs/release-notes/v0.15.1.md) · [Previous release](docs/release-notes/v0.15.0.md)
+To return to 0.9.0 from 0.15.5, choose **Roll back to 0.9.0 → Restart with 0.9.0**.
+[0.15.5 release notes](docs/release-notes/v0.15.5.md) · [Previous release](docs/release-notes/v0.15.1.md)
 
 [Actual Capture screenshot](docs/design/v0.9.0-aurora-glass/capture.png) ·
 [Actual Guide screenshot](docs/design/v0.9.0-aurora-glass/guide.png)
