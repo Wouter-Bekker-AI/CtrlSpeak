@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from utils import command_desktop, screen_vision, screen_windows as win, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
-from utils.freefall.commands import Command, parse_line
+from utils.freefall.commands import Command, PIXELS, model_space, parse_all
 from utils.screen_targets import Hit, Query
 
 LIMIT = 16
@@ -23,6 +23,7 @@ def requested(text):
     words = normalized(text)
     return (words.startswith(("task ", "task,", "do this ", "open ", "launch ", "search ", "navigate ",
                               "start ", "go online ", "look up ", "type ", "enter ", "fill "))
+            or bool(re.search(r"\b(?:go to|visit|load) (?:https?://|www\.|(?:[\w-]+\.)+[a-z]{2,}\b)", words))
             or bool(re.search(r"\b(?:and then|then|and (?:search|find|open|click|go|select|type|navigate))\b", words)))
 
 
@@ -31,11 +32,15 @@ def parse_action(answer, view):
     line = answer["action"]
     if not line.isprintable() or len(line) > 600:
         raise Unavailable("Expected one action. Task stopped.")
-    cmd = parse_line(line, elements=view.table, width=image_size[0], height=image_size[1])
+    space = model_space(screen_vision.MODEL) if image_size[0] else PIXELS
+    parsed = parse_all(line, elements=view.table, width=image_size[0], height=image_size[1], space=space)
+    cmd = parsed[0] if len(parsed) == 1 else None
     if not isinstance(cmd, Command) or cmd.verb not in {
             "open", "el_press", "el_focus", "el_type", "press", "click", "double", "point",
             "scroll", "wait", "drag", "say", "done"}:
         raise Unavailable("No usable action on this screen. Task stopped.")
+    if cmd.verb in ("click", "double", "drag") and not image_size[0]:
+        raise Unavailable("A visual point needs a current image.")
     return cmd
 
 
@@ -87,6 +92,7 @@ class Runner:
         self.last_changed = False
         self.mutations = 0
         self.seq = 0
+        self.refreshes = 0
         self.ocr = False
         self.route = "Helium" if commands.planner else "Gemini"
         self.share_image = bool(not commands.planner and commands.assistant.vision)
@@ -245,11 +251,14 @@ class Runner:
         if cmd.verb == "scroll":
             if not cmd.args["dy"] or cmd.args["dx"]:
                 raise Unavailable("Choose a vertical scroll.")
+            point = None
+            if cmd.args["x"] or cmd.args["y"]:
+                point = view.pixel(cmd.args["x"], cmd.args["y"])
             return win.scroll(view.target, "scroll down" if cmd.args["dy"] < 0 else "scroll up",
-                              self.valid, self.arrived)
+                              self.valid, self.arrived, point=point, ticks=min(abs(cmd.args["dy"]), 8))
         if cmd.verb == "drag":
             if not win.unchanged(hit):
-                raise Unavailable("The drag target moved.")
+                raise win.StaleTarget("The drag target moved.")
             return desk.drag(view, cmd.args, self.valid)
         gesture = "click"
         if cmd.verb == "double" or cmd.args.get("count") == 2:
@@ -286,7 +295,8 @@ class Runner:
                 evidence = cmd.args["text"].strip()
                 if (self.mutations and not self.last_changed) or not current.corroborates(evidence):
                     return self.finish("Could not verify the final action. Check the app.")
-                return self.finish(f"{self.route} reports completion · {self.mutations} actions", evidence)
+                unit = "action" if self.mutations == 1 else "actions"
+                return self.finish(f"{self.route} reports completion · {self.mutations} {unit}", evidence)
             if turn == LIMIT:
                 break
             # Adapt Freefall Brain._repeats and _after_repeat to one action per turn.
@@ -305,7 +315,24 @@ class Runner:
                 return self.finish("Task stopped · Repeated step without progress")
             self.recent[signature] += 1
             self.attempts[signature] += 1
-            result = self.act(current, cmd, answer)
+            try:
+                result = self.act(current, cmd, answer)
+            except win.StaleTarget:
+                # An animated page moved the control before any click, text
+                # or drag was sent. Never replay a possibly delivered action.
+                if self.refreshes >= 2 or not self.valid():
+                    raise
+                self.refreshes += 1
+                after = self.observe()
+                changed = current.changed(after)
+                self.history.append(dict(action=cmd.as_written, expected=answer["expect"],
+                                         observed="Target moved. No action sent. Reassess the new screen.",
+                                         screen_changed=changed))
+                if changed:
+                    self.recent.clear()
+                    self.attempts[signature] -= 1
+                current = after
+                continue
             if cmd.verb != "wait":
                 self.mutations += 1
             after = self.settle(cmd, current)
@@ -314,7 +341,7 @@ class Runner:
                 self.recent.clear()
             if cmd.verb != "wait" or changed:
                 self.last_changed = changed or result.startswith("Verified · ")
-            self.history.append(dict(action=cmd.raw, expected=answer["expect"], observed=result,
+            self.history.append(dict(action=cmd.as_written, expected=answer["expect"], observed=result,
                                      screen_changed=changed))
             current = after
         self.finish("Task stopped · Step limit reached")

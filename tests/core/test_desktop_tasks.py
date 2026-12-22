@@ -258,3 +258,76 @@ def test_vision_sends_one_frame_only_when_chosen(rig, monkeypatch):
         rig.cmd.assistant.vision = enabled
         task_model.next_turn(rig.cmd, GOAL, [], view, lambda: True)
     assert calls == [None, view.image]
+
+
+def test_model_grid_scales_before_mapping_to_the_virtual_desktop():
+    view = screen(1, "Home", image=Image.new("RGB", (500, 400)))
+    command = tasks.parse_action(answer("drag 0 0 750 250"), view)
+    assert command.as_written == "drag 0 0 750 250"
+    assert command.args == dict(x1=0, y1=0, x2=375, y2=100)
+    assert view.pixel(command.args["x2"], command.args["y2"]) == (-249, 211)
+    with pytest.raises(Unavailable):
+        tasks.parse_action(answer("click 500 1001"), view)
+    with pytest.raises(Unavailable):
+        tasks.parse_action(answer("click 500 500"), screen(2, "Home"))
+    assert tasks.requested("Go to property24.com")
+    assert not tasks.requested("Go to the Property 24 tab")
+
+
+def test_changed_target_replans_from_new_control_ids_without_replaying(rig, monkeypatch):
+    dispatch = win.dispatch
+    def move_once(hit, *args):
+        if len(rig.observations) == 1:
+            raise win.StaleTarget("Layout changed")
+        return dispatch(hit, *args)
+    monkeypatch.setattr(win, "dispatch", move_once)
+    rig.screens = [screen(1, "Next"), screen(2, "Wrong target", "Next"), screen(3, "Results")]
+    rig.replies = ["click #1", "click #2", 'done "Results"']
+    rig.run()
+    assert rig.actions == ["Next"] and len(rig.observations) == 3
+    assert rig.cmd.task_detail == "Results"
+
+
+def test_uncertain_delivery_stops_immediately(rig, monkeypatch):
+    def unknown(hit, valid, arrived, gesture):
+        arrived(hit.center)
+        rig.actions.append(hit.name)
+        raise Unavailable("Unconfirmed click")
+    monkeypatch.setattr(win, "dispatch", unknown)
+    rig.screens = [screen(1, "Next")]
+    rig.replies = ["click #1", "click #1"]
+    rig.run()
+    assert rig.actions == ["Next"] and len(rig.observations) == 1
+    assert rig.cmd.message == "Unconfirmed click"
+
+
+def test_scroll_reaches_requested_panel(rig, monkeypatch):
+    def scroll(target, action, valid, arrived, *, point, ticks):
+        rig.actions.append((action, point, ticks))
+        return "Verified · Scrolled"
+    monkeypatch.setattr(win, "scroll", scroll)
+    rig.screens = [screen(1, "Menu", image=Image.new("RGB", (500, 400))), screen(2, "More details")]
+    rig.replies = ["scroll 750 250 0 -4", 'done "More details"']
+    rig.run()
+    assert rig.actions == [("scroll down", (-249, 211), 4)]
+
+
+def test_helium_replans_with_fresh_labels_and_no_api_charges(rig, monkeypatch):
+    rig.cmd.planner = "agy"
+    rig.screens = [screen(1, "Browse"), screen(2, "Overview", "Details"), screen(3, "Final result")]
+    observations = []
+    def cli_turn(binary, context, valid):
+        assert valid() and binary == "agy"
+        data = json.loads(context)
+        labels = {r["label"]: r["id"] for r in data["current_screen"]["controls"]}
+        assert len(data["previous_steps"]) == len(observations)
+        observations.append(labels)
+        if "Final result" in labels:
+            return answer('done "Final result"')
+        return answer("click #" + str(labels.get("Browse") or labels["Details"]))
+    monkeypatch.setattr(task_model, "_subscription", cli_turn)
+    monkeypatch.setattr(task_model, "_api", lambda *_: pytest.fail("No API fallback"))
+    rig.run()
+    assert rig.actions == ["Browse", "Details"] and len(observations) == 3
+    assert rig.cmd.message == "Helium reports completion · 2 actions"
+    assert rig.cmd.decision.usage.calls == 0

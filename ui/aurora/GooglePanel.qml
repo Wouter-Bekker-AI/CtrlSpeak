@@ -47,7 +47,7 @@ ColumnLayout {
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
-                text: "Try “Assist, make this page bigger”. Google receives the command text after local matching misses. API usage may be billed."
+                text: "Decision 2 helps match commands. Autonomous tasks use Gemini 3.5 Flash-Lite when Helium is off. Each task step sends screen context and can incur charges."
             }
             RowLayout {
                 visible: card.needsKey || card.online
@@ -129,7 +129,7 @@ ColumnLayout {
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
-                text: "Say “Plan the next tab with larger text”. Antigravity can propose up to five steps from the goal text. It uses its own account, history and quota. Check Pro sign-in and turn off AI credit overages in the CLI."
+                text: "Helium can plan shortcuts or guide Autonomous tasks under Controls. It uses your Antigravity account, history and quota. Check Pro sign-in and credit overages in the CLI."
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; color: Theme.muted; textFormat: Text.PlainText

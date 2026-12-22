@@ -63,7 +63,8 @@ class View:
         if not needle:
             return False
         labels = [self.prompt.get("app", ""), *self.prompt.get("local_ocr", [])]
-        labels.extend(el["label"] for el in self.prompt["controls"])
+        labels.extend(el["label"] for el in self.prompt["controls"]
+                      if el["role"] != "tabitem" or el.get("selected_or_on") is not False)
         def contains(label):
             return " " + needle + " " in " " + words(label) + " "
         if any(map(contains, labels)):
@@ -79,15 +80,15 @@ class View:
     def check_pixels(self, *points):
         """Compare each intended contact point with the frame the planner saw."""
         if not self.prompt.get("image_size") or self.image is None or win.bounds(self.target) != self.bounds:
-            raise Unavailable("The visual target changed.")
+            raise win.StaleTarget("The visual target changed.")
         current = downscale(screen_vision.capture(self.bounds), 1440)
         if current.size != self.image.size:
-            raise Unavailable("Window size changed.")
+            raise win.StaleTarget("Window size changed.")
         for x, y in points:
             self.pixel(x, y)
             box = (x-16, y-16, x+16, y+16)
             if diff_score(thumbnail(self.image.crop(box)), thumbnail(current.crop(box))) > 4:
-                raise Unavailable("The visual target changed.")
+                raise win.StaleTarget("The visual target changed.")
 
     def pixel(self, x, y):
         if not self.prompt.get("image_size") or self.image is None:

@@ -37,6 +37,10 @@ def protect(window, *, allow_minimized=False):
         raise Unavailable("The window is no longer visible.")
 
 
+class StaleTarget(Unavailable):
+    """A target changed before any action was sent."""
+
+
 class ReadFailed(Unavailable):
     """A failed accessibility query can still be resolved by local OCR."""
 
@@ -291,7 +295,7 @@ def dispatch(hit, valid, arrived, gesture="click"):
         raise Unavailable("The target is covered or has moved.")
     glide(dest, valid)
     if not valid() or not unchanged(hit):
-        raise Unavailable("The target changed. Try again.")
+        raise StaleTarget("The target changed. Try again.")
     protect(window)
     if not (_free() and _near(cursor(), dest, 1) and visible(window, cursor()) and valid()):
         raise Unavailable("Pointer or target changed.")
@@ -316,11 +320,11 @@ def dispatch(hit, valid, arrived, gesture="click"):
     return _outcome(hit, False)
 
 
-def scroll(window, action, valid, arrived):
+def scroll(window, action, valid, arrived, *, point=None, ticks=3):
     from utils.windows_input import INPUT, MOUSEINPUT, _send_input
     left, top, right, bottom = bounds(window)
-    dest = (left+right)//2, (top+bottom)//2
-    if not visible(window, dest) or not valid():
+    dest = point or ((left+right)//2, (top+bottom)//2)
+    if not 1 <= ticks <= 8 or not visible(window, dest) or not valid():
         raise Unavailable("Window is covered.")
     glide(dest, valid)
     protect(window)
@@ -336,7 +340,7 @@ def scroll(window, action, valid, arrived):
         before = None
     event = INPUT()
     event.type = 0
-    event.union.mi = MOUSEINPUT(0, 0, 360 if action == "scroll up" else -360, 0x0800, 0, 0)
+    event.union.mi = MOUSEINPUT(0, 0, ticks * (120 if action == "scroll up" else -120), 0x0800, 0, 0)
     arrived(dest)
     if not valid() or _send_input(1, ctypes.byref(event), ctypes.sizeof(INPUT)) != 1:
         raise Unavailable("Scroll interrupted.")

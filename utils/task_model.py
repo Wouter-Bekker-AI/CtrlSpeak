@@ -26,9 +26,11 @@ the active window in percent. Use IDs in preference to pixel clicks.
 click #N for a visible element, focus #N for a field, type #N "text" to click
 and fill a field, press enter to submit a search, press tab, press escape,
 press ctrl+f, press ctrl+a, press ctrl+plus, press ctrl+minus, wait 500.
-scroll 0 0 0 -4 scrolls down (+4 up). Use point "short visual description"
+scroll 0 0 0 -4 scrolls down (+4 up). With an image, scroll X Y 0 -4 scrolls
+a pane under a point. Use point "short visual description"
 to click a visible target without a suitable ID. When an image is supplied,
-click X Y, double X Y, rightclick X Y or drag X1 Y1 X2 Y2 use its pixel coordinates.
+click X Y, double X Y, rightclick X Y or drag X1 Y1 X2 Y2 use the 0 to 1000
+grid. X is horizontal, Y is vertical, 500 500 is the center.
 Use open for URLs, never type them into a web page or launch command interpreters.
 Only perform actions the requested goal needs. Never transmit secrets.
 say "what is missing" if blocked or clarification is required.

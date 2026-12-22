@@ -10,7 +10,7 @@
 
 ## What happens during a task
 
-CtrlSpeak inspects the foreground window and presents up to 150 visible controls. The planner chooses one action. CtrlSpeak checks the proposed target, performs the action and inspects the new screen. The next turn receives the updated controls and the previous outcomes. A completion report needs visible text from the latest observation. Verify consequential outcomes in the app itself.
+CtrlSpeak inspects the foreground window and presents up to 150 visible controls. The planner chooses one action. CtrlSpeak checks the proposed target, performs the action and inspects the new screen. The next turn receives the updated controls and previous outcomes. When a control moves before input is sent, CtrlSpeak can refresh the screen twice. It stops if input delivery is uncertain. A completion report needs visible text from the latest observation. Verify consequential outcomes in the app itself.
 
 The assistant can switch to an open app, launch a Start menu app by its name, open an HTTPS site, activate a control, type into a verified field, press common shortcuts, scroll, wait for a page or use a visual target. It can ask for clarification or stop when an app changes unexpectedly, a step repeats or the result cannot be confirmed. A task has up to 16 steps and three minutes. Review prompts expire after 30 seconds. Elevated apps and protected fields are unsupported.
 
