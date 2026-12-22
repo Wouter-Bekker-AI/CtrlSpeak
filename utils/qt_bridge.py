@@ -80,6 +80,7 @@ class AuroraBridge(QObject):
     stateChanged = Signal()
     requestAction = Signal(str)
     _jobFinished = Signal(object)
+    _googleProgress = Signal(int, str)
     _updateArrived = Signal(object)
 
     def __init__(self, parent=None, *, system_module=None, coordinator=None,
@@ -106,6 +107,7 @@ class AuroraBridge(QObject):
         self._last_check_generation = -1
         self._update_runtime = classify_runtime()
         self._coordinator = coordinator or get_update_coordinator(APP_VERSION)
+        self._googleProgress.connect(self._google_status, Qt.ConnectionType.QueuedConnection)
         self._jobFinished.connect(self._finish_job, Qt.ConnectionType.QueuedConnection)
         self._updateArrived.connect(self._apply_update, Qt.ConnectionType.QueuedConnection)
         self._update_listener = self._updateArrived.emit
@@ -443,21 +445,50 @@ class AuroraBridge(QObject):
                           googleStatus="Check the new path, then check login." if path else "CLI not found.")
             self.poll()
 
+    @Slot()
+    def setupGoogle(self):
+        self._start_google(setup=True)
+
     @Slot(bool)
     def googleLogin(self, interactive):
-        from utils.command_planner import login
-        if not self._state["commandsSupported"] or self._state["googleBusy"]:
+        self._start_google(interactive=interactive)
+
+    @Slot(int, str)
+    def _google_status(self, generation, message):
+        if generation == self._generation["google"] and self._state["googleBusy"]:
+            self._publish(googleStatus=message)
+
+    def _start_google(self, *, setup=False, interactive=False):
+        from utils import antigravity_setup
+        if (self._closed or not self._state["commandsSupported"]
+                or self._state["googleBusy"] or self.system.commands.busy()):
             return
-        path = self._state["cliPath"]
+        previous = self._state["cliPath"]
         self.rescanGoogle()
-        if not path or path != self._state["cliPath"] or self.system.commands.busy():
+        path = self._state["cliPath"]
+        if not setup and (not path or previous != path):
             return
         self._planner_binary = ""
         self.system.commands.set_planner("")
         self._generation["google"] += 1
+        generation = self._generation["google"]
         self._publish(googleBusy=True, googleReady=False,
-                      googleStatus="Finish signing in with Google in your browser." if interactive else "Checking local sign-in…")
-        self._run_job("google", self._generation["google"], lambda: login(path, interactive))
+                      googleStatus="Preparing Google sign-in…" if path else "Downloading Antigravity CLI…")
+        self.poll()
+
+        def report(message):
+            if self._closed:
+                raise Unavailable("Setup cancelled.")
+            self._googleProgress.emit(generation, message)
+
+        def work():
+            try:
+                binary = antigravity_setup.connect(path, setup=setup, interactive=interactive, report=report)
+                return binary, ""
+            except antigravity_setup.SetupError as exc:
+                return "", str(exc)
+
+        self._run_job("google", generation, work)
 
     @Slot(bool)
     def enablePlanner(self, enable):
@@ -477,7 +508,7 @@ class AuroraBridge(QObject):
         if self._offline:
             return
         urls = {"key": "https://aistudio.google.com/apikey", "credits": "https://me.developers.google.com/benefits",
-                "cli": "https://antigravity.google/docs/install/?tab=cli"}
+                "cli": "https://antigravity.google/docs/getting-started/?tab=cli"}
         if page in urls:
             webbrowser.open(urls[page])
 
@@ -731,10 +762,14 @@ class AuroraBridge(QObject):
         if generation != self._generation[kind] or (epoch is not None and epoch != self._config_epoch):
             return
         if kind == "google":
-            self._planner_binary = value if not error else ""
-            self._publish(googleBusy=False, googleReady=bool(self._planner_binary),
-                          googleStatus="Signed in. Confirm Pro and disable overages in the CLI before enabling."
-                          if self._planner_binary else "Could not confirm login. Verify the path and choose Sign in.")
+            from utils.command_planner import executable
+            current = executable()
+            binary, message = value if not error else ("", "Could not verify Google sign-in. Retry setup or use Installation help.")
+            if binary and binary != current:
+                binary, message = "", "CLI location changed. Check the path and run setup again."
+            self._planner_binary = binary
+            self._publish(cliPath=current, googleBusy=False, googleReady=bool(binary),
+                          googleStatus=message or "Signed in. Check your account and quota before enabling Helium.")
             return
         if kind in {"capabilities", "corrections"} and value is not None:
             current = get_runtime_backend_config() if kind == "corrections" else get_backend_config()

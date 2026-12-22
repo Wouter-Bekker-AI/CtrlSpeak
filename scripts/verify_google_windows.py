@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import shutil
 from pathlib import Path
@@ -13,9 +14,18 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 KEY = "synthetic-ctrlspeak-test-only"
-FAKE = """class Fake {
+FAKE = """using System;
+using System.IO;
+class Fake {
     static int Main(string[] args) {
-        return (args.Length == 2 && args[0] == "login" && args[1] == "--status") ? 0 : 1;
+        string marker = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "test-login");
+        if (args.Length == 2 && args[0] == "login" && args[1] == "--status")
+            return File.Exists(marker) ? 0 : 1;
+        if (args.Length == 1 && args[0] == "login" && !File.Exists(marker)) {
+            File.WriteAllText(marker, "test-only");
+            return 0;
+        }
+        return 2;
     }
 }
 """
@@ -47,6 +57,14 @@ def verify(step, profile, store):
         owner = gui.ManagementWindow()
     window, bridge = owner.window, owner.bridge
 
+    def wait_for_login():
+        for _ in range(140):
+            if not bridge.state["googleBusy"]:
+                break
+            QTest.qWait(100)
+        assert bridge.state["googleReady"], bridge.state["googleStatus"]
+        assert not bridge.state["commands"]["helium"]
+
     def field(name):
         item = window.findChild(QQuickItem, name)
         assert item is not None, name
@@ -68,6 +86,28 @@ def verify(step, profile, store):
         assert not bridge.state["decisionVaultError"], bridge.state["decisionStatus"]
         assert bridge.state["decisionSaved"] == (step == "restore")
         assert field("decisionKey").property("text") == ""
+        if step == "save":
+            from utils import antigravity_setup as setup
+            from requests import Response
+            assert not bridge.state["cliPath"]
+            assert field("setupGoogle").property("text") == "Install & sign in"
+            response = Response()
+            response.status_code = 200
+            response._content = (profile / "fixture.exe").read_bytes()
+            response._content_consumed = True
+            with patch.object(setup, "_SHA256", hashlib.sha256(response.content).hexdigest()), \
+                 patch.object(setup.requests, "get", return_value=response) as download:
+                click("setupGoogle")
+                wait_for_login()
+                download.assert_called_once()
+            assert binary.read_bytes() == response.content
+            assert (profile / "test-login").is_file()
+            print("Install & sign in passed with a fixture download and simulated browser approval", flush=True)
+        elif step == "restore":
+            assert field("setupGoogle").property("text") == "Set up CLI"
+            click("setupGoogle")
+            wait_for_login()
+            print("Setup reused the existing login without reinstalling or prompting again", flush=True)
         assert bridge.state["cliPath"] == str(binary.resolve())
         click("startAssistant")
         assert bridge.state["commands"]["assistant"] and not bridge.state["commands"]["vision"]
@@ -103,11 +143,7 @@ def verify(step, profile, store):
             assert not bridge.state["commands"]["actions"] and not bridge.state["commands"]["read"]
             assert bridge.system.commands.decision._key == KEY
             click("checkGoogle")
-            for _ in range(140):
-                if not bridge.state["googleBusy"]:
-                    break
-                QTest.qWait(100)
-            assert bridge.state["googleReady"], bridge.state["googleStatus"]
+            wait_for_login()
             click("enableHelium")
             assert bridge.state["commands"]["helium"]
             binary.rename(binary.with_suffix(".disabled"))
@@ -144,8 +180,7 @@ def main():
     store.DECISION_CREDENTIAL_TARGET = "CtrlSpeak/Tests/" + token
     with tempfile.TemporaryDirectory(prefix="CtrlSpeak Google ") as folder:
         root = Path(folder)
-        binary = root / "agy/bin/agy.exe"
-        binary.parent.mkdir(parents=True)
+        binary = root / "fixture.exe"
         source = root / "status.cs"
         source.write_text(FAKE)
         compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"

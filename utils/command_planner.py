@@ -36,16 +36,24 @@ _SCHEMA = {"type": "object", "required": ["steps"], "additionalProperties": Fals
                                     "items": {"type": "string", "enum": list(ACTIONS)}}}}
 
 
+class LoginRequired(Unavailable):
+    """The documented signed-out exit code of agy login --status."""
+
+
+def windows_cli_path():
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    if not local.is_absolute():
+        local = Path.home() / "AppData" / "Local"
+    return local / "agy" / "bin" / "agy.exe"
+
+
 def executable():
     """Prefer the Windows per-user installation. Never use a shell shim or CWD."""
     windows = sys.platform == "win32"
     name = "agy.exe" if windows else "agy"
     folders = []
     if windows:
-        local = Path(os.environ.get("LOCALAPPDATA", ""))
-        if not local.is_absolute():
-            local = Path.home() / "AppData" / "Local"
-        folders.append(local / "agy" / "bin")
+        folders.append(windows_cli_path().parent)
     folders.extend(Path(entry.strip('"')) for entry in os.get_exec_path())
     folders.append(Path.home() / ".local/bin")
     cwd = Path.cwd().resolve()
@@ -83,6 +91,8 @@ def _run(binary, args, cwd, cancel, timeout, data=b""):
                 while not cancel() and time.monotonic() < deadline:
                     try:
                         output, _ = proc.communicate(data, timeout=.2)
+                        if args == ["login", "--status"] and proc.returncode == 1:
+                            raise LoginRequired("Sign in to the Antigravity CLI.")
                         if proc.returncode or len(output) > 1_000_000:
                             raise Unavailable("Antigravity unavailable. Check login, CLI version and quota.")
                         return output

@@ -17,6 +17,7 @@ ColumnLayout {
     readonly property var limits: [1, 5, 10]
     readonly property int currentCap: online ? ai.cap : (s.decisionCap || 1)
     readonly property bool hasCli: !!s.cliPath
+    readonly property bool canSetup: !!s.commandsSupported && !s.googleBusy && !cmd.busy
     spacing: 13
     onVisibleChanged: {
         if (!visible) secret.clear()
@@ -125,7 +126,10 @@ ColumnLayout {
                 Layout.fillWidth: true
                 Label { text: "Helium planner"; color: Theme.text; font.pixelSize: 18; font.bold: true }
                 Item { Layout.fillWidth: true }
-                Label { text: card.cmd.helium ? "SESSION ON" : "OFF"; font.pixelSize: 11; font.bold: true; color: card.cmd.helium ? Theme.success : Theme.muted }
+                Label {
+                    text: card.cmd.helium ? "SESSION ON" : card.s.googleReady ? "SIGNED IN" : card.hasCli ? "CLI FOUND" : "OFF"
+                    font.pixelSize: 11; font.bold: true; color: card.s.googleReady ? Theme.success : Theme.muted
+                }
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
@@ -133,27 +137,37 @@ ColumnLayout {
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; color: Theme.muted; textFormat: Text.PlainText
-                text: card.hasCli ? card.s.cliPath : "Looking for %LOCALAPPDATA%\\agy\\bin\\agy.exe or agy.exe on PATH. Install the official CLI and select Rescan."
+                text: !card.s.commandsSupported ? "CLI setup requires Windows."
+                    : card.hasCli ? card.s.cliPath
+                    : "Install Google’s Antigravity CLI for your Windows account, then sign in through your browser. Your PATH stays unchanged."
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 7
-                GlassButton { text: "CLI setup"; onClicked: card.backend.googleHelp("cli") }
+                GlassButton {
+                    objectName: "setupGoogle"
+                    text: card.s.googleBusy ? "Working…" : card.hasCli ? "Set up CLI" : "Install & sign in"
+                    visible: !card.s.googleReady
+                    primary: true; enabled: card.canSetup
+                    onClicked: card.backend.setupGoogle()
+                }
                 GlassButton {
                     objectName: "rescanGoogle"; text: "Rescan"
-                    enabled: !!card.s.commandsSupported && !card.s.googleBusy && !card.cmd.busy
+                    enabled: card.canSetup
                     onClicked: card.backend.rescanGoogle()
                 }
                 GlassButton {
-                    text: "Sign in"; enabled: card.hasCli && !!card.s.commandsSupported && !card.s.googleBusy && !card.cmd.busy
+                    text: "Sign in"; visible: !!card.s.googleReady; enabled: card.canSetup
                     onClicked: card.backend.googleLogin(true)
                 }
                 GlassButton {
-                    objectName: "checkGoogle"; text: "Check login"; enabled: card.hasCli && !!card.s.commandsSupported && !card.s.googleBusy && !card.cmd.busy
+                    objectName: "checkGoogle"; text: "Check login"; visible: card.hasCli
+                    enabled: card.canSetup
                     onClicked: card.backend.googleLogin(false)
                 }
                 Item { Layout.fillWidth: true }
                 GlassButton {
-                    objectName: "enableHelium"; text: card.cmd.helium ? "Disable" : "Enable Helium"; primary: !card.cmd.helium
+                    objectName: "enableHelium"; text: card.cmd.helium ? "Disable" : "Enable Helium"
+                    primary: !!card.s.googleReady && !card.cmd.helium
                     enabled: !!card.cmd.helium || (card.active && !!card.s.googleReady && !card.s.googleBusy)
                     onClicked: card.backend.enablePlanner(!card.cmd.helium)
                 }
@@ -161,6 +175,12 @@ ColumnLayout {
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.accent
                 visible: !!card.s.googleStatus; text: card.s.googleStatus || ""
+            }
+            Label {
+                visible: !!card.s.commandsSupported
+                text: "<a href='cli'>Installation help</a>"
+                linkColor: Theme.muted; font.pixelSize: 12
+                onLinkActivated: card.backend.googleHelp("cli")
             }
         }
     }
