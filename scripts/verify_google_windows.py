@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from unittest.mock import patch
 
@@ -58,10 +59,13 @@ def verify(step, profile, store):
     window, bridge = owner.window, owner.bridge
 
     def wait_for_login():
-        for _ in range(140):
-            if not bridge.state["googleBusy"]:
-                break
-            QTest.qWait(100)
+        # Let the Python worker run between Qt events, including both CLI
+        # status checks and the simulated browser handoff on first install.
+        deadline = time.monotonic() + 14
+        while bridge.state["googleBusy"] and time.monotonic() < deadline:
+            QTest.qWait(30)
+            time.sleep(.02)
+        assert not bridge.state["googleBusy"], bridge.state["googleStatus"]
         assert bridge.state["googleReady"], bridge.state["googleStatus"]
         assert not bridge.state["commands"]["helium"]
 
