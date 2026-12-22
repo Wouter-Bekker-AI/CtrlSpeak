@@ -5,7 +5,6 @@ import hashlib
 import os
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import requests
@@ -26,14 +25,14 @@ class SetupError(Exception):
 def _download(output, progress):
     digest = hashlib.sha256()
     size = 0
-    deadline = time.monotonic() + 300
+    # Limit connection and socket inactivity only. Slow transfers can run to completion.
     with requests.get(_URL, stream=True, allow_redirects=False, timeout=(10, 30)) as response:
         if response.status_code != 200:
             raise SetupError("Google’s CLI download is unavailable. Try again or use Installation help.")
         for block in response.iter_content(1024 * 1024):
             size += len(block)
-            if size > _MAX_BYTES or time.monotonic() > deadline:
-                raise SetupError("The CLI download exceeded its size or time limit. Try again.")
+            if size > _MAX_BYTES:
+                raise SetupError("The CLI download exceeded the 512 MiB size limit. Nothing was installed.")
             output.write(block)
             digest.update(block)
             progress(size)

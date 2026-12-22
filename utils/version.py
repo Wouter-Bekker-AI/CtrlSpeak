@@ -1,3 +1,3 @@
 """Single source of truth for the CtrlSpeak application version."""
 
-APP_VERSION = "0.15.12"
+APP_VERSION = "0.15.13"

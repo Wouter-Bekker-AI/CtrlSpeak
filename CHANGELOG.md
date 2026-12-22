@@ -4,6 +4,10 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.13 — 2026-12-22
+
+- Remove the five-minute cutoff for Antigravity CLI downloads. Slow connections can finish while data keeps arriving. The installer still verifies the download before installation.
+
 ## 0.15.12 — 2026-12-22
 
 - Remember Helium when you enable it on Windows. Starting Assistant or Commands checks your existing CLI sign-in in the background and reconnects automatically.

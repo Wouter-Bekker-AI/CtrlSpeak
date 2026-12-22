@@ -16,7 +16,7 @@ ApplicationWindow {
     minimumWidth: 900
     minimumHeight: 620
     visible: false // The owner fits the native frame to the active work area before showing.
-    title: "CtrlSpeak " + (s.version || "0.15.12") + " · Aurora Glass"
+    title: "CtrlSpeak " + (s.version || "0.15.13") + " · Aurora Glass"
     color: Theme.background
     font.family: Theme.fontFamily
     font.pixelSize: 13
@@ -38,7 +38,7 @@ ApplicationWindow {
             spacing: 13
             Image { source: "../../assets/aurora/microphone-tile.png"; Layout.preferredWidth: 43; Layout.preferredHeight: 43; smooth: true }
             Label { text: "CtrlSpeak"; color: Theme.text; font.pixelSize: 27; font.weight: Font.Bold }
-            Label { text: "v" + (window.s.version || "0.15.12"); color: Theme.muted; font.pixelSize: 12; Layout.leftMargin: 7 }
+            Label { text: "v" + (window.s.version || "0.15.13"); color: Theme.muted; font.pixelSize: 12; Layout.leftMargin: 7 }
             Item { Layout.fillWidth: true }
             Rectangle {
                 implicitWidth: stateLabel.implicitWidth + 28

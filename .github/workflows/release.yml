@@ -38,7 +38,7 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
       - name: Verify unchanged backend for desktop patches
         id: backend
-        if: contains(fromJSON('["v0.15.7","v0.15.8","v0.15.9","v0.15.10","v0.15.11","v0.15.12"]'), env.RELEASE_TAG)
+        if: contains(fromJSON('["v0.15.7","v0.15.8","v0.15.9","v0.15.10","v0.15.11","v0.15.12","v0.15.13"]'), env.RELEASE_TAG)
         run: |
           git fetch --depth=1 origin refs/tags/v0.15.5:refs/tags/v0.15.5
           test "$(git rev-parse 'v0.15.5^{commit}')" = "c76fe3143ff5a61ba1729c302115a1b53693b3bb"

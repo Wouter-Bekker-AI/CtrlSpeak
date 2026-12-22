@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 import hashlib
 import os
+import time
 
 import pytest
 import requests
@@ -44,6 +45,26 @@ def test_verified_download_without_path_edit_or_overwrite(install, monkeypatch):
     monkeypatch.setattr(setup, "_download", lambda *_: pytest.fail("unexpected reinstallation"))
     assert setup.install(progress.append) == planner.executable() == str(target.resolve())
     assert os.environ["PATH"] == path
+
+
+def test_progressing_download_can_run_longer_than_five_minutes(install, monkeypatch):
+    target, response = install
+    elapsed = 0
+    progress = []
+
+    def slow_transfer(chunk_size):
+        nonlocal elapsed
+        for block in response.content:
+            elapsed += 25  # Continuous progress with no 30-second idle interval.
+            yield bytes([block])
+
+    monkeypatch.setattr(response, "iter_content", slow_transfer)
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "monotonic", lambda: elapsed)
+        setup.install(progress.append)
+    assert elapsed > 300
+    assert progress[-1] == len(response.content)
+    assert target.read_bytes() == response.content
 
 
 @pytest.mark.parametrize("fault", ["checksum", "redirect", "oversize", "network"])
