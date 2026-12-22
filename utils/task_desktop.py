@@ -1,7 +1,6 @@
 """Local adapters for Freefall actions. Never pass planner text to a shell."""
 from __future__ import annotations
 
-import ctypes
 from dataclasses import dataclass
 import json
 import os
@@ -14,7 +13,7 @@ from urllib.parse import urlsplit
 from utils import command_desktop, desktop_windows, screen_vision, screen_windows as win
 from utils.command_intents import Unavailable
 from utils.freefall.elements import parse_table
-from utils.freefall.gate import downscale
+from utils.freefall.gate import diff_score, downscale, thumbnail
 from utils.freefall.observation import diff_box
 from utils.freefall.open_links import instant_link, link_error
 from utils.screen_context import interactive, reading_order
@@ -56,6 +55,40 @@ class View:
             return False
         return diff_box(self.image, other.image)[0] > .002
 
+    def corroborates(self, evidence):
+        """Require a quotation in the last observation before reporting a result."""
+        def words(text):
+            return " ".join(re.findall(r"\w+", text.casefold()))
+        needle = words(evidence)
+        if not needle:
+            return False
+        labels = [self.prompt.get("app", ""), *self.prompt.get("local_ocr", [])]
+        labels.extend(el["label"] for el in self.prompt["controls"])
+        def contains(label):
+            return " " + needle + " " in " " + words(label) + " "
+        if any(map(contains, labels)):
+            return True
+        if self.image is not None and self.prompt.get("image_size") and "local_ocr" not in self.prompt:
+            try:
+                return any(contains(" ".join(w["text"] for w in line))
+                           for line in screen_vision.read_text(self.image))
+            except Unavailable:
+                pass
+        return False
+
+    def check_pixels(self, *points):
+        """Compare each intended contact point with the frame the planner saw."""
+        if not self.prompt.get("image_size") or self.image is None or win.bounds(self.target) != self.bounds:
+            raise Unavailable("The visual target changed.")
+        current = downscale(screen_vision.capture(self.bounds), 1440)
+        if current.size != self.image.size:
+            raise Unavailable("Window size changed.")
+        for x, y in points:
+            self.pixel(x, y)
+            box = (x-16, y-16, x+16, y+16)
+            if diff_score(thumbnail(self.image.crop(box)), thumbnail(current.crop(box))) > 4:
+                raise Unavailable("The visual target changed.")
+
     def pixel(self, x, y):
         if not self.prompt.get("image_size") or self.image is None:
             raise Unavailable("A visual point needs a current image.")
@@ -70,7 +103,7 @@ def table_for(sequence, box, rows, goal):
     words = set(re.findall(r"\w{3,}", goal.casefold()))
     def priority(h):
         relevant = bool(words.intersection(re.findall(r"\w+", h.name.casefold())))
-        return (not bool(h.layer), not relevant, not interactive(h), reading_order(h))
+        return (not bool(h.layer), not h.focused, not relevant, not interactive(h), reading_order(h))
     hits, records = {}, []
     for hit in sorted(rows, key=priority):
         x, y, width, height = hit.rect
@@ -92,6 +125,9 @@ def table_for(sequence, box, rows, goal):
     for n in table.elements:
         el, hit = table.get(n), hits[n]
         item = dict(id=n, role=hit.role, label=el.get("title", ""))
+        item["center_percent"] = [round(100*(hit.center[0]-l)/(r-l)), round(100*(hit.center[1]-t)/(b-t))]
+        if hit.focused:
+            item["focused"] = True
         if el.get("ancestor"):
             item["group"] = el["ancestor"]
         if hit.state is not None:
@@ -193,6 +229,7 @@ def open_target(view, name, valid, begin):
         else:
             os.startfile(address, "open")
         return "Requested browser navigation"
+    name = {"google chrome": "chrome", "microsoft edge": "edge", "mozilla firefox": "firefox"}.get(name, name)
     if not re.fullmatch(r"[\w .()+&'-]{1,70}", name) or BLOCKED.search(name):
         raise Unavailable("Choose an ordinary desktop application.")
     rows = desktop_windows.resolve(Scope(name), view.target, view.windows, [])
@@ -251,6 +288,7 @@ def drag(view, args, valid):
     end = view.pixel(args["x2"], args["y2"])
     if not (win.visible(view.target, start) and win.visible(view.target, end)):
         raise Unavailable("Drag area is covered.")
+    view.check_pixels((args["x1"], args["y1"]), (args["x2"], args["y2"]))
     win.glide(start, valid)
     if not valid() or not win._near(win.cursor(), start, 1) or not win._free():
         raise Unavailable("Drag interrupted.")

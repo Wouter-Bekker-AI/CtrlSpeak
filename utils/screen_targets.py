@@ -47,6 +47,7 @@ class Hit:
     actions: tuple = ()
     anonymous: bool = False
     raw_parent: str = ""
+    focused: bool = False
     previous_tab: Hit | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -245,6 +246,7 @@ def from_rows(window, rows):
                 continue
             name = "Unlabelled " + row["role"]
         hits.append(Hit(window, row["role"], name, (x,y,w,h), row["id"],
+                        focused=bool(row.get("focused")),
                         selected=bool(row.get("selected")), parent=_clean_text(row.get("parent")) or "",
                         method=row.get("method", ""), state=row.get("state"),
                         raw_name=row["name"], raw_parent=row.get("parent") or "",

@@ -135,7 +135,8 @@ internal static class ScreenReader {
                 bool? state = CachedState(element, role);
                 var actions = Interactions(element);
                 rows.Add(new { name, role, rect, id, parent, state, method, selected = state == true,
-                               automation, help, owner, sibling, depth, layer, actions });
+                               automation, help, owner, sibling, depth, layer, actions,
+                               focused = c.HasKeyboardFocus });
                 if (request != null && request.id == id && request.role == role && request.name == name &&
                     request.parent == parent && request.owner == owner && request.automation == automation && request.method == method && request.state == state &&
                     Array.TrueForAll(new int[]{0,1,2,3}, i => request.rect[i] == rect[i])) {
@@ -207,7 +208,8 @@ internal static class ScreenReader {
                     AutomationElement.IsRangeValuePatternAvailableProperty, AutomationElement.IsScrollPatternAvailableProperty,
                     AutomationElement.IsExpandCollapsePatternAvailableProperty, AutomationElement.IsValuePatternAvailableProperty,
                     WindowPattern.IsModalProperty, AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty,
-                    AutomationElement.IsPasswordProperty, AutomationElement.BoundingRectangleProperty,
+                    AutomationElement.IsPasswordProperty, AutomationElement.HasKeyboardFocusProperty,
+                    AutomationElement.BoundingRectangleProperty,
                     AutomationElement.RuntimeIdProperty, SelectionItemPattern.IsSelectedProperty,
                     AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsSelectionItemPatternAvailableProperty,
                     AutomationElement.IsInvokePatternAvailableProperty, TogglePattern.ToggleStateProperty,

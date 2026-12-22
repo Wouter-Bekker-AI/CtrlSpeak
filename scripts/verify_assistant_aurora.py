@@ -17,7 +17,7 @@ def verify():
     from PySide6.QtCore import QMetaObject, Qt
     from PySide6.QtQuick import QQuickItem
     from PySide6.QtTest import QTest
-    from utils import config_paths, qt_gui as gui, qt_bridge, screen_windows as win, system
+    from utils import command_desktop, config_paths, qt_gui as gui, qt_bridge, screen_windows as win, system
     from utils.dictation_integration import DesktopDictationController
     from utils.command_panel import CommandPanel
     config_paths.load_settings()
@@ -115,7 +115,16 @@ def verify():
                 return {"usageMetadata": {"promptTokenCount": 128, "totalTokenCount": 156},
                         "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": data}]}}]}
 
-            with patch("utils.screen_vision._generate", planner):
+            # This source test runs as python.exe. Give only the local fixture
+            # the app name seen by UI Automation in a packaged installation.
+            original = command_desktop.foreground
+            def packaged():
+                from dataclasses import replace
+                target = original()
+                return replace(target, app="CtrlSpeak") if target and target.pid == os.getpid() else target
+
+            with patch("utils.screen_vision._generate", planner), patch.object(
+                    command_desktop, "foreground", packaged):
                 click(window, "runAssistantText")
                 done()
             assert window.property("currentPage") == "Guide" and len(turns) == 2, turns

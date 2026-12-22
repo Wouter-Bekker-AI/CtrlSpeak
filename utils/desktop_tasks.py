@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import replace
 import re
 import threading
 import time
@@ -56,11 +55,18 @@ def review_needed(cmd, goal, hit, previous):
             url = urlsplit(address)
             domain = url.hostname.removeprefix("www.")
             host = domain.partition(".")[0]
-            compact = lambda s: re.sub(r"[\W_]", "", s.casefold())
+            literal = re.escape(address.casefold())
+            if re.search(r"(?<![\w./])" + literal + r"(?=$|[\s,!?])", goal.casefold()):
+                return False
             if url.query or url.fragment or url.path not in ("", "/") or url.port:
-                return address.casefold() not in goal.casefold()
-            return domain not in goal.casefold() and (domain != host+".com" or len(host) < 3 or
-                                                       compact(host) not in compact(goal))
+                return True
+            # A spoken brand only implies its exact .com host, never a substring.
+            if re.search(r"(?<![\w.-])(?:www\.)?" + re.escape(domain) + r"(?![\w.-])", goal.casefold()):
+                return False
+            if domain == host + ".com" and len(host) >= 3:
+                spoken = r"\s*".join(re.escape(ch) for ch in host)
+                return not re.search(r"(?<![\w.-])" + spoken + r"(?![\w.-])", goal.casefold())
+            return True
         return not contains_words(goal, name)
     if cmd.verb == "el_type":
         return not contains_words(goal, cmd.args["text"]) or bool(RISK.search(goal))
@@ -76,6 +82,7 @@ class Runner:
         self.approved = threading.Event()
         self.history = []
         self.recent = Counter()
+        self.attempts = Counter()
         self.last_field = None
         self.last_changed = False
         self.mutations = 0
@@ -168,8 +175,10 @@ class Runner:
             return view.hits[cmd.args["el"]]
         if cmd.verb in ("click", "double", "drag"):
             if cmd.verb == "drag":
+                view.check_pixels((cmd.args["x1"], cmd.args["y1"]), (cmd.args["x2"], cmd.args["y2"]))
                 x, y = view.pixel(cmd.args["x1"], cmd.args["y1"])
             else:
+                view.check_pixels((cmd.args["x"], cmd.args["y"]))
                 x, y = view.pixel(cmd.args["x"], cmd.args["y"])
             if not win.visible(view.target, (x, y)):
                 raise Unavailable("The visual target is covered.")
@@ -180,7 +189,7 @@ class Runner:
             query = Query(cmd.args["text"])
             options = win.locate(view.target, query, self.valid, scoped=True)
             if not options:
-                selector = self.c.decision if self.c.assistant.vision else None
+                selector = self.c.decision if self.share_image and self.c.assistant.vision else None
                 options = screen_vision.locate(view.target, query, self.valid, selector)
             if len(options) != 1:
                 raise Unavailable("The visual target was missing or ambiguous.")
@@ -212,6 +221,8 @@ class Runner:
         if cmd.verb == "open":
             return desk.open_target(view, cmd.args["text"], self.valid, self.begin)
         win.protect(view.target)
+        if cmd.verb == "el_focus" and hit.role not in ("edit", "combobox", "document"):
+            raise Unavailable("Choose an editable field to focus.")
         if cmd.verb == "el_type":
             result = desk.fill(hit, cmd.args["text"], self.valid, self.arrived)
             self.last_field = (hit.identity, hit.role)
@@ -224,6 +235,9 @@ class Runner:
             if previous and previous != focus:
                 raise Unavailable("The input field changed. Task stopped.")
             if not previous and view.target.focus != self.c.desktop.foreground().focus:
+                raise Unavailable("The focused control changed.")
+            was_focused = next(((h.identity, h.role) for h in view.hits.values() if h.focused), None)
+            if was_focused and was_focused != focus:
                 raise Unavailable("The focused control changed.")
             command_desktop._send(keys, self.valid)
             self.begin()
@@ -270,16 +284,27 @@ class Runner:
                 return self.finish("Task paused · More information needed", cmd.args["text"])
             if cmd.verb == "done":
                 evidence = cmd.args["text"].strip()
-                if not evidence or (self.mutations and not self.last_changed):
+                if (self.mutations and not self.last_changed) or not current.corroborates(evidence):
                     return self.finish("Could not verify the final action. Check the app.")
                 return self.finish(f"{self.route} reports completion · {self.mutations} actions", evidence)
             if turn == LIMIT:
                 break
             # Adapt Freefall Brain._repeats and _after_repeat to one action per turn.
-            signature = (current.target, cmd.raw)
-            if self.recent[signature] >= (2 if cmd.verb == "wait" else 1):
+            identity = (current.target.pid, current.target.hwnd) if current.target else None
+            if cmd.verb.startswith("el_"):
+                hit = current.hits[cmd.args["el"]]
+                action = (cmd.verb, hit.identity, hit.name, hit.state, cmd.args.get("text"))
+            else:
+                action = (cmd.verb, cmd.raw.casefold() if cmd.verb != "wait" else "")
+            signature = (identity, action)
+            # Carets, spinners and unrelated animation can change the picture
+            # without advancing a task. Never enter the same text twice.
+            maximum = 1 if cmd.verb == "el_type" else 6 if cmd.verb in ("scroll", "press") else 3
+            if (self.recent[signature] >= (2 if cmd.verb == "wait" else 1)
+                    or self.attempts[signature] >= maximum):
                 return self.finish("Task stopped · Repeated step without progress")
             self.recent[signature] += 1
+            self.attempts[signature] += 1
             result = self.act(current, cmd, answer)
             if cmd.verb != "wait":
                 self.mutations += 1

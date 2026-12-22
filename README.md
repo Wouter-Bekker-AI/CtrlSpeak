@@ -2,6 +2,8 @@
 
 **[Commands](docs/V0.15.0_COMMANDS.md) is optional.** Build voice shortcuts and rehearse plans locally. On Windows choose **Commands → Start assistant**, hold F8 and say “Move Notepad to screen two” or “Click File in Notepad”. Say “Show numbers” followed by “Click number three” or name a group with “Click Edit under Shipping”. Use **Listen** for hands-free speech or type a request and choose **Run**. See [screen understanding](docs/SCREEN_UNDERSTANDING.md). Press Esc to interrupt. See the [roadmap](docs/COMMAND_ROADMAP.md).
 
+**[Autonomous tasks](docs/DESKTOP_TASKS.md)** lets you give one goal on Windows. The assistant checks the current screen between steps and shows its progress on the floating bar. It requires a Google model and is off by default.
+
 CtrlSpeak records speech and inserts the transcript into the active text field.
 Use it on Windows or an Ubuntu **X11/Xorg** desktop, with local Whisper or a
 configured CtrlSpeak gateway. **Aurora Glass** brings a light control centre,

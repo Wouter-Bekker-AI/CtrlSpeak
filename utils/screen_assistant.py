@@ -111,9 +111,9 @@ class ScreenAssistant:
         if words.startswith(("plan ", "plan,", "assist ", "assist,", "run ", "run,")):
             return False
         sequence = desktop_steps(text)
-        if self.tasks and not sequence:
+        if self.tasks:
             from utils.desktop_tasks import Runner, requested
-            if requested(text):
+            if not sequence and requested(text):
                 Runner(c, job, re.sub(r"^task[, ]+", "", text, flags=re.I)).run()
                 return True
         if sequence:

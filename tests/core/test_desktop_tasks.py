@@ -206,3 +206,55 @@ def test_screen_coordinates_negative_origins_and_visual_change():
         screen(3, "Home").pixel(2, 2)
     with pytest.raises(Unavailable):
         a.pixel(500, 400)
+
+
+def test_unrelated_screen_change_is_not_completion(rig):
+    rig.screens = [screen(1, "Search"), screen(2, "Connecting")]
+    rig.replies = ["click #1", 'done "Houses in Pretoria"']
+    rig.run()
+    assert "Could not verify" in rig.cmd.message and not rig.cmd.task_detail
+
+
+def test_visual_click_checks_pixels_seen_by_the_planner(monkeypatch):
+    image = Image.new("RGB", (500, 400), "white")
+    view = screen(1, "Home", image=image)
+    monkeypatch.setattr(win, "bounds", lambda _: view.bounds)
+    current = image.copy()
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda _: current)
+    current.paste("black", (50, 50, 90, 90))
+    view.check_pixels((200, 200))
+    with pytest.raises(Unavailable, match="visual target changed"):
+        view.check_pixels((200, 200), (70, 70))
+
+
+def test_repeated_type_stops_even_when_the_window_is_animating(rig, monkeypatch):
+    rig.screens = [screen(1, "Search", "Loading"), screen(2, "Search", "Loaded")]
+    rig.replies = ['type #1 "Pretoria"', 'type #1 "Pretoria"']
+    def fill(hit, text, valid, arrived):
+        rig.actions.append(text)
+        return "Text sent"
+    monkeypatch.setattr(desk, "fill", fill)
+    rig.run()
+    assert rig.actions == ["Pretoria"] and "Repeated step" in rig.cmd.message
+
+
+def test_domain_must_match_spoken_brand_or_be_reviewed():
+    def review(address):
+        cmd = tasks.parse_action(answer('open "' + address + '"'), screen(1, "Home"))
+        return tasks.review_needed(cmd, GOAL, None, None)
+    assert not review("https://www.property24.com")
+    assert review("https://property.com") and review("https://property24.com.example.org")
+    assert review("https://property24.com/private?q=company")
+
+
+def test_vision_sends_one_frame_only_when_chosen(rig, monkeypatch):
+    view = screen(1, "Help", image=Image.new("RGB", (160, 80)))
+    calls = []
+    def collect(selector, context, frame, valid):
+        calls.append(frame)
+        return answer('done "Help"')
+    monkeypatch.setattr(task_model, "_api", collect)
+    for enabled in (False, True):
+        rig.cmd.assistant.vision = enabled
+        task_model.next_turn(rig.cmd, GOAL, [], view, lambda: True)
+    assert calls == [None, view.image]

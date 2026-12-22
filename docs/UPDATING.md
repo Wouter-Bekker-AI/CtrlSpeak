@@ -2,9 +2,9 @@
 
 ## 0.15.9 desktop patch
 
-Install 0.15.9 from 0.15.7 or another supported public version. Both patches use the same service base. Leave the superseded 0.15.6 draft unpublished. Do not rerun its deployment after this patch.
+Once released, install 0.15.9 from 0.15.8 or another supported public version. The desktop updates use the same service base. Leave the superseded 0.15.6 draft unpublished. Do not rerun its deployment after this patch.
 
-For these two tags the workflow verifies that the service tree and host deployment scripts match the pinned 0.15.5 source. The signed manifest records the desktop revision and service base and carries no backend deployment request. Both desktop packages share the same update feed. No private network join, service activation or installed Ubuntu companion update runs for either tag. The normal coordinated procedure below applies to other releases.
+For the 0.15.7, 0.15.8 and 0.15.9 tags the workflow verifies that the service tree and host deployment scripts match the pinned 0.15.5 source. The signed manifest records the desktop revision and service base and carries no backend deployment request. Both desktop packages share the same update feed. No private network join, service activation or installed Ubuntu companion update runs for these tags. The normal coordinated procedure below applies to other releases.
 
 ## Fast validation
 

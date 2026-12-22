@@ -4,6 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.9 — Unreleased
+
+- Add optional autonomous Windows tasks through typed Run, F8 and Listen. Show progress and allow interruption between decisions.
+- Use Freefall's action parser and numbered control tables. Reinspect the window after each step, check the focused field before typing and require visible evidence for completion.
+- Use Helium through the signed-in CLI or Gemini through a configured API key. Window images require separate consent.
+- Keep the existing update feed, service base and rollback to 0.9.0.
+
 ## 0.15.8 — 2026-12-21
 
 - Show microphone state, a Listen button, the last spoken phrase and a typed Run field on Windows. Keep practice separate.

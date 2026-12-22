@@ -21,6 +21,8 @@ Do not invent a screen, act on an old ID or repeat a failed action.
 Use these single-line actions, with straight double quotes around strings:
 open "app name" to switch or launch, open "https://example.com" for a site.
 Use a named browser first if requested. Navigate to the site, then use its own search.
+Controls have numbered IDs. center_percent describes position from the top left of
+the active window in percent. Use IDs in preference to pixel clicks.
 click #N for a visible element, focus #N for a field, type #N "text" to click
 and fill a field, press enter to submit a search, press tab, press escape,
 press ctrl+f, press ctrl+a, press ctrl+plus, press ctrl+minus, wait 500.
@@ -31,7 +33,9 @@ Use open for URLs, never type them into a web page or launch command interpreter
 Only perform actions the requested goal needs. Never transmit secrets.
 say "what is missing" if blocked or clarification is required.
 Return done "specific visible evidence" only when the newest screen confirms
-the entire goal. A click acknowledgement by itself is insufficient.
+the entire goal. Quote an exact substring of a single current control label, app
+name or OCR line. Include the result, not a generic button name. If needed, use
+wait 500 to read local OCR. A click acknowledgement by itself is insufficient.
 For every turn return action (one line), expect (brief observable outcome) and
 review (true for any externally visible, destructive, sensitive or uncertain action).
 Do not return code, multiple commands, credentials or unrelated page contents."""
