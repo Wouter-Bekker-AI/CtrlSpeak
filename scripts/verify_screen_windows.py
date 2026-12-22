@@ -80,7 +80,7 @@ def verify(root):
             while time.monotonic()<until:
                 spin()
             assert owner.command_edge("f8", False)
-            end = time.monotonic()+20
+            end = time.monotonic()+(55 if cmd.assistant.tasks else 20)
             orb = False
             while cmd.busy() and time.monotonic()<end:
                 spin()
@@ -185,7 +185,7 @@ def verify(root):
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
     assert not tabs.isMinimized()
-    other.setWindowTitle("CtrlSpeak 0.15.8 · Aurora Glass")
+    other.setWindowTitle("CtrlSpeak 0.15.9 · Aurora Glass")
     speak("Minimize the Control Speak window", pointer=False)
     assert other.isMinimized()
     speak("Restore it", pointer=False)
@@ -244,7 +244,10 @@ def verify(root):
     pages = []
     for index, title in enumerate(["Property24 - City map", "Research notes - YouTube"]):
         page = root / ("fixture" + str(index) + ".html")
-        page.write_text("<title>" + title + "</title><button>Violet Observatory</button>")
+        page.write_text("<title>" + title + "</title><button>Violet Observatory</button>" +
+                        '<form onsubmit="event.preventDefault();document.title=\'Results for \'+this.q.value;'
+                        'document.getElementById(\'out\').textContent=document.title">'
+                        '<input name="q" aria-label="City search"><button>Search</button></form><h2 id="out"></h2>')
         pages.append(page.as_uri())
     proc = subprocess.Popen([str(browser), "--user-data-dir=" + str(root / "profile"),
                              "--no-first-run", "--no-default-browser-check", "--disable-sync",
@@ -276,6 +279,39 @@ def verify(root):
         speak("Move this window to the right side", pointer=False)
         assert windows._rect(int(tabs.winId()))[0] > left
         speak("Scroll down in Lunar Ledger", "Scroll sent")
+        # The model sees only the current observation. Find the control by
+        # label in that turn, then assert a real browser form handler ran.
+        cmd.set_decision("synthetic-task-key-123", 1, False)
+        cmd.assistant.tasks = True
+        turns = []
+        def planner(key, body):
+            data = json.loads(body)
+            assert len(data["contents"][0]["parts"]) == 1
+            context = json.loads(data["contents"][0]["parts"][0]["text"])
+            screen = context["current_screen"]
+            rows = screen["controls"]
+            print("Task observation", screen["app"], [(r["role"], r["label"]) for r in rows
+                  if r["role"] in ("edit", "tabitem")], flush=True)
+            if not turns:
+                line = 'open "' + active.app + '"'
+            elif len(turns) == 1:
+                field = next(r for r in rows if r["role"] == "edit" and r["label"] == "City search")
+                line = 'type #' + str(field["id"]) + ' "houses in Pretoria"'
+            elif len(turns) == 2:
+                line = "press enter"
+            else:
+                assert any("Results for houses in Pretoria" in r["label"] for r in rows)
+                line = 'done "Results for houses in Pretoria"'
+            turns.append(line)
+            payload = json.dumps(dict(action=line, expect="Search results", review=False))
+            return {"usageMetadata": {"promptTokenCount": 200, "totalTokenCount": 250},
+                    "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": payload}]}}]}
+        with patch("utils.screen_vision._generate", planner):
+            speak(f"Open {active.app} and search for houses in Pretoria", "Gemini reports completion")
+        assert len(turns) == 4 and cmd.task_detail == "Results for houses in Pretoria", turns
+        assert "Pretoria" not in repr(cmd.history)
+        print("Autonomous Windows browser search confirmed through a fresh result observation", flush=True)
+        cmd.set_decision("", 1, False)
         tabs.close()
     finally:
         if proc.poll() is None:

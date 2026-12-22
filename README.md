@@ -1,4 +1,4 @@
-# CtrlSpeak v0.15.8 · Aurora Glass
+# CtrlSpeak v0.15.9 · Aurora Glass
 
 **[Commands](docs/V0.15.0_COMMANDS.md) is optional.** Build voice shortcuts and rehearse plans locally. On Windows choose **Commands → Start assistant**, hold F8 and say “Move Notepad to screen two” or “Click File in Notepad”. Say “Show numbers” followed by “Click number three” or name a group with “Click Edit under Shipping”. Use **Listen** for hands-free speech or type a request and choose **Run**. See [screen understanding](docs/SCREEN_UNDERSTANDING.md). Press Esc to interrupt. See the [roadmap](docs/COMMAND_ROADMAP.md).
 
@@ -9,8 +9,8 @@ an animated shortcut guide and matching recording overlays. Your existing
 shortcuts, settings and provider preferences carry over.
 
 In **Updates**, choose **Check for updates → Download update → Install and restart**.
-To return to 0.9.0 from 0.15.8, choose **Roll back to 0.9.0 → Restart with 0.9.0**.
-[0.15.8 release notes](docs/release-notes/v0.15.8.md) · [Window controls](docs/release-notes/v0.15.6.md)
+To return to 0.9.0 from 0.15.9, choose **Roll back to 0.9.0 → Restart with 0.9.0**.
+[0.15.9 release notes](docs/release-notes/v0.15.9.md) · [Window controls](docs/release-notes/v0.15.6.md)
 
 [Actual Capture screenshot](docs/design/v0.9.0-aurora-glass/capture.png) ·
 [Actual Guide screenshot](docs/design/v0.9.0-aurora-glass/guide.png)

@@ -33,6 +33,7 @@ class Request:
     control_query: object = None
     follow_up: tuple = ()
     decision_error: str = ''
+    task: object = None
     changing_window: bool = False
     delivered: tuple | None = None
     intent: object = None
@@ -62,7 +63,7 @@ class Commands:
         self.decision = Decision()
         self.assistant = ScreenAssistant(self)
         self.listen_after = self.level = 0.
-        self.heard = ''
+        self.heard = self.task_detail = ''
         self.planner = ""
         self.enabled = self.actions = self.read = False
         self.key = "f8"
@@ -106,6 +107,7 @@ class Commands:
                 raise Unavailable("Enable Commands and finish any current request first.")
             self.cancel()
             if key == "":
+                self.assistant.tasks = False
                 self.assistant.vision = False
             self.decision.configure(key.strip() if key is not None else None, cap, labels,
                                     remember=remember)
@@ -115,6 +117,7 @@ class Commands:
             if binary and (not self.enabled or self.busy() or binary != command_planner.executable()):
                 raise Unavailable("Enable Commands and check your Google sign-in.")
             self.cancel()
+            self.assistant.tasks = False
             self.planner = binary
 
     def snapshot(self):
@@ -125,6 +128,7 @@ class Commands:
                         phase=self.phase, title=self.title, message=self.message,
                         ai=self.decision.public(), helium=bool(self.planner),
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
+                        tasks=self.assistant.tasks, runningTask=bool(job and job.task),
                         numberPage=self.assistant.page+1, numberPages=len(self.assistant.pages),
                         numbers=self.assistant.points(), choices=[h.caption for h in job.choices] if job else [],
                         number=self.serial, busy=self.busy(), history=list(self.history),
@@ -144,7 +148,7 @@ class Commands:
             self.rect, self.panel = outline, None
             self.outline_target = job.target
             self.phase, self.message = "result", message
-            self.until = self.clock() + (5 if self.assistant.enabled else 4 if outline else 3)
+            self.until = self.clock() + (10 if job.task else 5 if self.assistant.enabled else 4 if outline else 3)
             duration = max(0, round(1000 * (self.clock() - (job.released or job.started))))
             if len(job.steps) > 1:
                 message = f"{job.sent}/{len(job.steps)} shortcuts sent · " + message
@@ -159,7 +163,7 @@ class Commands:
 
     def cancel(self, message="Cancelled"):
         with self.lock:
-            self.heard = ""
+            self.heard = self.task_detail = ""
             self.assistant.live = False
             self.assistant.clear_numbers()
             job = self.request
@@ -369,6 +373,7 @@ class Commands:
             with self.lock:
                 if not self._current(job):
                     return
+                self.task_detail = ""
                 self.heard = " ".join(text.split())[:110]
         if not text.strip():
             self._finish(job, "No speech recognized. Check System → Audio input and try again.")
@@ -428,6 +433,8 @@ class Commands:
             if not self._current(job):
                 self.cancel("Expired or changed target. No input sent.")
                 return False
+            if job.task:
+                return job.task.approve()
             handler = self._advance if self.phase == "verify" else self._execute
             self.phase, self.message = "running", "Rechecking " + job.target.app + "…"
             self.panel = None
@@ -493,13 +500,13 @@ class Commands:
                 self.assistant.clear_numbers()
             job = self.request
             if self.clock() >= self.until and (not job or self.phase == "listening"):
-                self.heard = ""
+                self.heard = self.task_detail = ""
             if not job:
                 if self.rect and (self.clock() >= self.until or
                                   self.desktop.foreground() != self.outline_target):
                     self.cancel()
                 return
-            if job.delivered:
+            if job.delivered and not job.task:
                 return
             age = self.clock() - job.started
             if not healthy or not self._current(job) or age > 180:

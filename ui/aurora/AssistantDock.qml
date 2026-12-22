@@ -62,7 +62,7 @@ Item {
             }
             Button {
                 implicitWidth: 60; implicitHeight: 32; visible: dock.working || !!dock.info.handsFree
-                text: dock.info.handsFree ? "Pause" : "Cancel"
+                text: dock.info.runningTask ? "Stop" : dock.info.handsFree ? "Pause" : "Cancel"
                 background: Rectangle { color: "#CEDFFE"; radius: 16 }
                 onClicked: dock.pause()
             }

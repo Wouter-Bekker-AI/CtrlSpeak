@@ -116,7 +116,7 @@ class CommandPanel:
         info = self.commands.snapshot()
         if info.get("assistant"):
             # This short-lived line stays in the local dock, outside activity and logging.
-            info["heard"] = getattr(self.commands, "heard", "")
+            info["heard"] = getattr(self.commands, "task_detail", "") or getattr(self.commands, "heard", "")
             if info["phase"] == "listening" and info["heard"] and info.get("history"):
                 info["message"] = info["history"][0]["result"]
         if info.get("assistant") and info["phase"] == "listening":
@@ -143,6 +143,8 @@ class CommandPanel:
         review = info["phase"] in ("review", "verify")
         multi = len(info.get("steps", [])) > 1
         w, h = min(430, area.width()), (245 if multi else 188) if review else 166
+        if info.get("runningTask") and review:
+            h = 264
         if info.get("choices"):
             review = True
             h = 144 + 47 * len(info["choices"])

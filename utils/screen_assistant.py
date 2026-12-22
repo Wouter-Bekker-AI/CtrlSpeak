@@ -12,7 +12,7 @@ from utils.window_intents import Scope, WindowCommand, desktop_steps, scoped_con
 class ScreenAssistant:
     def __init__(self, commands):
         self.commands = commands
-        self.enabled = self.vision = self.live = False
+        self.enabled = self.vision = self.live = self.tasks = False
         self.previous = self.last_hit = self.last_tab = None
         self.clear_numbers()
 
@@ -77,7 +77,7 @@ class ScreenAssistant:
 
     def off(self):
         self.clear_numbers()
-        self.enabled = self.vision = self.live = False
+        self.enabled = self.vision = self.live = self.tasks = False
         self.previous = self.last_hit = self.last_tab = None
 
     def _recall(self, job, back):
@@ -111,6 +111,11 @@ class ScreenAssistant:
         if words.startswith(("plan ", "plan,", "assist ", "assist,", "run ", "run,")):
             return False
         sequence = desktop_steps(text)
+        if self.tasks and not sequence:
+            from utils.desktop_tasks import Runner, requested
+            if requested(text):
+                Runner(c, job, re.sub(r"^task[, ]+", "", text, flags=re.I)).run()
+                return True
         if sequence:
             text, job.follow_up = sequence
         task = window_command(text)
@@ -128,6 +133,9 @@ class ScreenAssistant:
             gesture, control = pointer_request(control)
             query = interpret(control)
             if not query:
+                if self.tasks:
+                    Runner(c, job, text).run()
+                    return True
                 from utils.command_ai import safe_goal
                 if " then " in words or not words or len(words) > 260:
                     return False

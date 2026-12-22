@@ -115,11 +115,11 @@ def checked_steps(steps):
     return tuple(steps)
 
 
-def _parse(output):
+def _structured(output, agent):
     try:
         events = [json.loads(line) for line in output.splitlines() if line.strip()]
         init = events[0]["init"]
-        if (events[0]["event"] != "init" or init["agent"] != AGENT
+        if (events[0]["event"] != "init" or init["agent"] != agent
                 or init["model"] not in (MODEL, "gemini-helium")
                 or init["tools"] or init["permission_mode"] == "always-proceed"):
             raise ValueError
@@ -131,12 +131,16 @@ def _parse(output):
         result = events[-1]["result"]
         if events[-1]["event"] != "result" or result["status"] != "SUCCESS":
             raise ValueError
-        plan = result["structured_output"]
-        if not isinstance(plan, dict) or set(plan) != {"steps"}:
-            raise ValueError
-        return checked_steps(plan["steps"])
+        return result["structured_output"]
     except (KeyError, IndexError, AttributeError, TypeError, ValueError):
         raise Unavailable("Unrecognized or unsafe planner response. Nothing proposed.") from None
+
+
+def _parse(output):
+    plan = _structured(output, AGENT)
+    if not isinstance(plan, dict) or set(plan) != {"steps"}:
+        raise Unavailable("Unrecognized or unsafe planner response. Nothing proposed.")
+    return checked_steps(plan["steps"])
 
 
 def plan(binary, goal, valid):

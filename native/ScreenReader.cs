@@ -192,6 +192,14 @@ internal static class ScreenReader {
             if (focus != null && focus.Current.IsPassword) return 2;
             var json = new JavaScriptSerializer();
             json.MaxJsonLength = 8388608;
+            if (args[2] == "focus") {
+                if (focus == null || GetForegroundWindow() != hwnd) return 3;
+                Console.Write(json.Serialize(new {
+                    id = String.Join(".", focus.GetRuntimeId()),
+                    role = Role(focus.Current.ControlType)
+                }));
+                return 0;
+            }
             if (args[2] == "activate") request = json.Deserialize<Request>(Console.ReadLine());
             var cache = new CacheRequest();
             foreach (var prop in new[] { AutomationElement.NameProperty, AutomationElement.ControlTypeProperty,

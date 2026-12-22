@@ -85,7 +85,7 @@ ScrollView {
                         visible: page.assistant; Layout.fillWidth: true
                         TextField {
                             objectName: "assistantText"; id: request; Layout.fillWidth: true; maximumLength: 260
-                            placeholderText: "Type a request, e.g. Maximize Notepad"
+                            placeholderText: page.c.tasks ? "Give a goal, e.g. Open Chrome and search for hiking trails" : "Type a request, e.g. Maximize Notepad"
                             color: Theme.text; implicitHeight: 38; leftPadding: 12
                             background: Rectangle { color: "white"; radius: 10; border.color: request.activeFocus ? Theme.accent : Theme.outline }
                             onAccepted: if (execute.enabled) execute.clicked()
@@ -95,6 +95,21 @@ ScrollView {
                             enabled: page.assistant && !page.c.busy && request.text.trim().length > 0
                             onClicked: if (page.backend.runAssistantText(request.text)) request.clear()
                         }
+                    }
+                    GlassCheck {
+                        visible: page.assistant; Layout.fillWidth: true
+                        objectName: "desktopTasks"
+                        checked: !!page.c.tasks
+                        enabled: !!page.c.tasks || (!page.c.busy && (!!page.c.helium || !!(page.c.ai && page.c.ai.connected)))
+                        text: "Autonomous tasks · " + (page.c.helium ? "Helium via your signed-in CLI"
+                              : page.c.ai && page.c.ai.connected ? "Gemini API · multiple calls may incur charges"
+                              : "Enable Helium or a Google AI key under Google AI")
+                        onClicked: page.backend.setDesktopTasks(checked)
+                    }
+                    Label {
+                        visible: page.assistant; Layout.fillWidth: true; wrapMode: Text.Wrap
+                        color: Theme.muted; font.pixelSize: 12
+                        text: "Shares the goal, app names, control labels, local OCR and step history. Can open apps, click, type and scroll. Say “Task” before a goal or just describe what to do. Esc stops."
                     }
                     GlassCheck {
                         visible: page.assistant && !!(page.c.ai && page.c.ai.connected); Layout.fillWidth: true
@@ -108,7 +123,7 @@ ScrollView {
                         objectName: "visionOptIn"
                         checked: !!page.c.vision
                         enabled: !!page.c.vision || (!!(page.c.ai && page.c.ai.connected) && !page.c.busy)
-                        text: "Ask Gemini 3.5 Flash-Lite when local matching misses. Sends the request and a screenshot of the active window area, including overlaps. Uses your Google AI key and monthly limit."
+                        text: "Gemini vision · Share the active window area including overlaps on local misses and every Gemini API task step. Uses your Google AI key and monthly limit."
                         onClicked: page.backend.shareAssistantScreen(checked)
                     }
                 }

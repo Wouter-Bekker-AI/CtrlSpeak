@@ -4,7 +4,7 @@ from __future__ import annotations
 from utils import update_manager as updates
 
 OPERATION = "restore_090"
-SOURCE = "0.15.8"
+SOURCE = "0.15.9"
 TARGET = "0.9.0"
 
 # Exact published files, including their final LF. No network or mutable
@@ -55,7 +55,7 @@ def stage_backup(transaction, installed, asset, cancel_event):
             row = updates.read_transaction_journal(previous)
             if (row.get("product") != updates.PRODUCT_ID or row.get("state") != "installed"
                     or row.get("health_confirmed") is not True or row.get("source_version") != TARGET
-                    or row.get("version") not in ("0.15.0", "0.15.1", "0.15.5", "0.15.6", "0.15.7", SOURCE)
+                    or row.get("version") not in ("0.15.0", "0.15.1", "0.15.5", "0.15.6", "0.15.7", "0.15.8", SOURCE)
                     or row.get("installation_path") != str(installed)
                     or row.get("transaction_id") != child.name):
                 continue

@@ -43,6 +43,7 @@ Other bundled components retain their respective upstream licenses.
 https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71
 Source files src/freefall/audio/vad.py, capture/gate.py, act/mapping.py, act/windows.py, src/freefall/elements.py and clients/windows/src/uia.rs.
 The label cleaner, AX scoring and ordinal matching from src/freefall/live/resolve.py and the request encoder from src/freefall/decide/gemini_decisions.py are copied from Freefall. The Windows element identity and action selection are adapted from its UIA implementation.
+For desktop tasks CtrlSpeak also ships commands.py, draw.py (parser dependency), act/keys.py, elements.py, open_links.py and tlds.py from src/freefall at this revision. The frame difference function in utils/freefall/observation.py comes from live/agent.py. The task runner adapts the observe, dispatch, settle, repeat detection and completion flow in brain/loop.py to CtrlSpeak's Windows controller and Qt interface.
 CtrlSpeak uses the voice activity detector and adapts the image helpers and coordinate mapping under utils/freefall.
 
 MIT License
