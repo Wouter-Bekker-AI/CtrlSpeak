@@ -100,8 +100,9 @@ ScrollView {
                         visible: page.assistant; Layout.fillWidth: true
                         objectName: "desktopTasks"
                         checked: !!page.c.tasks
-                        enabled: !!page.c.tasks || (!page.c.busy && (!!page.c.helium || !!(page.c.ai && page.c.ai.connected)))
-                        text: "Autonomous tasks · " + (page.c.helium ? "Helium via your signed-in CLI"
+                        enabled: !!page.c.tasks || (!page.c.busy && !(page.s.heliumSaved && page.s.googleBusy) && (!!page.c.helium || !!(page.c.ai && page.c.ai.connected)))
+                        text: "Autonomous tasks · " + (page.s.heliumSaved && page.s.googleBusy ? "Checking Helium sign-in…"
+                              : page.c.helium ? "Helium via your signed-in CLI"
                               : page.c.ai && page.c.ai.connected ? "Gemini API · multiple calls may incur charges"
                               : "Enable Helium or a Google AI key under Google AI")
                         onClicked: page.backend.setDesktopTasks(checked)

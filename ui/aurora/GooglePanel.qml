@@ -127,16 +127,17 @@ ColumnLayout {
                 Label { text: "Helium planner"; color: Theme.text; font.pixelSize: 18; font.bold: true }
                 Item { Layout.fillWidth: true }
                 Label {
-                    text: card.cmd.helium ? "SESSION ON" : card.s.googleReady ? "SIGNED IN" : card.hasCli ? "CLI FOUND" : "OFF"
-                    font.pixelSize: 11; font.bold: true; color: card.s.googleReady ? Theme.success : Theme.muted
+                    objectName: "heliumStatus"
+                    text: card.cmd.helium ? "SAVED · ON" : card.s.heliumSaved ? (card.s.googleBusy ? "CHECKING…" : card.cmd.enabled ? "SAVED · OFF" : "SAVED") : card.s.googleReady ? "SIGNED IN" : card.hasCli ? "CLI FOUND" : "OFF"
+                    font.pixelSize: 11; font.bold: true; color: card.cmd.helium || card.s.googleReady ? Theme.success : Theme.muted
                 }
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
-                text: "Helium can plan shortcuts or guide Autonomous tasks under Controls. It uses your Antigravity account, history and quota. Check Pro sign-in and credit overages in the CLI."
+                text: "Helium uses your Antigravity account and quota. This PC remembers your choice and checks sign-in when you start Assistant or Commands."
             }
             Label {
-                Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; color: Theme.muted; textFormat: Text.PlainText
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; textFormat: Text.PlainText
                 text: !card.s.commandsSupported ? "CLI setup requires Windows."
                     : card.hasCli ? card.s.cliPath
                     : "Install Google’s Antigravity CLI (310 MiB) for your Windows account, then sign in through your browser. Your PATH stays unchanged."
@@ -166,10 +167,11 @@ ColumnLayout {
                 }
                 Item { Layout.fillWidth: true }
                 GlassButton {
-                    objectName: "enableHelium"; text: card.cmd.helium ? "Disable" : "Enable Helium"
-                    primary: !!card.s.googleReady && !card.cmd.helium
-                    enabled: !!card.cmd.helium || (card.active && !!card.s.googleReady && !card.s.googleBusy)
-                    onClicked: card.backend.enablePlanner(!card.cmd.helium)
+                    objectName: "enableHelium"
+                    text: card.s.heliumSaved ? "Disable Helium" : "Enable Helium"
+                    primary: !!card.s.googleReady && !card.s.heliumSaved
+                    enabled: card.s.heliumSaved ? !card.cmd.busy : (card.active && !!card.s.googleReady && !card.s.googleBusy)
+                    onClicked: card.backend.enablePlanner(!card.s.heliumSaved)
                 }
             }
             Label {

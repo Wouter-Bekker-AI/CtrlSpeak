@@ -4,6 +4,11 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.12 — 2026-12-22
+
+- Remember Helium when you enable it on Windows. Starting Assistant or Commands checks your existing CLI sign-in in the background and reconnects automatically.
+- Disable Helium to clear the saved choice, even with Commands off. Listening, autonomous tasks and screen sharing stay off at startup.
+
 ## 0.15.11 — 2026-12-22
 
 - Set up the Google Antigravity CLI directly from Commands on Windows. Reuse an existing installation and sign-in or install the verified portable executable in Local AppData without editing PATH.

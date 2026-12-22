@@ -22,6 +22,7 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.15.12" date="2026-12-22"><description><p>Remember the Helium planner preference across restarts on Windows.</p></description></release>
     <release version="0.15.11" date="2026-12-22"><description><p>Set up the Antigravity CLI and check Google sign-in from the Windows Commands page.</p></description></release>
     <release version="0.15.10" date="2026-12-22"><description><p>Retire the manual downgrade option and unused desktop components. Keep automatic recovery if startup fails.</p></description></release>
     <release version="0.15.9" date="2026-12-22"><description><p>Keep desktop updates and the rollback to 0.9.0 aligned with Windows.</p></description></release>

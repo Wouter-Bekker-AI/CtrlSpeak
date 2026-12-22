@@ -1,10 +1,10 @@
 # Updating and releasing CtrlSpeak
 
-## 0.15.11 desktop patch
+## 0.15.12 desktop patch
 
 Use **Check for updates** on the installed copy. Direct patches are generated for the three most recent eligible releases. Other supported versions can download the full signed application.
 
-The 0.15.7 through 0.15.11 desktop patches use the unchanged 0.15.5 service base. CI checks the service tree and host deployment scripts against that revision before signing. These releases leave the gateway, worker and Nova helper untouched. The coordinated deployment procedure below applies to other releases.
+The 0.15.7 through 0.15.12 desktop patches use the unchanged 0.15.5 service base. CI checks the service tree and host deployment scripts against that revision before signing. These releases leave the gateway, worker and Nova helper untouched. The coordinated deployment procedure below applies to other releases.
 
 ## Fast validation
 

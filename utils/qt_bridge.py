@@ -126,7 +126,12 @@ class AuroraBridge(QObject):
                            commandPreview="", commandError="", commands={})
         from utils.command_planner import executable
         self._planner_binary = ""
-        self._state.update(workflows=[], workflowStatus="", workflowFailure=False,
+        self._resume_planner = False
+        # This preference is only a comparison value. Never run a path read
+        # from settings. The CLI must be independently discovered and signed in.
+        with config_paths.settings_lock:
+            self._saved_planner = config_paths.settings.get("helium_cli_path", "") if self._state["commandsSupported"] else ""
+        self._state.update(heliumSaved=bool(self._saved_planner), workflows=[], workflowStatus="", workflowFailure=False,
                            cliPath=executable() if not offline else "", googleBusy=False,
                            googleStatus="", googleReady=False, decisionStatus="",
                            decisionSaved=False, decisionVaultError=False, decisionCap=1)
@@ -228,6 +233,8 @@ class AuroraBridge(QObject):
             return
         snapshot = self.system.transcription_ui_session.snapshot()
         if not self._offline and hasattr(self.system, "commands"):
+            if self._resume_planner and not self.system.commands.busy():
+                self._resume_helium()
             self._publish(commands=self.system.commands.snapshot())
         status = dict(self.system.get_dictation_status())
         presentation = dictation_presentation(status)
@@ -312,10 +319,14 @@ class AuroraBridge(QObject):
             starting = enabled and not commands.enabled
             commands.configure(enabled, actions, read, key)
             self._publish(commandError="")
-            if starting and self._state["decisionSaved"]:
-                self._read_decision(activate=True)
+            if starting:
+                if self._state["decisionSaved"]:
+                    self._read_decision(activate=True)
+                if self._saved_planner and not self._state["googleBusy"]:
+                    self._resume_planner = True
             elif not enabled:
-                self._publish(decisionStatus="", googleStatus="Helium off." if self._planner_binary else "")
+                self._resume_planner = False
+                self._publish(decisionStatus="", googleStatus="")
         except ValueError as error:
             self._publish(commandError=str(error))
         self.poll()
@@ -350,7 +361,8 @@ class AuroraBridge(QObject):
         with c.lock:
             if not enabled:
                 c.cancel()
-            c.assistant.tasks = bool(enabled and c.assistant.enabled and c.actions
+            restoring = self._state["heliumSaved"] and self._state["googleBusy"]
+            c.assistant.tasks = bool(enabled and not restoring and c.assistant.enabled and c.actions
                                      and not c.busy() and (c.planner or c.decision.enabled))
         self.poll()
 
@@ -432,6 +444,22 @@ class AuroraBridge(QObject):
         if self._state["commandsSupported"] and self._state["decisionVaultError"]:
             self._read_decision(activate=False)
 
+    def _resume_helium(self):
+        # The previous worker may still be leaving its session. Defer until
+        # idle so restoring the planner never interrupts an active command.
+        self._resume_planner = False
+        if not self._saved_planner or not self.system.commands.enabled or self._state["googleBusy"]:
+            return
+        self.rescanGoogle()
+        path = self._state["cliPath"]
+        if not path:
+            self._publish(googleStatus="Helium is saved. Install the CLI or select Rescan.")
+        elif path != self._saved_planner:
+            self._publish(googleStatus="CLI location changed. Disable Helium and enable it again for this installation.")
+        else:
+            # Silent status check only. Never install or open a browser here.
+            self._start_google()
+
     @Slot()
     def rescanGoogle(self):
         from utils.command_planner import executable
@@ -492,16 +520,32 @@ class AuroraBridge(QObject):
 
     @Slot(bool)
     def enablePlanner(self, enable):
-        if not self._state["commandsSupported"]:
+        if not self._state["commandsSupported"] or self._closed:
             return
+        commands = self.system.commands
+        binary = self._planner_binary if enable else ""
         try:
-            if enable and not self._planner_binary:
+            if enable and not binary:
                 raise Unavailable("Check your Google sign-in first.")
-            self.system.commands.set_planner(self._planner_binary if enable else "")
-            self._publish(googleStatus="Helium enabled for Plan requests." if enable else "Helium off.")
+            previous = commands.planner
+            if previous != binary:
+                commands.set_planner(binary)
+            try:
+                self._persist({"helium_cli_path": binary})
+            except ValueError:
+                if previous != binary:
+                    commands.set_planner(previous)
+                self._publish(googleStatus="Could not save the Helium preference. Check access to settings and retry.")
+                return
+            self._saved_planner = binary
+            self._resume_planner = False
+            self._publish(heliumSaved=bool(binary),
+                          googleStatus="Helium is on and will reconnect when you start Assistant or Commands."
+                          if enable else "Helium is off. It will stay off after restart.")
         except Unavailable as error:
             self._publish(googleStatus=str(error))
-        self.poll()
+        finally:
+            self.poll()
 
     @Slot(str)
     def googleHelp(self, page):
@@ -768,8 +812,24 @@ class AuroraBridge(QObject):
             if binary and binary != current:
                 binary, message = "", "CLI location changed. Check the path and run setup again."
             self._planner_binary = binary
+            if binary and self._saved_planner:
+                if binary != self._saved_planner:
+                    message = "CLI location changed. Disable Helium and enable it again for this installation."
+                elif self.system.commands.enabled:
+                    if self.system.commands.busy():
+                        self._resume_planner = True
+                        message = "Helium will reconnect after the current command."
+                    else:
+                        try:
+                            self.system.commands.set_planner(binary)
+                            message = "Helium reconnected with your saved preference."
+                        except Unavailable as exc:
+                            message = str(exc)
+                else:
+                    message = "Signed in. Helium will reconnect when you start Assistant or Commands."
             self._publish(cliPath=current, googleBusy=False, googleReady=bool(binary),
                           googleStatus=message or "Signed in. Check your account and quota before enabling Helium.")
+            self.poll()
             return
         if kind in {"capabilities", "corrections"} and value is not None:
             current = get_runtime_backend_config() if kind == "corrections" else get_backend_config()

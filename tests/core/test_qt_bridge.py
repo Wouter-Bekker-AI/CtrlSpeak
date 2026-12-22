@@ -581,3 +581,86 @@ def test_setup_google_recovers_after_failure_and_rejects_changed_path(google, mo
     drain_until(lambda: not b.state["googleBusy"], qt_app)
     assert b.state["cliPath"] == path and not b.state["googleReady"]
     assert "location changed" in b.state["googleStatus"]
+
+
+@pytest.fixture
+def remembered(google, monkeypatch, qt_app):
+    from utils import command_planner as planner
+    b, _, _ = google
+    calls = []
+    monkeypatch.setattr(planner, "executable", lambda: "installed/agy.exe")
+    def login(binary, interactive):
+        calls.append((binary, interactive))
+        return binary
+    monkeypatch.setattr(planner, "login", login)
+    b.rescanGoogle()
+    b.googleLogin(False)
+    drain_until(lambda: b.state["googleReady"], qt_app)
+    b.enablePlanner(True)
+    assert b.state["heliumSaved"] and b.state["commands"]["helium"]
+    b.setCommands(False, False, False, "f8")
+    assert b.state["heliumSaved"] and not b.state["commands"]["helium"]
+    config_paths.load_settings()
+    assert config_paths.settings["helium_cli_path"] == "installed/agy.exe"
+    calls.clear()
+    return b, calls
+
+
+def test_remembered_helium_checks_status_and_disable_persists(remembered, qt_app):
+    b, calls = remembered
+    b.setCommands(True, False, False, "f8")
+    drain_until(lambda: not b.state["googleBusy"], qt_app)
+    assert calls == [("installed/agy.exe", False)]
+    assert b.state["commands"]["helium"]
+    assert not any(b.state["commands"][key] for key in ("actions", "read", "vision", "tasks", "handsFree"))
+    b.setCommands(False, False, False, "f8")
+    b.enablePlanner(False)
+    config_paths.load_settings()
+    assert not config_paths.settings["helium_cli_path"] and not b.state["heliumSaved"]
+    b.setCommands(True, False, False, "f8")
+    assert not b.state["commands"]["helium"] and len(calls) == 1
+
+
+@pytest.mark.parametrize("discovered", ["", "other/agy.exe"])
+def test_helium_never_executes_a_missing_or_changed_installation(remembered, monkeypatch, discovered):
+    from utils import command_planner as planner
+    b, calls = remembered
+    monkeypatch.setattr(planner, "executable", lambda: discovered)
+    b.setCommands(True, False, False, "f8")
+    assert not calls and not b.state["googleBusy"] and not b.state["commands"]["helium"]
+    assert b.state["heliumSaved"] and b.state["cliPath"] == discovered
+
+
+def test_expired_login_waits_for_user_setup_then_reconnects(remembered, monkeypatch, qt_app):
+    from utils import command_planner as planner
+    b, calls = remembered
+    def signed_out(binary, interactive):
+        calls.append(interactive)
+        if not interactive:
+            raise planner.LoginRequired("signed out")
+        return binary
+    monkeypatch.setattr(planner, "login", signed_out)
+    b.setCommands(True, False, False, "f8")
+    drain_until(lambda: not b.state["googleBusy"], qt_app)
+    assert calls == [False] and not b.state["commands"]["helium"]
+    assert "signed out" in b.state["googleStatus"] and b.state["heliumSaved"]
+    b.setupGoogle()
+    drain_until(lambda: not b.state["googleBusy"], qt_app)
+    assert calls == [False, False, True] and b.state["commands"]["helium"]
+
+
+def test_disable_while_checking_prevents_late_reenable(remembered, qt_app):
+    b, calls = remembered
+    b.setCommands(True, False, False, "f8")
+    assert b.state["googleBusy"]
+    b.enablePlanner(False)
+    drain_until(lambda: not b.state["googleBusy"], qt_app)
+    assert not b.state["commands"]["helium"] and not b.state["heliumSaved"]
+
+
+def test_helium_preference_write_failure_is_visible(remembered, monkeypatch):
+    b, _ = remembered
+    monkeypatch.setattr(config_paths, "save_settings", lambda: False)
+    b.enablePlanner(False)
+    assert b.state["heliumSaved"] and "Could not save" in b.state["googleStatus"]
+    assert config_paths.settings["helium_cli_path"] == "installed/agy.exe"

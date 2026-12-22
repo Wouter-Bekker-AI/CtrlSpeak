@@ -58,7 +58,7 @@ def verify(step, profile, store):
         owner = gui.ManagementWindow()
     window, bridge = owner.window, owner.bridge
 
-    def wait_for_login():
+    def wait_for_login(*, helium=False):
         # Let the Python worker run between Qt events, including both CLI
         # status checks and the simulated browser handoff on first install.
         deadline = time.monotonic() + 14
@@ -67,7 +67,7 @@ def verify(step, profile, store):
             time.sleep(.02)
         assert not bridge.state["googleBusy"], bridge.state["googleStatus"]
         assert bridge.state["googleReady"], bridge.state["googleStatus"]
-        assert not bridge.state["commands"]["helium"]
+        assert bridge.state["commands"]["helium"] is helium, bridge.state["googleStatus"]
 
     def field(name):
         item = window.findChild(QQuickItem, name)
@@ -89,6 +89,8 @@ def verify(step, profile, store):
         assert not bridge.state["commands"]["ai"]["connected"]
         assert not bridge.state["decisionVaultError"], bridge.state["decisionStatus"]
         assert bridge.state["decisionSaved"] == (step == "restore")
+        assert bridge.state["heliumSaved"] == (step == "restore")
+        assert not bridge.state["commands"]["helium"] and not bridge.state["googleBusy"]
         assert field("decisionKey").property("text") == ""
         if step == "save":
             from utils import antigravity_setup as setup
@@ -108,13 +110,16 @@ def verify(step, profile, store):
             assert (profile / "test-login").is_file()
             print("Install & sign in passed with a fixture download and simulated browser approval", flush=True)
         elif step == "restore":
-            assert field("setupGoogle").property("text") == "Set up CLI"
-            click("setupGoogle")
-            wait_for_login()
-            print("Setup reused the existing login without reinstalling or prompting again", flush=True)
+            assert field("enableHelium").property("text") == "Disable Helium"
+            assert not bridge.state["googleReady"]
         assert bridge.state["cliPath"] == str(binary.resolve())
         click("startAssistant")
         assert bridge.state["commands"]["assistant"] and not bridge.state["commands"]["vision"]
+        if step == "restore":
+            wait_for_login(helium=True)
+            assert not bridge.state["commands"]["tasks"] and not bridge.state["commands"]["handsFree"]
+            assert field("heliumStatus").property("text") == "SAVED · ON"
+            print("Start assistant restored Helium in a fresh process without setup or browser login", flush=True)
         click("startAssistant")
         assert not bridge.state["commands"]["enabled"]
         click("toggleCommands")
@@ -131,7 +136,12 @@ def verify(step, profile, store):
             field("decisionCap").setProperty("currentIndex", 2)
             click("enableDecision")
             assert store.load_decision() == (KEY, 10)
+            click("enableHelium")
+            assert bridge.state["commands"]["helium"] and bridge.state["heliumSaved"]
+            assert config_paths.settings["helium_cli_path"] == str(binary.resolve())
         elif step == "restore":
+            wait_for_login(helium=True)
+            print("Commands restored Helium after stopping and restarting Assistant", flush=True)
             backend = store._get_backend()
             ptr = ctypes.POINTER(store._CREDENTIALW)()
             assert backend._cred_read(store.DECISION_CREDENTIAL_TARGET, 1, 0, ctypes.byref(ptr))
@@ -143,13 +153,11 @@ def verify(step, profile, store):
             assert ai["connected"] and ai["cap"] == 10 and not ai["share"]
             assert field("decisionCap").property("currentIndex") == 2
             assert not field("shareLabels").property("checked")
-            assert not bridge.state["commands"]["helium"]
+            assert bridge.state["commands"]["helium"]
             assert not bridge.state["commands"]["actions"] and not bridge.state["commands"]["read"]
             assert bridge.system.commands.decision._key == KEY
             click("checkGoogle")
-            wait_for_login()
-            click("enableHelium")
-            assert bridge.state["commands"]["helium"]
+            wait_for_login(helium=True)
             binary.rename(binary.with_suffix(".disabled"))
             click("rescanGoogle")
             assert not bridge.state["googleReady"] and not bridge.state["commands"]["helium"]
@@ -157,9 +165,14 @@ def verify(step, profile, store):
             click("rescanGoogle")
             assert bridge.state["cliPath"] == str(binary.resolve())
             click("toggleCommands")
+            assert bridge.state["heliumSaved"]
+            click("enableHelium")
+            assert not bridge.state["heliumSaved"] and not config_paths.settings["helium_cli_path"]
             click("forgetDecision")
         else:
+            assert not bridge.state["commands"]["helium"] and not bridge.state["googleBusy"]
             assert not bridge.state["commands"]["ai"]["connected"]
+            print("Disable Helium remained off in another fresh process", flush=True)
             assert store.load_decision() is None
         assert os.environ["PATH"] == long_path
         assert KEY not in repr(bridge.state)
