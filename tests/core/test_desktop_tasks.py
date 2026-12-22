@@ -1,0 +1,208 @@
+"""Exercise multi-turn Freefall actions with isolated model and Windows adapters."""
+import json
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+from utils import command_ai, command_desktop as desktop, desktop_tasks as tasks
+from utils import task_desktop as desk, task_model, screen_windows as win
+from utils.command_intents import Unavailable
+from utils.freefall.commands import parse_line
+from utils.screen_targets import Hit
+from utils.voice_commands import Commands
+
+pytestmark = pytest.mark.core_headless
+TARGET = desktop.Target(123, 45, 67, "Chrome")
+GOAL = "Open Chrome, navigate to Property24 and search for houses in Pretoria"
+
+
+def answer(line, review=False):
+    return dict(action=line, expect="Inspect results", review=review)
+
+
+def screen(n, *labels, image=None, target=TARGET):
+    rows = [Hit(target, "edit" if title == "Search" else "button", title,
+                (-930, 30+i*30, 90, 22), str(i), raw_name=title) for i, title in enumerate(labels)]
+    bounds = (-1000, 10, 0, 810)
+    table, hits, items = desk.table_for(n, bounds, rows, GOAL)
+    prompt = dict(app=target.app, controls=items)
+    if image:
+        prompt["image_size"] = list(image.size)
+    return desk.View(target, bounds, table, hits, prompt, image, ())
+
+
+@pytest.fixture
+def rig(monkeypatch, tmp_path):
+    app = SimpleNamespace(settings={}, client_enabled=True, _transcription_state_lock=threading.RLock(),
+                          is_transcription_busy=lambda: False)
+    live = SimpleNamespace(target=TARGET, actions=[], observations=[], replies=[], screens=[])
+    cmd = live.cmd = Commands(app, SimpleNamespace(foreground=lambda: live.target))
+    cmd.decision = command_ai.Decision(command_ai.Usage(tmp_path/"usage.sqlite"))
+    cmd.configure(True, True, True, "f8")
+    cmd.set_decision("synthetic-key-for-tasks", 1, False)
+    cmd.assistant.enabled = cmd.assistant.tasks = True
+
+    def observe(sequence, target, goal, share_image, valid, **options):
+        assert valid() and not share_image and target == live.target
+        value = live.screens.pop(0)
+        live.observations.append(value)
+        return value
+
+    def model(key, data):
+        assert key == "synthetic-key-for-tasks"
+        content = json.loads(data)["contents"][0]["parts"]
+        assert len(content) == 1
+        context = json.loads(content[0]["text"])
+        assert context["current_screen"] == live.observations[-1].prompt
+        assert len(context["previous_steps"]) == len(live.observations)-1
+        return {"usageMetadata": {"promptTokenCount": 128, "totalTokenCount": 158},
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [
+                    {"text": json.dumps(answer(live.replies.pop(0)))}]}}]}
+
+    def dispatch(hit, valid, arrived, gesture):
+        assert valid()
+        arrived(hit.center)
+        live.actions.append(hit.name)
+        return "Click sent"
+
+    def settle(self, cmd, view):
+        self.job.changing_window = False
+        self.job.delivered = None
+        return self.observe()
+
+    monkeypatch.setattr(desk, "observe", observe)
+    monkeypatch.setattr(tasks.Runner, "settle", settle)
+    monkeypatch.setattr(task_model.screen_vision, "_generate", model)
+    monkeypatch.setattr(win, "dispatch", dispatch)
+    monkeypatch.setattr(win, "protect", lambda *_: None)
+    def run():
+        assert cmd.run_text(GOAL)
+        cmd.worker.join(3)
+        assert not cmd.busy(), cmd.message
+    live.run = run
+    return live
+
+
+def test_freefall_real_parser_and_screen_ids():
+    snap = screen(5, "Search", "Sort")
+    n = next(k for k, h in snap.hits.items() if h.name == "Search")
+    cmd = tasks.parse_action(answer(f'type #{n} "a café"'), snap)
+    assert cmd.verb == "el_type" and cmd.args["table"] == "5"
+    assert cmd.args["text"] == "a café"
+    assert cmd.args["element"]["x"] == 70
+    assert parse_line("press enter").args == {"keys": ["return"]}
+    assert desk.link("property24.com") == "https://property24.com"
+    assert desk.link("Outlook") is None
+    for dangerous in ("javascript:alert(1)", "file:///etc/passwd", "https://user@example.com", "https://site.test:777"):
+        with pytest.raises(Unavailable):
+            desk.link(dangerous)
+
+
+@pytest.mark.parametrize("line", ["click #3", "type #4 test", "press #11", "click #1\nclick #2",
+                                   "hold control", "type \"blind input\"", "clipboard read"])
+def test_unknown_actions_never_execute(line):
+    with pytest.raises(Unavailable):
+        tasks.parse_action(answer(line), screen(1, "Search", "Help"))
+
+
+def test_replans_on_new_tables_opens_site_and_verifies_results(rig, monkeypatch):
+    def open_target(view, name, valid, begin):
+        assert begin()
+        rig.actions.append(name)
+        return "Requested navigation"
+    def fill(hit, text, valid, arrived):
+        assert hit.name == "Search"
+        arrived(hit.center)
+        rig.actions.append(text)
+        return "Text sent"
+    monkeypatch.setattr(desk, "open_target", open_target)
+    monkeypatch.setattr(desk, "fill", fill)
+    monkeypatch.setattr(desk, "focused", lambda target: ("1", "edit"))
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: rig.actions.append(keys))
+    rig.screens = [screen(1, "Initial"), screen(2, "Chrome"), screen(3, "Logo", "Search"),
+                   screen(4, "Logo", "Search", "Suggestions"), screen(5, "Houses in Pretoria")]
+    n = next(k for k, h in rig.screens[2].hits.items() if h.name == "Search")
+    rig.replies = ['open "Chrome"', 'open "https://property24.com"', f'type #{n} "houses in Pretoria"',
+                   "press enter", 'done "Houses in Pretoria"']
+    rig.run()
+    assert rig.actions == ["Chrome", "https://property24.com", "houses in Pretoria", (13,)]
+    assert len(rig.observations) == 5 and rig.cmd.task_detail == "Houses in Pretoria"
+    assert "4 actions" in rig.cmd.message
+    assert "Pretoria" not in repr(rig.cmd.snapshot())
+    assert rig.cmd.decision.usage.calls == 5
+    rig.cmd.cancel()
+    assert rig.cmd.task_detail == ""
+
+
+@pytest.mark.parametrize("stop", ["repeat", "invalid", "unverified"])
+def test_no_repeated_or_stale_action_after_ui_change(rig, stop):
+    rig.screens = [screen(1, "More"), screen(2, "More")]
+    rig.replies = ["click #1", {"repeat":"click #1", "invalid":"click #2", "unverified":'done "Finished"'}[stop]]
+    rig.run()
+    assert rig.actions == ["More"] and "reports completion" not in rig.cmd.message
+
+
+def test_focus_change_while_deciding_ends_task_without_input(rig, monkeypatch):
+    rig.screens = [screen(1, "More")]
+    def reply(*args):
+        rig.target = desktop.Target(222, 23, 22, "Other")
+        return answer("click #1")
+    monkeypatch.setattr(task_model, "next_turn", reply)
+    rig.run()
+    assert not rig.actions
+    assert "stopped" in rig.cmd.message.lower() or "interrupted" in rig.cmd.message.lower()
+
+
+@pytest.mark.parametrize("decision", ["accept", "cancel"])
+def test_review_uses_one_expiring_ticket(rig, decision):
+    import time
+    c = rig.cmd
+    rig.screens = [screen(1, "Send"), screen(2, "Sent")]
+    rig.replies = ["click #1", 'done "Sent"']
+    assert c.run_text(GOAL)
+    end = time.monotonic()+2
+    while c.phase != "review" and time.monotonic() < end:
+        time.sleep(.01)
+    assert not rig.actions and c.phase == "review"
+    ticket = c.serial
+    assert not c.approve(ticket-1)
+    if decision == "accept":
+        assert c.approve(ticket)
+    else:
+        c.cancel()
+    assert not c.approve(ticket)
+    c.worker.join(2)
+    assert not c.busy() and rig.actions == (["Send"] if decision == "accept" else [])
+
+
+def test_subscription_uses_the_signed_in_cli_and_never_falls_back_to_api(rig, monkeypatch):
+    rig.screens = [screen(1, "Start")]
+    rig.cmd.planner = "agy"
+    monkeypatch.setattr(task_model.cli, "executable", lambda: "agy")
+    def run(binary, args, cwd, cancel, timeout, data):
+        assert not cancel() and "--json-schema" in args
+        profile = Path(cwd, ".agents", "agents", task_model.AGENT+".md").read_text()
+        assert "tools: []" in profile and "click #N" in profile
+        assert GOAL in json.loads(data)["message"]["content"]
+        return b"\n".join(json.dumps(item).encode() for item in [
+            {"event": "init", "init": {"agent": task_model.AGENT, "model": task_model.cli.MODEL,
+                                        "tools": [], "permission_mode": "request-review"}},
+            {"event": "result", "result": {"status": "SUCCESS",
+                                            "structured_output": answer('say "Which city?"')}}])
+    monkeypatch.setattr(task_model.cli, "_run", run)
+    monkeypatch.setattr(task_model.screen_vision, "_generate", lambda *_: pytest.fail("API fallback"))
+    rig.run()
+    assert rig.cmd.task_detail == "Which city?" and not rig.actions
+
+
+def test_screen_coordinates_negative_origins_and_visual_change():
+    a = screen(1, "Home", image=Image.new("RGB", (500,400), "white"))
+    b = screen(2, "Home", image=Image.new("RGB", (500,400), "black"))
+    assert a.pixel(4, 7) == (-991, 25) and a.changed(b)
+    with pytest.raises(Unavailable):
+        screen(3, "Home").pixel(2, 2)
+    with pytest.raises(Unavailable):
+        a.pixel(500, 400)

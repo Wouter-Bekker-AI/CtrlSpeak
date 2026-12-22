@@ -1,6 +1,7 @@
 """Exercise the actual Aurora window and dock on an isolated Windows CI desktop."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import sys
@@ -92,6 +93,34 @@ def verify():
             done()
             assert window.property("currentPage") == "Routing"
             print("Aurora Start assistant, typed Run, Listen, voice endpoint, restore and navigation passed", flush=True)
+
+            window.setProperty("currentPage", "Commands")
+            commands.set_decision("AIza" + "x"*35, 1, False)
+            QTest.qWait(350)
+            refresh()
+            click(window, "desktopTasks")
+            assert commands.assistant.tasks
+            field = window.findChild(QQuickItem, "assistantText")
+            field.setProperty("text", "Task go to the Guide tab")
+            turns = []
+
+            def planner(key, body):
+                context = json.loads(json.loads(body)["contents"][0]["parts"][0]["text"])
+                rows = context["current_screen"]["controls"]
+                print("Guide controls", [(r["role"], r["label"]) for r in rows if "Guide" in r["label"]], flush=True)
+                guide = next(r for r in rows if r["label"] == "Guide")
+                line = 'done "Guide"' if turns else 'click #' + str(guide["id"])
+                turns.append(line)
+                data = json.dumps(dict(action=line, expect="Guide", review=False))
+                return {"usageMetadata": {"promptTokenCount": 128, "totalTokenCount": 156},
+                        "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": data}]}}]}
+
+            with patch("utils.screen_vision._generate", planner):
+                click(window, "runAssistantText")
+                done()
+            assert window.property("currentPage") == "Guide" and len(turns) == 2, turns
+            assert commands.task_detail == "Guide", commands.message
+            print("Aurora autonomous task switch, Run and verified Guide navigation passed", flush=True)
     finally:
         commands.configure(False, False, False, commands.key)
         panel.dispose()

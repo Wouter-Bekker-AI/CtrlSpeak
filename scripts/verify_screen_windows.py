@@ -261,10 +261,12 @@ def verify(root):
             active = desktop.foreground()
             if active and active.app in ("Chrome", "Edge"):
                 found = run(win.elements, active, True)
-                if len(found) == 2:
+                # Chromium exposes file names before the local pages have loaded.
+                if len(found) == 2 and all(any(title in hit.name for hit in found)
+                                           for title in ("YouTube", "Property24")):
                     break
         else:
-            raise AssertionError("Expected two local browser tabs")
+            raise AssertionError("Expected two loaded local browser tabs")
         print("Browser fixture", active.app, [h.name for h in found], flush=True)
         for command in ("Look at my browser window and click on the YouTube tab", "Go to Property 24 tab"):
             active = desktop.foreground()

@@ -67,17 +67,9 @@ def _install_runtime_stubs() -> None:
         ttk.Style = type("Style", (), {})
         tkinter.ttk = ttk
         sys.modules["tkinter.ttk"] = ttk
-    if "PIL" not in sys.modules:
-        pil = _install_stub_module("PIL")
-        image_mod = types.ModuleType("PIL.Image")
-        image_mod.open = lambda *a, **k: None
-        image_mod.new = lambda *a, **k: None
-        image_tk_mod = types.ModuleType("PIL.ImageTk")
-        image_tk_mod.PhotoImage = type("PhotoImage", (), {})
-        pil.Image = image_mod
-        pil.ImageTk = image_tk_mod
-        sys.modules["PIL.Image"] = image_mod
-        sys.modules["PIL.ImageTk"] = image_tk_mod
+    # Load the real image modules without creating a Tk window. Desktop tasks
+    # compare image data and overlay tests patch ImageTk.PhotoImage separately.
+    from PIL import Image, ImageTk  # noqa: F401
     if "numpy" not in sys.modules:
         numpy = _install_stub_module("numpy")
         numpy.ndarray = list  # type: ignore[assignment]
