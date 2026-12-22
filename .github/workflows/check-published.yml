@@ -1,0 +1,65 @@
+name: Verify published CtrlSpeak 0.15.8 to 0.15.9 through Windows Updates
+on:
+  push:
+    branches: ["codex/verify-signed-0159"]
+permissions:
+  contents: read
+jobs:
+  installed-upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 40371a37e2715e68d0c83806ae8122c33ce8ac20
+          path: base015
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: base015/requirements.txt
+      - name: Prepare the previous desktop runtime and pinned patch tool
+        working-directory: base015
+        run: |
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/fetch_patch_tool.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path tools/xdelta3 -Force | Out-Null
+          Copy-Item .codex-tools/xdelta3/windows/xdelta3.exe tools/xdelta3/
+      - name: Wait for public updater visibility
+        shell: bash
+        run: |
+          python - <<'PYTHON'
+          import time, requests
+          for attempt in range(60):
+              try:
+                  res = requests.get("https://api.github.com/repos/Wouter-Bekker-AI/CtrlSpeak/releases/latest",timeout=10)
+                  if res.ok and res.json().get("tag_name") == "v0.15.9":
+                      break
+              except requests.RequestException:
+                  pass
+              time.sleep(10)
+          else:
+              raise RuntimeError("Waiting for the public release timed out")
+          PYTHON
+      - name: Check for updates, download, install, restart and verify desktop health
+        run: python scripts/check_published_0159.py
+      - name: Exercise the installed release's UIA helper in a disposable Windows session
+        env:
+          QT_QUICK_BACKEND: software
+        run: python scripts/verify_screen_windows.py
+      - name: Verify the autonomous task switch and Run with the packaged UIA helper
+        env:
+          QT_QUICK_BACKEND: software
+        run: python scripts/verify_assistant_aurora.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-0159-updater-receipt
+          path: scripts/qt-receipt.json
+          if-no-files-found: error
