@@ -69,7 +69,7 @@ def install(progress):
 def connect(path, *, setup, interactive, report):
     """Return a verified CLI path. Only an explicit signed-out status starts browser login."""
     if setup and not path:
-        path = install(lambda count: report(f"Downloading Antigravity CLI… {count / 1048576:.0f} MB"))
+        path = install(lambda count: report(f"Downloading Antigravity CLI… {count / 1048576:.0f} of 310 MiB"))
     if not interactive:
         report("Checking Google sign-in…")
         try:

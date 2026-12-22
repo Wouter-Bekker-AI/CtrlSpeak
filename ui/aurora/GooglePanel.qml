@@ -139,7 +139,7 @@ ColumnLayout {
                 Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; color: Theme.muted; textFormat: Text.PlainText
                 text: !card.s.commandsSupported ? "CLI setup requires Windows."
                     : card.hasCli ? card.s.cliPath
-                    : "Install Google’s Antigravity CLI for your Windows account, then sign in through your browser. Your PATH stays unchanged."
+                    : "Install Google’s Antigravity CLI (310 MiB) for your Windows account, then sign in through your browser. Your PATH stays unchanged."
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 7

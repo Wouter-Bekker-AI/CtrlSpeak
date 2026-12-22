@@ -2,7 +2,7 @@
 
 ## Run a first task
 
-1. Open **Commands → Start assistant**. Under **Google AI**, choose the signed-in Helium CLI or configure a Google AI key. If both are present, Helium takes priority.
+1. Open **Commands → Start assistant**. Under **Google AI**, choose **Install & sign in** or **Set up CLI**, then **Enable Helium**. You can also configure a Google AI key. If both are present, Helium takes priority.
 2. On **Controls**, check **Autonomous tasks**. The checkbox names the planner. This setting lasts for the session. **Gemini vision** is optional.
 3. Type “Task, go to the Guide tab in CtrlSpeak” next to **Run**. Choose **Run** and watch the floating bar. Use the word “Task” to explicitly request a model. Short local commands still work.
 4. In another app, hold F8, say “Open Chrome, go to property24.com and search for houses in Pretoria”, then release. You can also use **Listen**. A website's layout, cookie banners and login requirements can affect the result.

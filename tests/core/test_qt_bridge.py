@@ -525,3 +525,59 @@ def test_previous_receipt_never_opens_the_live_download_journal(bridge, monkeypa
     for phase in ("downloading", "applying_patch", "falling_back", "verifying", "launching_updater"):
         bridge._apply_update(UpdateEvent(2, phase, phase))
         assert bridge.state["updateTransfer"] == old
+
+
+def test_setup_google_installs_checks_login_and_reuses_session(google, monkeypatch, qt_app):
+    from utils import command_planner as planner, antigravity_setup as setup
+    b, _, _ = google
+    path = ""
+    calls = []
+    def install(progress):
+        nonlocal path
+        calls.append("install")
+        progress(1024)
+        path = "installed/agy.exe"
+        return path
+    def login(binary, interactive):
+        assert binary == path
+        calls.append(interactive)
+        if True not in calls:
+            raise planner.LoginRequired("signed out")
+        return binary
+    monkeypatch.setattr(planner, "executable", lambda: path)
+    monkeypatch.setattr(planner, "login", login)
+    monkeypatch.setattr(setup, "install", install)
+    b.setCommands(False, False, False, "f8")
+    b.setupGoogle()
+    b.setupGoogle()
+    drain_until(lambda: not b.state["googleBusy"], qt_app)
+    assert calls == ["install", False, True]
+    assert b.state["googleReady"] and b.state["cliPath"] == path
+    assert not b.state["commands"]["helium"]
+    b.setupGoogle()
+    drain_until(lambda: not b.state["googleBusy"], qt_app)
+    assert calls == ["install", False, True, False]
+    assert b.state["googleReady"]
+
+
+def test_setup_google_recovers_after_failure_and_rejects_changed_path(google, monkeypatch, qt_app):
+    from utils import command_planner as planner, antigravity_setup as setup
+    b, _, _ = google
+    path = ""
+    def fail(progress):
+        raise setup.SetupError("Download unavailable")
+    monkeypatch.setattr(planner, "executable", lambda: path)
+    monkeypatch.setattr(setup, "install", fail)
+    b.setupGoogle()
+    drain_until(lambda: not b.state["googleBusy"], qt_app)
+    assert not b.state["googleReady"] and b.state["googleStatus"] == "Download unavailable"
+    path = "installed/agy.exe"
+    def replace_path(binary, interactive):
+        nonlocal path
+        path = "other/agy.exe"
+        return binary
+    monkeypatch.setattr(planner, "login", replace_path)
+    b.setupGoogle()
+    drain_until(lambda: not b.state["googleBusy"], qt_app)
+    assert b.state["cliPath"] == path and not b.state["googleReady"]
+    assert "location changed" in b.state["googleStatus"]

@@ -4,6 +4,11 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.11 — 2026-12-22
+
+- Set up the Google Antigravity CLI directly from Commands on Windows. Reuse an existing installation and sign-in or install the verified portable executable in Local AppData without editing PATH.
+- Show download progress and verify sign-in after browser approval. Keep Helium activation separate.
+
 ## 0.15.10 — 2026-12-22
 
 - Remove manual rollback to 0.9.0. Keep automatic recovery from a failed startup.
