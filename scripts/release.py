@@ -65,9 +65,9 @@ def read_server_versions() -> tuple[str, str]:
     return package_matches[0], runtime_matches[0]
 
 
-# Only this desktop patch targets the unchanged v0.15.5 service tree.
+# These desktop patches share the unchanged v0.15.5 service tree.
 # All other releases retain the coordinated deployment contract.
-DESKTOP_ONLY = {"0.15.7": "0.15.5", "0.15.8": "0.15.5", "0.15.9": "0.15.5"}
+DESKTOP_ONLY = {"0.15.7": "0.15.5", "0.15.8": "0.15.5", "0.15.9": "0.15.5", "0.15.10": "0.15.5"}
 
 
 def check_version(tag: str) -> str:

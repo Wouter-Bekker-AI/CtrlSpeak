@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,7 +26,11 @@ def main():
     process = subprocess.Popen([sys.executable, "-m", "pytest", "--basetemp", str(base),
                                 *pytest_args], cwd=root, **options)
     try:
-        return process.wait(timeout=args.timeout)
+        result = process.wait(timeout=args.timeout)
+        if result == 0:
+            # Only this invocation's UUID directory. Preserve failed runs for diagnosis.
+            shutil.rmtree(base, ignore_errors=True)
+        return result
     except subprocess.TimeoutExpired:
         print("Test deadline reached; terminating and reaping this test process tree.", flush=True)
         return 124

@@ -26,10 +26,7 @@ reliability problems:
 - platform-specific capabilities and packaging; and
 - unobtrusive communication of new features.
 
-This document preserves the reusable ideas found during the source-level
-review. It is intentionally separate from
-`docs/V0.5_SELF_UPDATE_PLAN.md`: that plan specifies what v0.5 will build,
-while this file is a longer-lived idea bank for later CtrlSpeak releases.
+See [the current updater guide](UPDATING.md) for the shipped implementation.
 
 This is an engineering study, not a proposal to copy Handy's code. Any adopted
 idea must be reimplemented for CtrlSpeak and checked against the Handy licence,

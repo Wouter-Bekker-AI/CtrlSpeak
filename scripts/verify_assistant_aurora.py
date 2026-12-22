@@ -49,7 +49,33 @@ def verify():
     def click(root, name):
         item = root.findChild(QQuickItem, name)
         assert item and item.isVisible() and item.isEnabled(), name
-        assert QMetaObject.invokeMethod(item, "click"), name
+        if name == "runAssistantText":
+            # Invoking the signal on an inactive window skips the activation
+            # normally caused by the user's click. Drive the actual Run button.
+            from PySide6.QtCore import QPointF
+            import ctypes
+            from ctypes import wintypes as w
+            win_id = int(window.winId())
+            current = command_desktop.foreground()
+            print("Before Run, control centre foreground", bool(current and current.hwnd == win_id),
+                  current.app if current else "none", flush=True)
+            centre = item.mapToScene(QPointF(item.width()/2, item.height()/2)).toPoint()
+            origin = w.POINT(0, 0)
+            user = ctypes.windll.user32
+            assert user.ClientToScreen(w.HWND(win_id), ctypes.byref(origin))
+            x = origin.x + round(centre.x() * window.devicePixelRatio())
+            y = origin.y + round(centre.y() * window.devicePixelRatio())
+            target = command_desktop.Target(win_id, os.getpid(), win_id, "CtrlSpeak")
+            win.protect(target)
+            assert win.visible(target, (x, y)), "Run is covered"
+            assert user.SetCursorPos(x, y)
+            QTest.qWait(150)
+            assert win.visible(target, (x, y)) and win.cursor() == (x, y)
+            assert win._input((2, 0, 0), (4, 0, 0)) == 2
+            QTest.qWait(90)
+            assert not window.findChild(QQuickItem, "assistantText").property("text"), "Run did not submit"
+        else:
+            assert QMetaObject.invokeMethod(item, "click"), name
         refresh()
 
     def done():

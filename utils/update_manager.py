@@ -134,10 +134,8 @@ class VerifiedRelease:
     asset: UpdateAsset
     manifest_bytes: bytes
     signature_bytes: bytes
-    # Local, explicit user intent; never supplied by unsigned GitHub metadata.
     deltas: tuple[DeltaAsset, ...] = ()
     selected_delta: Optional[DeltaAsset] = None
-    restore_090: bool = False
 
     @property
     def download_size(self) -> int:
@@ -686,14 +684,7 @@ def create_transaction(
     root: Optional[Path] = None,
     source_version: Optional[str] = None,
 ) -> UpdateTransaction:
-    if release.restore_090:
-        from utils import restore_090
-        if source_version != restore_090.SOURCE or release != restore_090.release():
-            raise UpdateError("invalid_restore", "The recovery target changed.")
-        operation = restore_090.OPERATION
-    else:
-        _validate_upgrade(release, source_version)
-        operation = "update"
+    _validate_upgrade(release, source_version)
     transaction = _transaction_paths(uuid.uuid4().hex, root)
     transaction.directory.mkdir(parents=False, exist_ok=False)
     _atomic_write_bytes(transaction.manifest_path, release.manifest_bytes)
@@ -726,7 +717,7 @@ def create_transaction(
         "asset_size": release.asset.size,
         "asset_sha256": release.asset.sha256,
         "installation_path": str(Path(installation_path or sys.executable).resolve()),
-        "operation": operation,
+        "operation": "update",
         "source_version": source_version,
     }
     _atomic_write_json(transaction.journal_path, journal)
@@ -780,7 +771,7 @@ def prune_completed_update_payloads(*, root: Optional[Path] = None, keep: int = 
                 continue
             journal = json.loads(journal_path.read_text(encoding="utf-8"))
             if (journal.get("transaction_id") == child.name and journal.get("product") == PRODUCT_ID
-                    and journal.get("operation", "update") in {"update", "restore_090"}
+                    and journal.get("operation", "update") == "update"
                     and journal.get("state") == "installed" and journal.get("health_confirmed") is True):
                 completed.append((str(journal.get("installed_at", journal.get("updated_at", ""))), child, journal))
         except (OSError, ValueError, AttributeError):
@@ -885,13 +876,6 @@ def _download_response(
     return _request(session, asset.url, stream=True, headers=headers)
 
 
-def _matches_operation(journal, release):
-    if release.restore_090:
-        from utils import restore_090
-        return restore_090.validate(journal) == release
-    return journal.get("operation", "update") == "update"
-
-
 def _download_full_release(
     release: VerifiedRelease,
     transaction: UpdateTransaction,
@@ -911,7 +895,7 @@ def _download_full_release(
         "asset_size": release.asset.size,
         "asset_sha256": release.asset.sha256,
     }
-    if not _matches_operation(journal, release) or any(
+    if journal.get("operation", "update") != "update" or any(
         journal.get(key) != value for key, value in expected_binding.items()
     ):
         raise UpdateError("stale_partial", "The partial download belongs to a different release.")
@@ -1084,7 +1068,7 @@ def download_release(
                 "asset_name": release.asset.name, "asset_size": release.asset.size,
                 "asset_sha256": release.asset.sha256, "asset_url": release.asset.url,
                 "product": PRODUCT_ID}
-    if not _matches_operation(journal, release) or any(journal.get(k) != v for k, v in expected.items()):
+    if journal.get("operation", "update") != "update" or any(journal.get(k) != v for k, v in expected.items()):
         raise UpdateError("stale_partial", "The staged update does not match the selected signed release.")
     selected = None
     base = Path(str(journal.get("installation_path", "")))
@@ -1107,20 +1091,6 @@ def download_release(
     if any(shutil.disk_usage(location).free < required for location in locations):
         raise UpdateError("insufficient_space",
             f"Free at least {required / (1024*1024):.0f} MB on the application-data and installation drives before updating. Small patches still need space for reconstruction, startup and rollback.")
-    if release.restore_090:
-        from utils.restore_090 import stage_backup
-        if phase:
-            phase("verifying", "Checking the local backup against the signed 0.9.0 release…")
-        if stage_backup(transaction, base, release.asset, cancel_event):
-            if cancel_event and cancel_event.is_set():
-                raise UpdateCancelled()
-            update_transaction_journal(transaction, state="ready_to_install",
-                                       transfer_mode="backup", transfer_bytes=0)
-            if progress:
-                progress(release.asset.size, release.asset.size)
-            return transaction.candidate_path
-        if phase:
-            phase("downloading", "Downloading the signed CtrlSpeak 0.9.0 release…")
     if selected is not None:
         delta = selected
         patch_transaction = replace(transaction,
@@ -1330,33 +1300,16 @@ class UpdateCoordinator:
         threading.Thread(target=worker, name=f"CtrlSpeakUpdateCheck-{generation}", daemon=True).start()
         return generation
 
-    def restore_090_async(self, *, installation_path: Optional[Path] = None) -> int:
-        """Called only by the dedicated, confirmed restore action."""
-        from utils import restore_090
-        if self.current_version != restore_090.SOURCE:
-            raise UpdateError("restore_unavailable", "This version cannot restore CtrlSpeak 0.9.0.")
-        return self._start_transfer(installation_path, restore_090.release())
-
     def download_async(self, *, installation_path: Optional[Path] = None) -> int:
-        return self._start_transfer(installation_path, None)
-
-    def _start_transfer(self, installation_path, restore):
         with self._lock:
             if self._state in {"downloading", "applying_patch", "falling_back", "verifying"} or (self._download_worker is not None and self._download_worker.is_alive()):
                 raise UpdateError("update_busy", "The previous update worker is still closing; retry shortly.")
-            if restore is not None:
-                if self._state == "checking":
-                    raise UpdateError("update_busy", "Wait for the current update check to finish.")
-                existing_transaction = self._transaction if self._release == restore else None
-                self._transaction = existing_transaction
-                release = restore
-            else:
-                release = self._release
-                existing_transaction = self._transaction
-                if release is None:
-                    raise UpdateError("no_update", "No verified update is ready to download.")
-                _validate_upgrade(release, self.current_version)
-                release = select_delta(release, self.current_version, Path(installation_path or sys.executable))
+            release = self._release
+            existing_transaction = self._transaction
+            if release is None:
+                raise UpdateError("no_update", "No verified update is ready to download.")
+            _validate_upgrade(release, self.current_version)
+            release = select_delta(release, self.current_version, Path(installation_path or sys.executable))
             generation = self._next_generation("downloading")
             cancel_event = self._cancel_event
         self._publish(

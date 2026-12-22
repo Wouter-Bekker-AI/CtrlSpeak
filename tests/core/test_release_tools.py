@@ -18,19 +18,12 @@ pytestmark = pytest.mark.core_headless
 
 
 def test_release_version_gate_matches_current_release():
-    assert APP_VERSION == "0.15.9"
+    assert APP_VERSION == "0.15.10"
     assert release.read_app_version() == APP_VERSION
     assert release.read_server_versions() == ("0.15.5", "0.15.5")
     assert release.check_version(f"v{APP_VERSION}") == APP_VERSION
     with pytest.raises(SystemExit, match="tag/version mismatch"):
         release.check_version("v0.5.0")
-
-
-def test_midnight_signal_visible_identity_uses_version_source():
-    source = (release.ROOT / "utils" / "midnight_signal_ui.py").read_text("utf-8")
-
-    assert "0.7.0  ·  MIDNIGHT SIGNAL" not in source
-    assert "APP_VERSION" in source
 
 
 def test_generate_and_verify_complete_release_set(tmp_path, monkeypatch):

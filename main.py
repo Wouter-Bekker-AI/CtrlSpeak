@@ -105,16 +105,11 @@ def main(argv: list[str]) -> int:
             logger.exception("Packaged health self-test or result write failed for %s", target)
             return 6
 
-    restore_transaction = getattr(args, "restore_090", None)
-    if args.apply_update or restore_transaction:
+    if args.apply_update:
         from utils.update_helper import apply_update_transaction
         from utils.update_manager import UpdateError
 
         try:
-            if restore_transaction:
-                if args.apply_update:
-                    return 7
-                return apply_update_transaction(restore_transaction, restoring=True)
             return apply_update_transaction(args.apply_update)
         except UpdateError as exc:
             logger.error("External updater failed [%s]: %s", exc.code, exc.user_message)

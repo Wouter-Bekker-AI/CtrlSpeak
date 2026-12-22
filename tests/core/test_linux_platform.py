@@ -69,7 +69,7 @@ def test_input_router_selects_linux_without_importing_windows_apis() -> None:
 def test_windows_adapter_remains_statically_discoverable_but_linux_excludes_it() -> None:
     root = Path(__file__).resolve().parents[2]
     router = (root / "utils" / "winio.py").read_text("utf-8")
-    linux_spec = (root / "packaging" / "CtrlSpeak_v0.4.spec").read_text("utf-8")
+    linux_spec = (root / "packaging" / "CtrlSpeak_v0.7.spec").read_text("utf-8")
 
     assert "from utils import windows_input" in router
     assert "if sys.platform.startswith(\"win\")" in router

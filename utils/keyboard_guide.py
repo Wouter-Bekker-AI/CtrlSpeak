@@ -1,8 +1,4 @@
-"""Side-effect-free keyboard-guide content and deterministic playback.
-
-The guide describes gestures; it never listens for them or invokes a runtime
-action. All transcript strings are fixed examples, not user transcript data.
-"""
+"""Keyboard lessons rendered by the Aurora Guide. All examples use fixed text."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -103,54 +99,11 @@ def build_lesson(mode: str, primary: str = "ctrl_r", secondary: str = "ctrl_l",
         "AnyDesk cannot expose every remote caret change. Mute before editing and inspect held text.", availability)
 
 
-class GuidePlayback:
-    """One finite demonstration. No timer/thread, real keys or runtime adapters."""
-    def __init__(self, lesson: GuideLesson):
-        self.lesson = lesson
-        self.index = 0
-        self.elapsed_ms = 0.0
-        self.playing = False
-
-    @property
-    def step(self) -> GuideStep:
-        return self.lesson.steps[self.index]
-
-    @property
-    def progress(self) -> float:
-        return min(1.0, self.elapsed_ms / self.step.duration_ms)
-
-    def restart(self, *, play: bool = True) -> None:
-        self.index, self.elapsed_ms, self.playing = 0, 0.0, play
-
-    def seek(self, index: int) -> None:
-        self.index = max(0, min(len(self.lesson.steps)-1, index))
-        self.elapsed_ms, self.playing = 0.0, False
-
-    def advance(self, milliseconds: float) -> None:
-        import math
-        if not math.isfinite(milliseconds) or milliseconds < 0:
-            raise ValueError("Playback interval must be finite and non-negative")
-        if not self.playing:
-            return
-        self.elapsed_ms += milliseconds
-        while self.elapsed_ms >= self.step.duration_ms:
-            if self.index == len(self.lesson.steps)-1:
-                self.elapsed_ms, self.playing = float(self.step.duration_ms), False
-                break
-            self.elapsed_ms -= self.step.duration_ms
-            self.index += 1
-
-
 def guide_self_test() -> dict[str, object]:
-    # Exercise the packaged widget import too, without creating a Tk display.
-    from utils.keyboard_guide_ui import KeyboardGuide
-    if not callable(KeyboardGuide):
-        raise RuntimeError("Keyboard guide widget was not packaged")
+    """Validate the lesson data consumed by GuidePage.qml without opening a display."""
     for mode in DictationMode:
         lesson = build_lesson(mode.value)
-        playback = GuidePlayback(lesson)
-        playback.restart()
-        playback.advance(sum(s.duration_ms for s in lesson.steps))
-        if playback.playing or playback.step.state != "done":
-            raise RuntimeError("Keyboard guide playback failed")
-    return {"ok": True, "modes": 3, "simulation_only": True}
+        if (not lesson.steps or lesson.steps[0].state != "ready" or lesson.steps[-1].state != "done"
+                or any(step.duration_ms <= 0 for step in lesson.steps)):
+            raise RuntimeError("Invalid keyboard guide lesson")
+    return {"ok": True, "modes": len(DictationMode), "simulation_only": True}

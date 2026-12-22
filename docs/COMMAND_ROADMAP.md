@@ -15,6 +15,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.7 | Contextual Windows actions | Pick numbered controls, distinguish parent groups, use native actions and re-read state for a second step. |
 | 0.15.8 | [Intelligent screen understanding](SCREEN_UNDERSTANDING.md) | Use context, positions, previous targets, numbered pages and optional Decision 2. Check each transition. |
 | 0.15.9 | [Autonomous tasks on Windows](DESKTOP_TASKS.md) | Use Freefall actions, active-window feedback, optional visual targeting and a new decision after each step. |
+| 0.15.10 | Desktop cleanup | Remove the manual downgrade and retired GUI. Keep startup recovery and speed up builds. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 

@@ -79,16 +79,11 @@ def _asset_from_journal(journal: Mapping[str, object]) -> UpdateAsset:
     return asset
 
 
-def _validate_transaction_identity(journal: Mapping[str, object], *, restoring=False) -> None:
+def _validate_transaction_identity(journal: Mapping[str, object]) -> None:
     if journal.get("product") != PRODUCT_ID:
         raise UpdateError("wrong_product", "The update transaction belongs to a different product.")
     if journal.get("channel") != UPDATE_CHANNEL:
         raise UpdateError("wrong_channel", "The update transaction belongs to a different channel.")
-    if restoring:
-        from utils import restore_090
-        if restore_090.validate(journal).asset != _asset_from_journal(journal):
-            raise UpdateError("invalid_restore", "The signed recovery target changed.")
-        return
     if journal.get("operation", "update") != "update":
         raise UpdateError("invalid_operation", "The update transaction operation is not recognised.")
     source_version = journal.get("source_version")
@@ -187,7 +182,6 @@ def _detached_process_kwargs() -> dict[str, object]:
 def prepare_update_handoff(
     transaction: UpdateTransaction,
     *,
-    restoring: bool = False,
     original_pid: Optional[int] = None,
     executable: Optional[Path] = None,
     launch_process: Callable[..., subprocess.Popen] = subprocess.Popen,
@@ -207,7 +201,7 @@ def prepare_update_handoff(
         )
 
     journal = read_transaction_journal(transaction)
-    _validate_transaction_identity(journal, restoring=restoring)
+    _validate_transaction_identity(journal)
     _verify_transaction_manifest(transaction, journal)
     asset = _asset_from_journal(journal)
     if journal.get("state") != "ready_to_install":
@@ -251,7 +245,7 @@ def prepare_update_handoff(
     )
     try:
         process = launch_process(
-            [str(helper_path), "--restore-090" if restoring else "--apply-update", str(transaction.journal_path)],
+            [str(helper_path), "--apply-update", str(transaction.journal_path)],
             cwd=str(transaction.directory),
             **_detached_process_kwargs(),
         )
@@ -401,7 +395,6 @@ def _rollback(
 def apply_update_transaction(
     argument: str,
     *,
-    restoring: bool = False,
     original_exit_timeout: float = ORIGINAL_EXIT_TIMEOUT_SECONDS,
     file_unlock_timeout: float = FILE_UNLOCK_TIMEOUT_SECONDS,
     health_timeout: float = HEALTH_TIMEOUT_SECONDS,
@@ -413,7 +406,7 @@ def apply_update_transaction(
 
     transaction = resolve_transaction_argument(argument)
     journal = read_transaction_journal(transaction)
-    _validate_transaction_identity(journal, restoring=restoring)
+    _validate_transaction_identity(journal)
     _verify_transaction_manifest(transaction, journal)
     if journal.get("state") not in {"launching_updater", "awaiting_original_exit"}:
         raise UpdateError("invalid_transaction_state", "The update helper was started in an invalid state.")
@@ -451,18 +444,10 @@ def apply_update_transaction(
         if not sys.platform.startswith("win"):
             installed.chmod(0o755)
         verify_file(installed, asset)
-        # The released 0.9.0 health writer understands only the legacy
-        # journal shape. Expose it exclusively AFTER verified replacement,
-        # in a state neither helper can use to authorize an installation.
-        legacy_health = {}
-        if restoring:
-            legacy_health = dict(operation="update", source_version=None,
-                                 restored_from=journal["source_version"])
         update_transaction_journal(
             transaction,
             state="launching_new_version",
             replaced_at=utc_now_iso(),
-            **legacy_health,
         )
         new_process = launch_process(
             [str(installed), "--post-update", transaction.transaction_id],
@@ -494,9 +479,6 @@ def apply_update_transaction(
                     health_ok = False
                     break
                 time.sleep(POLL_INTERVAL_SECONDS)
-        if restoring:
-            update_transaction_journal(transaction, operation=journal["operation"],
-                                       source_version=journal["source_version"])
         if not health_ok:
             _rollback(
                 transaction,

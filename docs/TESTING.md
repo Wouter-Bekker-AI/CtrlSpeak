@@ -7,9 +7,7 @@ download, desktop installation, service operation, or firewall change.
 
 ## Aurora Glass candidate checks
 
-0.9.0 uses PySide6 and Qt Quick for the desktop. Test the actual Qt entry path,
-Python bridge and QML windows, rather than treating legacy Tk construction as
-proof that Aurora works. Use a temporary profile, fake controller/provider
+CtrlSpeak uses PySide6 and Qt Quick. Exercise the real startup path, Python bridge and QML windows. Use a temporary profile, fake controller/provider
 responses and no real microphone or global hooks for automated GUI checks.
 
 Check that one main-thread Qt application owns all windows, worker results use
@@ -69,7 +67,7 @@ git diff --check
 ```
 
 The runner isolates configuration and temporary state, enforces a hard
-deadline and reaps the process tree. Run one local test-suite process at a
+deadline and reaps the process tree. On success it deletes only that run's UUID scratch directory. Failed runs keep their diagnostics. Run one local test-suite process at a
 time. A native GUI verifier must use an isolated profile, never the installed
 app. CI also runs the native Aurora verifier on Windows and Xvfb on Linux.
 These are not physical hotkey/microphone tests.
@@ -107,7 +105,6 @@ The core marker covers:
   including Unicode/multiline selections and unavailable-display errors.
 - Linux CUDA driver routing without Windows loader calls.
 - v0.7 PyInstaller, native icons, desktop launcher, and AppStream metadata.
-- preservation of historical specs while the standard helper selects v0.7.
 - strict semantic versions and exact product/platform/architecture selection.
 - Ed25519 manifest verification, immutable release URLs, size and SHA-256 checks.
 - resumable bounded downloads, Range validation, cancellation, and oversize refusal.
@@ -126,7 +123,6 @@ python -m pytest -q tests/core/test_config_paths.py
 python -m pytest -q tests/core/test_transcription_backend.py
 python -m pytest -q tests/core/test_ui_state.py
 python -m pytest -q tests/core/test_audio_cues.py
-python -m pytest -q tests/core/test_midnight_visual_contract.py
 python -m pytest -q tests/core/test_correction_dialog_lifecycle.py
 python -m pytest -q tests/core/test_overlay_brand_artwork.py
 python -m pytest -q tests/core/test_system_cli.py

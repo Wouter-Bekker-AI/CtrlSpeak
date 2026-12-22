@@ -1,8 +1,6 @@
 import ctypes
 import json
 import sys
-import subprocess
-import textwrap
 from types import SimpleNamespace
 
 import pytest
@@ -164,56 +162,3 @@ def test_linux_clipboard_sanitized_without_submit(monkeypatch, preserve):
     monkeypatch.setattr(lin.time, 'sleep', lambda _: None)
     lin.insert_text_into_focus('a\nb\t\x03\n', preserve_formatting=preserve)
     assert calls == [('paste', 'a\nb' if preserve else 'a b'), ('ctrl', 'v')]
-
-
-@pytest.mark.skipif(not sys.platform.startswith('win'), reason='real withdrawn Windows Tk; no Linux display required')
-def test_real_transcription_page_toggles_nested_formatting_checkbox():
-    # A separate interpreter avoids the headless suite's tkinter stubs. The
-    # real page is built withdrawn: no user focus, clipboard or typing changes.
-    probe = textwrap.dedent('''
-        import tkinter as tk
-        from tkinter import ttk
-        from types import SimpleNamespace
-        from utils.midnight_signal_ui import MidnightSignalManagementMixin, apply_midnight_signal_theme
-        from utils.config_paths import settings, DEFAULT_SETTINGS
-        settings.update(DEFAULT_SETTINGS)
-        root = tk.Tk()
-        root.withdraw()
-        errors = []
-        root.report_callback_exception = lambda *args: errors.append(str(args))
-        try:
-            apply_midnight_signal_theme(root)
-            page = ttk.Frame(root)
-            view = SimpleNamespace(
-                backend_var=tk.StringVar(value='Remote API'),
-                provider_strategy_var=tk.StringVar(value='ubuntu-gpu-preferred'),
-                gpu_cleanup_var=tk.BooleanVar(value=False),
-                gpu_formatting_var=tk.BooleanVar(value=False),
-                feedback_capture_var=tk.StringVar(value='disabled'),
-                backend_status_var=tk.StringVar(value='test'),
-                _save_backend_midnight=lambda: None,
-                _set_output_language_selection=lambda values: None)
-            MidnightSignalManagementMixin._build_transcription_page(view, page)
-            def children(widget):
-                for child in widget.winfo_children():
-                    yield child
-                    yield from children(child)
-            option = next(w for w in children(page) if isinstance(w, ttk.Checkbutton)
-                          and w.cget('text') == 'Preserve paragraphs and line breaks')
-            holder = option.master
-            assert holder.winfo_manager() == ''
-            view.gpu_cleanup_var.set(True)
-            root.update_idletasks()
-            assert holder.winfo_manager() == 'grid'
-            assert option.winfo_reqheight() > 0
-            option.invoke()
-            assert view.gpu_formatting_var.get() is True
-            view.gpu_cleanup_var.set(False)
-            assert holder.winfo_manager() == ''
-            assert not errors, errors
-            print('real Tk formatting checkbox visibility verified')
-        finally:
-            root.destroy()
-    ''')
-    result = subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True, timeout=25)
-    assert result.returncode == 0, result.stderr

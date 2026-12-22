@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Retire superseded development runs. Every push to stable still runs in full.
+concurrency:
+  group: tests-${{ github.ref == 'refs/heads/stable' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/stable' }}
+
 jobs:
   core:
     strategy:
@@ -35,7 +40,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pytest==8.4.2
+          python -m pip install --no-compile -r requirements.txt pytest==8.4.2
 
       - name: Provision pinned patch test tool
         # Fail here, including on Windows, rather than running tests without it.
@@ -72,7 +77,7 @@ jobs:
         timeout-minutes: 2
 
       - name: Check Google setup across Windows app restarts
-        if: runner.os == 'Windows' && matrix.python-version == '3.12'
+        if: runner.os == 'Windows' && matrix.python-version == '3.11'
         env:
           QT_QUICK_BACKEND: software
         run: python scripts/verify_google_windows.py
@@ -166,7 +171,7 @@ jobs:
           modules = bundle.open_embedded_archive('PYZ.pyz')
           for module in ('utils.voice_commands', 'utils.command_panel', 'utils.command_intents', 'utils.command_desktop',
                          'utils.command_workflows', 'utils.command_ai', 'utils.command_planner', 'utils.credential_store',
-                         'utils.restore_090'):
+                         'utils.desktop_tasks', 'utils.task_desktop', 'utils.task_model', 'utils.freefall.commands'):
               assert module in modules.toc, module
           with binary.open('rb') as stream:
               checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -178,16 +183,12 @@ jobs:
           PY
         timeout-minutes: 4
 
-      - name: Restore a disposable copy through the Updates page
-        if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-preview-')
-        run: python scripts/verify_restore_090.py --candidate dist/${{ runner.os == 'Windows' && 'CtrlSpeak.exe' || 'CtrlSpeak' }}
-        timeout-minutes: 8
-
       - name: Keep Aurora candidate verification artifacts
         if: matrix.python-version == '3.12' && startsWith(github.ref_name, 'codex/aurora-glass-preview-')
         uses: actions/upload-artifact@v4
         with:
-          name: CtrlSpeak-0.15.9-candidate-${{ runner.os }}-x64
+          compression-level: 0
+          name: CtrlSpeak-candidate-${{ runner.os }}-x64
           path: |
             dist/CtrlSpeak*
             dist/ctrlspeak-candidate-health.json

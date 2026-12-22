@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       revision: ${{ steps.source.outputs.revision }}
+      desktop_only: ${{ steps.source.outputs.desktop_only }}
     steps:
       - name: Validate requested release tag
         run: |
@@ -35,15 +36,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
-      - name: Verify unchanged backend for the 0.15.7 to 0.15.9 desktop patches
-        if: env.RELEASE_TAG == 'v0.15.7' || env.RELEASE_TAG == 'v0.15.8' || env.RELEASE_TAG == 'v0.15.9'
+      - name: Verify unchanged backend for desktop patches
+        id: backend
+        if: contains(fromJSON('["v0.15.7","v0.15.8","v0.15.9","v0.15.10"]'), env.RELEASE_TAG)
         run: |
           git fetch --depth=1 origin refs/tags/v0.15.5:refs/tags/v0.15.5
           test "$(git rev-parse 'v0.15.5^{commit}')" = "c76fe3143ff5a61ba1729c302115a1b53693b3bb"
           git diff --exit-code v0.15.5 HEAD -- server scripts/deploy_host.py scripts/deploy_fleet.py
       - name: Pin source for all release artifacts
         id: source
-        run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "desktop_only=${{ steps.backend.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -52,7 +56,6 @@ jobs:
       - run: python scripts/run_bounded_tests.py --timeout 180 --cwd server/whisper_transcription -q
 
   build:
-    needs: service-tests
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -66,9 +69,13 @@ jobs:
             artifact: CtrlSpeak-linux-x86_64
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Validate release ref before parallel build
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.service-tests.outputs.revision }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - uses: actions/setup-python@v5
         with:
@@ -85,7 +92,7 @@ jobs:
       - name: Install clean release dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install --no-compile -r requirements.txt
           python -m pip freeze > resolved-release-requirements.txt
           python -m pip install pytest==8.4.2
 
@@ -198,14 +205,11 @@ jobs:
           modules = bundle.open_embedded_archive('PYZ.pyz').toc
           for module in ('voice_commands', 'command_panel', 'command_intents', 'command_desktop',
                          'command_workflows', 'command_ai', 'command_planner', 'credential_store',
-                         'restore_090', 'screen_assistant', 'screen_windows', 'screen_targets', 'screen_vision',
+                         'desktop_tasks', 'task_desktop', 'task_model', 'freefall.commands',
+                         'screen_assistant', 'screen_windows', 'screen_targets', 'screen_vision',
                          'opensky.numbers', 'opensky.outcome', 'freefall.labels'):
               assert 'utils.' + module in modules, module
           PYTHON
-
-      - name: Restore a disposable release copy through the Updates page
-        run: python scripts/verify_restore_090.py --candidate dist/${{ runner.os == 'Windows' && 'CtrlSpeak.exe' || 'CtrlSpeak' }}
-        timeout-minutes: 8
 
       - name: Record build provenance
         shell: bash
@@ -217,6 +221,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: release-${{ matrix.platform }}
           path: |
             release/${{ matrix.artifact }}
@@ -230,6 +235,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.service-tests.outputs.revision }}
 
       - uses: actions/setup-python@v5
         with:
@@ -270,6 +277,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: release-metadata
           path: |
             release/update-manifest.json
@@ -295,6 +303,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.service-tests.outputs.revision }}
 
       - uses: actions/setup-python@v5
         with:
@@ -341,7 +351,7 @@ jobs:
           fi
 
       - name: Join private deployment network
-        if: env.RELEASE_TAG != 'v0.15.7' && env.RELEASE_TAG != 'v0.15.8' && env.RELEASE_TAG != 'v0.15.9'
+        if: needs.service-tests.outputs.desktop_only == 'false'
         env:
           CI_WIREGUARD: ${{ secrets.CTRLSPEAK_CI_WIREGUARD }}
           CI_SSH_KEY: ${{ secrets.CTRLSPEAK_CI_SSH_KEY }}
@@ -376,13 +386,13 @@ jobs:
           cmp release/update-manifest.sig audit/update-manifest.sig
 
       - name: Stage, deploy and verify required backend fleet
-        if: env.RELEASE_TAG != 'v0.15.7' && env.RELEASE_TAG != 'v0.15.8' && env.RELEASE_TAG != 'v0.15.9'
+        if: needs.service-tests.outputs.desktop_only == 'false'
         env:
           CTRLSPEAK_DEPLOY_HOSTS: ${{ secrets.CTRLSPEAK_DEPLOY_HOSTS }}
         run: python scripts/deploy_fleet.py --directory release
 
       - uses: actions/upload-artifact@v4
-        if: always() && env.RELEASE_TAG != 'v0.15.7' && env.RELEASE_TAG != 'v0.15.8' && env.RELEASE_TAG != 'v0.15.9'
+        if: always() && needs.service-tests.outputs.desktop_only == 'false'
         with:
           name: deployment-receipt
           path: release/deployment-receipt.json
@@ -399,13 +409,13 @@ jobs:
           fi
 
       - name: Reconcile installed Ubuntu desktop companion
-        if: env.RELEASE_TAG != 'v0.15.7' && env.RELEASE_TAG != 'v0.15.8' && env.RELEASE_TAG != 'v0.15.9'
+        if: needs.service-tests.outputs.desktop_only == 'false'
         env:
           CTRLSPEAK_DEPLOY_HOSTS: ${{ secrets.CTRLSPEAK_DEPLOY_HOSTS }}
         run: python scripts/deploy_fleet.py --directory release --desktop-only
 
       - name: Leave private deployment network
-        if: always() && env.RELEASE_TAG != 'v0.15.7' && env.RELEASE_TAG != 'v0.15.8' && env.RELEASE_TAG != 'v0.15.9'
+        if: always() && needs.service-tests.outputs.desktop_only == 'false'
         run: |
           sudo wg-quick down ci || true
           sudo rm -f /etc/wireguard/ci.conf

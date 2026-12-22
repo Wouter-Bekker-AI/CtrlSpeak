@@ -46,7 +46,7 @@ Use `python -m pip install -r requirements-dev.txt` instead when running the
 tests or static analysis. OpenCV is not needed. Verify packaging in a clean
 environment.
 
-The 0.9.0 desktop uses PySide6/Qt Quick through
+The desktop uses PySide6/Qt Quick through
 `PySide6-Essentials==6.8.3`. Install the pinned binding from
 `requirements.txt`; do not mix PyQt or a second Qt binding into the build
 environment. QML and graphical assets are local package resources, not a
@@ -171,9 +171,7 @@ actionable message if the system runtime is not usable.
 
 On Windows the same maintained specification produces `CtrlSpeak.exe` with
 `console=False`; the executable does not have a console window. Windows version
-resources identify the current release's product/file version. The historical v0.2-v0.6
-specs remain in the repository for reproducibility but are no longer selected
-by the standard build helper. The Watcher option remains Windows-only and does
+resources identify the current release's product/file version. For earlier specifications, check out the corresponding Git tag. The Watcher option remains Windows-only and does
 not use the standard CtrlSpeak updater identity.
 
 The v0.7.1 native-audio safety and v0.7.2 dismissal contracts remain mandatory.
@@ -204,9 +202,7 @@ python scripts/verify_aurora.py
 ```
 
 On headless Linux, use `xvfb-run -a python scripts/verify_aurora.py`. Add
-`--output-dir <directory>` to retain screenshot evidence. This replaces the
-three Tk control-centre, Guide and meter verifiers for current GUI acceptance;
-use an isolated profile and no microphone or global hook. Offscreen or Xvfb
+`--output-dir <directory>` to retain screenshot evidence. Use an isolated profile with no microphone or global hook. Offscreen or Xvfb
 success does not establish physical Windows/X11 input behavior. See
 [test coverage and physical checks](../docs/TESTING.md).
 

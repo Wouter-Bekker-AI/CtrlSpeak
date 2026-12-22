@@ -628,7 +628,7 @@ class AuroraBridge(QObject):
             return
         if self._update_handoff_pending and action in {
             "startHandsFree", "startLive", "retryFailed", "startClient", "stopClient",
-            "checkUpdates", "downloadUpdate", "installUpdate", "cancelUpdate", "restore090",
+            "checkUpdates", "downloadUpdate", "installUpdate", "cancelUpdate",
             "downloadModel", "installCuda",
         }:
             return
@@ -655,8 +655,6 @@ class AuroraBridge(QObject):
             self._coordinator.check_async()
         elif action == "cancelUpdate":
             self._coordinator.cancel()
-        elif action == "restore090":
-            self._request_restore()
         elif action == "downloadUpdate":
             self._request_download()
         elif action == "installUpdate":
@@ -907,7 +905,6 @@ class AuroraBridge(QObject):
         if self._update_handoff_pending:
             status = "Preparing the verified update. CtrlSpeak will restart when the external updater is ready."
         release = event.release
-        restoring = bool(getattr(release, "restore_090", False))
         # A previous transfer cannot change in this process while downloading.
         # Opening the active journal can block a Windows rename from the worker.
         transfer = self._state.get("updateTransfer", "")
@@ -918,10 +915,7 @@ class AuroraBridge(QObject):
         self._publish(updateState="launching_updater" if self._update_handoff_pending else event.state, updateStatus=status, updateBusy=busy,
                       updateProgress=round(min(100., 100. * event.downloaded / event.total), 1) if event.total else 0.,
                       updateCanCheck=not busy, updateCanCancel=not self._update_handoff_pending and event.state in {"downloading", "applying_patch", "falling_back"},
-                      updateCanDownload=bool(not busy and writable and release and not restoring and event.state in {"available", "failed"}),
-                      updateCanRestore=bool(not busy and writable and APP_VERSION == "0.15.9"
-                                            and event.state != "ready_to_install"),
-                      updateRestoring=restoring,
+                      updateCanDownload=bool(not busy and writable and release and event.state in {"available", "failed"}),
                       updateCanInstall=bool(not busy and writable and event.state == "ready_to_install" and release and event.transaction),
                       updateReleaseAvailable=bool(release), updateRuntime=self._update_runtime,
                       updateVersion=str(release.version) if release else "", updateNotes=sanitize_release_notes(release.notes) if release else "",
@@ -934,20 +928,6 @@ class AuroraBridge(QObject):
                 self._publish(updateLastCheck=checked)
             except ValueError:
                 self._publish(updateStatus=status + " The check time could not be saved.")
-
-    def _request_restore(self):
-        if not self._state.get("updateCanRestore"):
-            return
-        generation = self._update_event.generation
-
-        def restore():
-            if self._state.get("updateCanRestore") and self._update_event.generation == generation:
-                self._coordinator.restore_090_async(installation_path=Path(sys.executable))
-
-        self._ask("restore090", "Prepare rollback to 0.9.0?",
-                  "CtrlSpeak will check the previous executable against the signed 0.9.0 release. "
-                  "If needed it will download up to 259 MiB from GitHub. You’ll confirm again before restart. "
-                  "Settings and models stay in place. Commands will be unavailable in 0.9.0.", restore)
 
     def _request_download(self):
         event = self._update_event
@@ -969,7 +949,6 @@ class AuroraBridge(QObject):
             self._status("Finish or cancel the current transcription before restarting to update.")
             return
         generation, transaction = event.generation, event.transaction
-        restoring = bool(getattr(event.release, "restore_090", False))
         def install():
             from utils.update_helper import prepare_update_handoff
             if self._update_handoff_pending or self._update_event.generation != generation or self._update_event.transaction != transaction or self.system.is_transcription_busy():
@@ -980,14 +959,9 @@ class AuroraBridge(QObject):
             self._update_handoff_pending = True
             self._apply_update(self._update_event)
             self.poll()
-            options = {"restoring": True} if restoring else {}
-            self._run_job("updateHandoff", generation, lambda: prepare_update_handoff(transaction, **options))
-        if restoring:
-            self._ask("installUpdate", "Restart with CtrlSpeak 0.9.0?",
-                      "CtrlSpeak will close and restart on 0.9.0. If startup fails, the updater will restore 0.15.9. "
-                      "Use Check for updates in 0.9.0 to upgrade again.", install)
-        else:
-            self._ask("installUpdate", "Restart and install?", "CtrlSpeak will close, apply the verified update, and restart. The updater can restore the previous executable if startup verification fails.", install)
+            self._run_job("updateHandoff", generation, lambda: prepare_update_handoff(transaction))
+
+        self._ask("installUpdate", "Restart and install?", "CtrlSpeak will close, apply the verified update, and restart. The updater can restore the previous executable if startup verification fails.", install)
 
     @staticmethod
     def _system_snapshot():

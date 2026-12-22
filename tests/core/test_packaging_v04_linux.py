@@ -33,7 +33,6 @@ def test_v07_pyinstaller_spec_uses_stable_artifact_and_platform_adapters() -> No
     assert "utils.qt_bridge" in spec
     assert "PySide6.QtQuick" in spec
     assert "ui' / 'aurora" in spec
-    assert "utils.ui_theme" in spec
     assert "'winsound'" in spec
     assert "cryptography" in spec
     assert "pynput._util.xorg" in spec
@@ -84,9 +83,9 @@ def test_desktop_launcher_template_and_appstream_metadata_are_consistent() -> No
     assert icon_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
-def test_v073_windows_and_hotfix_release_metadata_are_consistent() -> None:
+def test_windows_and_release_metadata_match_app_version() -> None:
     version_info = (ROOT / "packaging" / "windows_version_info.txt").read_text("utf-8")
-    release_notes = (ROOT / "docs" / "V0.7.3_HOTFIX_RELEASE.md").read_text("utf-8")
+    release_notes = (ROOT / "docs" / "release-notes" / f"v{APP_VERSION}.md").read_text("utf-8")
     changelog = (ROOT / "CHANGELOG.md").read_text("utf-8")
 
     version_tuple = tuple(map(int, APP_VERSION.split("."))) + (0,)
@@ -94,8 +93,8 @@ def test_v073_windows_and_hotfix_release_metadata_are_consistent() -> None:
     assert f"prodvers={version_tuple}" in version_info
     assert f"StringStruct(u'FileVersion', u'{APP_VERSION}')" in version_info
     assert f"StringStruct(u'ProductVersion', u'{APP_VERSION}')" in version_info
-    assert "Target tag: `v0.7.3`" in release_notes
-    assert "0.7.3 — 2026-08-18" in changelog
+    assert APP_VERSION in release_notes
+    assert f"## {APP_VERSION} " in changelog
 
 
 def test_linux_build_documentation_names_prerequisites_and_uninstalled_template() -> None:
@@ -107,3 +106,12 @@ def test_linux_build_documentation_names_prerequisites_and_uninstalled_template(
     assert "Ubuntu on Xorg" in documentation
     assert "does not install" in documentation
     assert "ctrlspeak.desktop" in documentation
+
+
+def test_build_documentation_names_stable_v07_artifact_and_command() -> None:
+    documentation = (ROOT / "packaging" / "BUILDING.md").read_text("utf-8")
+    assert "CtrlSpeak.exe" in documentation
+    assert "python -m utils.build_exe" in documentation
+    assert "console=False" in documentation
+    assert "does not have a console window" in documentation
+    assert "stable filename" in documentation.lower()

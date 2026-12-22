@@ -1,28 +1,21 @@
 # Updating and releasing CtrlSpeak
 
-## 0.15.9 desktop patch
+## 0.15.10 desktop patch
 
-Once released, install 0.15.9 from 0.15.8 or another supported public version. The desktop updates use the same service base. Leave the superseded 0.15.6 draft unpublished. Do not rerun its deployment after this patch.
+Use **Check for updates** on the installed copy. Direct patches are generated for the three most recent eligible releases. Other supported versions can download the full signed application.
 
-For the 0.15.7, 0.15.8 and 0.15.9 tags the workflow verifies that the service tree and host deployment scripts match the pinned 0.15.5 source. The signed manifest records the desktop revision and service base and carries no backend deployment request. Both desktop packages share the same update feed. No private network join, service activation or installed Ubuntu companion update runs for these tags. The normal coordinated procedure below applies to other releases.
+The 0.15.7 through 0.15.10 desktop patches use the unchanged 0.15.5 service base. CI checks the service tree and host deployment scripts against that revision before signing. These releases leave the gateway, worker and Nova helper untouched. The coordinated deployment procedure below applies to other releases.
 
 ## Fast validation
 
-Regular Aurora branches run desktop and service checks in parallel, including native Windows assistant tests. Use a branch matching `codex/aurora-glass-preview-*` for a standalone candidate bundle. Release builds check the packaged resources and exercise rollback on disposable copies of the exact binaries before signing.
+A push to a development branch supersedes its earlier test run. Every stable push still gets a full run. Use a branch matching `codex/aurora-glass-preview-*` for a standalone candidate bundle.
+
+The release workflow starts both native builds alongside service checks. The signing job requires all three jobs to succeed and verifies each build's revision against the pinned tag. GitHub stores the already compressed application artifacts without another compression pass.
 
 The release job builds up to three patches concurrently. Each worker checks its
 own signed base and reconstructed executable. Metadata stays in base and platform
 order and is written only after all workers succeed. For low-memory diagnostics
 use `python scripts/generate_deltas.py --directory release --workers 1`.
-
-## Moving to Aurora Glass
-
-Update from 0.8.8 using the existing signed updater. The release includes
-the new Qt runtime. If the patch exceeds the size limit, the updater uses
-the full executable and still upgrades in place. Keep the standard filename.
-Settings and models stay in the same per-user folders.
-
-See the [0.9.0 release record](V0.9.0_RELEASE.md) for verification details.
 
 ## End-user update flow
 
@@ -49,13 +42,6 @@ A small patch still needs disk space for reconstruction, startup extraction
 and failed-start recovery. Successful update payload caches retain two recent
 installs. Logs and audit metadata stay; active, failed and unrecognized
 transactions are not automatically pruned. **Check for updates** only offers upgrades.
-In 0.15.9 a separate **Roll back to 0.9.0** action checks the original public
-0.9.0 manifest and signature bundled with the app. It stages a matching local
-backup for this installation or retrieves that exact signed full asset from
-GitHub. Confirm **Restart with 0.9.0** after verification. This replaces only
-the desktop executable. Saved workflows stay on disk and are unavailable
-until you upgrade again. The helper retains 0.15.9 if 0.9.0 fails startup.
-A manual rollback does not revert the gateway, worker or helper.
 Source checkouts can discover releases but must use Git to update themselves.
 
 ## Trust and safety model

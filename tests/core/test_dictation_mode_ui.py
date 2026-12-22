@@ -1,8 +1,6 @@
 """No-display acceptance of persistent dictation state and mute affordances."""
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from utils.ui_state import dictation_error_notice, dictation_presentation
@@ -127,73 +125,3 @@ def test_finished_capture_processing_never_claims_mic_is_listening():
     assert "Listening stopped" in view.hint
     assert "microphone is still listening" not in view.detail
     assert view.freeze_waveform
-
-
-class FakeCanvas:
-    def __init__(self):
-        self.items = []
-
-    def create_line(self, *args, **kwargs):
-        self.items.append(("line", args, kwargs))
-
-    def create_oval(self, *args, **kwargs):
-        self.items.append(("oval", args, kwargs))
-
-    def create_text(self, *args, **kwargs):
-        self.items.append(("text", args, kwargs))
-
-
-@pytest.mark.parametrize("width", [320, 548])
-def test_muted_overlay_draws_crossed_mic_and_never_reads_audio(monkeypatch, width):
-    from utils import midnight_overlay as overlay_module
-
-    monkeypatch.setattr(overlay_module.tk, "ROUND", "round", raising=False)
-    overlay = object.__new__(overlay_module.MidnightSignalOverlay)
-    overlay._draw_microphone = lambda *_args: None
-    overlay.waveform_provider = lambda: pytest.fail("Muted overlay must not request microphone samples")
-    canvas = FakeCanvas()
-    view = dictation_presentation({"mode": "live", "active": True, "muted": True})
-    overlay._draw_dictation_session(canvas, width, 88, SimpleNamespace(elapsed_label="00:12"), view)
-    tags = [tag for _kind, _args, kwargs in canvas.items for tag in kwargs.get("tags", ())]
-    texts = [kwargs["text"] for kind, _args, kwargs in canvas.items if kind == "text"]
-    assert "dictation-muted-microphone" in tags
-    assert "dictation-waveform-frozen" in tags
-    assert "dictation-listening-indicator" not in tags
-    assert "LIVE · MUTED" in texts
-    assert any("resume" in text for text in texts)
-
-
-def test_processing_live_overlay_keeps_a_real_listening_waveform(monkeypatch):
-    from utils import midnight_overlay as overlay_module
-
-    monkeypatch.setattr(overlay_module.tk, "ROUND", "round", raising=False)
-    overlay = object.__new__(overlay_module.MidnightSignalOverlay)
-    overlay._draw_microphone = lambda *_args: None
-    reads = []
-    overlay.waveform_provider = lambda: reads.append(True) or [0.05, 0.2, 0.6, 0.2, 0.05]
-    canvas = FakeCanvas()
-    view = dictation_presentation({"mode": "live", "active": True, "processing": True})
-    overlay._draw_dictation_session(canvas, 548, 88, SimpleNamespace(elapsed_label="00:12"), view)
-    tags = [tag for _kind, _args, kwargs in canvas.items for tag in kwargs.get("tags", ())]
-    texts = [kwargs["text"] for kind, _args, kwargs in canvas.items if kind == "text"]
-    assert reads == [True]
-    assert tags.count("dictation-waveform") == 5
-    assert "dictation-waveform-frozen" not in tags
-    assert "LIVE · LISTENING" in texts
-    assert any("Processing phrase" in text for text in texts)
-
-
-@pytest.mark.parametrize("paused", [{"editing": True}, {"finishing": True}])
-def test_paused_overlay_does_not_read_audio_during_phrase_processing(monkeypatch, paused):
-    from utils import midnight_overlay as overlay_module
-
-    monkeypatch.setattr(overlay_module.tk, "ROUND", "round", raising=False)
-    overlay = object.__new__(overlay_module.MidnightSignalOverlay)
-    overlay._draw_microphone = lambda *_args: None
-    overlay.waveform_provider = lambda: pytest.fail("Paused capture must not show a live waveform")
-    canvas = FakeCanvas()
-    view = dictation_presentation({"mode": "live", "active": True, "processing": True, **paused})
-    overlay._draw_dictation_session(canvas, 548, 88, SimpleNamespace(elapsed_label="00:12"), view)
-    tags = [tag for _kind, _args, kwargs in canvas.items for tag in kwargs.get("tags", ())]
-    assert "dictation-waveform-frozen" in tags
-    assert "dictation-listening-indicator" not in tags

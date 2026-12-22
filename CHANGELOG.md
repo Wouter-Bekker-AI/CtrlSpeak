@@ -4,7 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
-## 0.15.9 — Unreleased
+## 0.15.10 — 2026-12-22
+
+- Remove manual rollback to 0.9.0. Keep automatic recovery from a failed startup.
+- Retire obsolete Tk screens, test fixtures, build specifications and preview guides.
+- Run release builds alongside service checks and skip redundant compression of binary artifacts. Reclaim temporary test storage after successful local runs.
+
+## 0.15.9 — 2026-12-22
 
 - Add optional autonomous Windows tasks through typed Run, F8 and Listen. Show progress and allow interruption between decisions.
 - Use Freefall's action parser and numbered control tables. Reinspect the window after each step, check the focused field before typing and require visible evidence for completion.

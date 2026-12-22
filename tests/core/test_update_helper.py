@@ -14,6 +14,7 @@ from utils import update_helper, update_manager
 
 
 @pytest.mark.parametrize(("operation", "target", "error"), [
+    ("restore_090", "0.9.0", "invalid_operation"),
     ("rollback_077", "0.7.7", "invalid_operation"),
     ("update", "0.7.7", "downgrade_not_allowed"),
     ("update", "0.8.6", "downgrade_not_allowed"),
