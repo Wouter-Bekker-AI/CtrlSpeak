@@ -25,7 +25,9 @@ Controls have numbered IDs. center_percent describes position from the top left 
 the active window in percent. Use IDs in preference to pixel clicks.
 click #N for a visible element, focus #N for a field, type #N "text" to click
 and fill a field, press enter to submit a search, press tab, press escape,
-press ctrl+f, press ctrl+a, press ctrl+plus, press ctrl+minus, wait 500.
+press backspace, press del, press f5, press alt+left, press ctrl+a,
+press ctrl+c, press ctrl+v, press ctrl+z, press ctrl+f, press ctrl+l,
+press ctrl+t, press ctrl+plus, press ctrl+minus, wait 500.
 scroll 0 0 0 -4 scrolls down (+4 up). With an image, scroll X Y 0 -4 scrolls
 a pane under a point. Use point "short visual description"
 to click a visible target without a suitable ID. When an image is supplied,

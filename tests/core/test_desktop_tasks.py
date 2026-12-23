@@ -331,3 +331,34 @@ def test_helium_replans_with_fresh_labels_and_no_api_charges(rig, monkeypatch):
     assert rig.actions == ["Browse", "Details"] and len(observations) == 3
     assert rig.cmd.message == "Helium reports completion · 2 actions"
     assert rig.cmd.decision.usage.calls == 0
+
+
+@pytest.mark.parametrize("shortcut,expected_vks", [
+    ("ctrl+c", (17, 67)),
+    ("ctrl+v", (17, 86)),
+    ("ctrl+x", (17, 88)),
+    ("ctrl+z", (17, 90)),
+    ("ctrl+y", (17, 89)),
+    ("ctrl+shift+z", (17, 16, 90)),
+    ("ctrl+l", (17, 76)),
+    ("ctrl+t", (17, 84)),
+    ("ctrl+w", (17, 87)),
+    ("ctrl+shift+t", (17, 16, 84)),
+    ("ctrl+s", (17, 83)),
+    ("ctrl+n", (17, 78)),
+    ("shift+enter", (16, 13)),
+    ("space", (32,)),
+    ("backspace", (8,)),
+    ("del", (46,)),
+    ("f5", (116,)),
+    ("alt+left", (18, 37)),
+    ("alt+right", (18, 39)),
+])
+def test_common_windows_shortcuts_parse_and_dispatch(rig, monkeypatch, shortcut, expected_vks):
+    monkeypatch.setattr(desk, "focused", lambda target: ("0", "edit"))
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: rig.actions.append(keys))
+    rig.screens = [screen(1, "Search"), screen(2, "Copied")]
+    rig.replies = [f"press {shortcut}", 'done "Copied"']
+    rig.run()
+    assert rig.actions == [expected_vks]
+    assert rig.cmd.task_detail == "Copied"

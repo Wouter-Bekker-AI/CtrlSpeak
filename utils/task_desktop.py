@@ -25,13 +25,18 @@ BROWSERS = {"chrome": "chrome.exe", "edge": "msedge.exe", "firefox": "firefox.ex
 BLOCKED = re.compile(r"\b(cmd|command prompt|powershell|pwsh|terminal|regedit|registry editor|"
                      r"run as administrator|windows script host|wscript|cscript|developer tools|"
                      r"devtools|bash|wsl|python|ssh|console|credentials|password manager)\b", re.I)
-KEYS = {("return",): (13,), ("tab",): (9,), ("shift", "tab"): (16, 9), ("escape",): (27,),
-        ("up",): (38,), ("down",): (40,), ("left",): (37,), ("right",): (39,),
+KEYS = {("return",): (13,), ("shift", "return"): (16, 13), ("tab",): (9,), ("shift", "tab"): (16, 9),
+        ("escape",): (27,), ("space",): (32,), ("delete",): (8,), ("forwarddelete",): (46,),
+        ("f5",): (116,), ("up",): (38,), ("down",): (40,), ("left",): (37,), ("right",): (39,),
         ("pageup",): (33,), ("pagedown",): (34,), ("home",): (36,), ("end",): (35,),
-        ("control", "a"): (17, 65), ("control", "f"): (17, 70), ("control", "tab"): (17, 9),
+        ("control", "a"): (17, 65), ("control", "c"): (17, 67), ("control", "v"): (17, 86),
+        ("control", "x"): (17, 88), ("control", "z"): (17, 90), ("control", "y"): (17, 89),
+        ("control", "shift", "z"): (17, 16, 90), ("control", "f"): (17, 70), ("control", "l"): (17, 76),
+        ("control", "t"): (17, 84), ("control", "w"): (17, 87), ("control", "shift", "t"): (17, 16, 84),
+        ("control", "s"): (17, 83), ("control", "n"): (17, 78), ("control", "tab"): (17, 9),
         ("control", "shift", "tab"): (17, 16, 9), ("control", "+"): (17, 187),
         ("control", "="): (17, 187), ("control", "-"): (17, 189), ("control", "0"): (17, 48),
-        ("alt", "left"): (18, 37), ("alt", "right"): (18, 39)}
+        ("option", "left"): (18, 37), ("option", "right"): (18, 39)}
 
 
 def same(a, b):
