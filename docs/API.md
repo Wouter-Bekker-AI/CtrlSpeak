@@ -1,9 +1,9 @@
-# CtrlSpeak API v0.15.5 (desktop 0.15.13)
+# CtrlSpeak API v0.15.5 (desktop 0.15.14)
 
 Commands use the active dictation strategy and the session OpenAI key on routes that allow OpenAI. The desktop checks the reported provider, reads only raw speech and disables cleanup and feedback capture. No screen data or new desktop authority is sent through the speech endpoint.
 
 Aurora Glass changes the desktop interface. The gateway, worker and helper
-use the unchanged 0.15.5 service code with desktop 0.15.13. Endpoints, authentication, language rules,
+use the unchanged 0.15.5 service code with desktop 0.15.14. Endpoints, authentication, language rules,
 corrections, transport protocol, response schema and S1 selection remain
 compatible with 0.7.7 and 0.8.x clients. See the [release record](V0.9.0_RELEASE.md).
 

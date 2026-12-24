@@ -1,8 +1,8 @@
-# CtrlSpeak v0.15.13 · Aurora Glass
+# CtrlSpeak v0.15.14 · Aurora Glass
 
 **[Commands](docs/V0.15.0_COMMANDS.md) is optional.** Build voice shortcuts and rehearse plans locally. On Windows choose **Commands → Start assistant**, hold F8 and say “Move Notepad to screen two” or “Click File in Notepad”. Say “Show numbers” followed by “Click number three” or name a group with “Click Edit under Shipping”. Use **Listen** for hands-free speech or type a request and choose **Run**. See [screen understanding](docs/SCREEN_UNDERSTANDING.md). Press Esc to interrupt. See the [roadmap](docs/COMMAND_ROADMAP.md).
 
-**[Autonomous tasks](docs/DESKTOP_TASKS.md)** lets you give one goal on Windows. The assistant checks the current screen between steps and shows its progress on the floating bar. It requires a Google model and is off by default.
+**[Autonomous tasks](docs/DESKTOP_TASKS.md)** lets you give a multi-step goal on Windows across one or multiple displays. Use the floating Aurora Glass Agent Bar (`Ctrl + Space`, typed prompt, or **Listen**) with OpenAI Vision (`gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`), Gemini, or Helium. It is off by default and pauses for payments, deletions, and credentials.
 
 CtrlSpeak records speech and inserts the transcript into the active text field.
 Use it on Windows or an Ubuntu **X11/Xorg** desktop, with local Whisper or a
@@ -12,7 +12,7 @@ shortcuts, settings and provider preferences carry over.
 
 In **Updates**, choose **Check for updates → Download update → Install and restart**.
 If the new executable fails its startup check, CtrlSpeak restores the previous build automatically.
-[0.15.13 release notes](docs/release-notes/v0.15.13.md) · [Window controls](docs/release-notes/v0.15.6.md)
+[0.15.14 release notes](docs/release-notes/v0.15.14.md) · [Window controls](docs/release-notes/v0.15.6.md)
 
 [Actual Capture screenshot](docs/design/v0.9.0-aurora-glass/capture.png) ·
 [Actual Guide screenshot](docs/design/v0.9.0-aurora-glass/guide.png)

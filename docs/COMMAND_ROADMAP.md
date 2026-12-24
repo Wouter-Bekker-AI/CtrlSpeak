@@ -19,6 +19,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.11 | Antigravity setup | Install the verified Windows CLI and check Google sign-in from Commands. |
 | 0.15.12 | Remember Helium | Reconnect the selected CLI after restarting CtrlSpeak or Windows. |
 | 0.15.13 | CLI downloads | Remove the five-minute limit on active downloads. |
+| 0.15.14 | OpenAI dual-monitor agent & Aurora Agent Bar | Add OpenAI Vision (`gpt-6.1-terra`/`gpt-6.2-sol`/`gpt-6.3-astra`), capture-excluded floating Agent Bar with inline input/model switcher/dedicated hotkey, UWP/Chrome execution reliability, and 1:1 `inspect` zoom. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 

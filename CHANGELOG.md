@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.14 — 2026-12-24
+
+- Add the OpenAI Responses API dual-monitor vision desktop agent (`gpt-6.1-terra` default, switchable to `gpt-6.2-sol`, `gpt-6.3-astra`, Gemini, or Helium) using your saved Windows Credential Manager OpenAI key with `store: false`, password-manager blackout, 1:1 `inspect` zoom, dead-zone protection, and high-consequence review gating (payments, deletions, and credentials).
+- Upgrade the Aurora Glass floating Agent Bar (`AssistantDock`) and Commands page with inline text input, voice `Listen`, live model switcher pill, dedicated Agent Bar hotkey (`Ctrl + Space` default, separate from Right/Left Ctrl dictation), live step progress, instant `Esc` Stop, capture exclusion (`WDA_EXCLUDEFROMCAPTURE`), and crisp inline results.
+- Improve Windows 10 reliability across UWP apps (`Calculator`, `Settings`), Chrome multiline typing and shortcuts (`MapVirtualKeyExW` scan codes + `KEYEVENTF_EXTENDEDKEY`), dual-monitor window arrangement (`window` verb + overhang handling), clipboard sequence verification, and `AttachThreadInput` foreground focus handoff.
+
 ## 0.15.13 — 2026-12-22
 
 - Remove the five-minute cutoff for Antigravity CLI downloads. Slow connections can finish while data keeps arriving. The installer still verifies the download before installation.
