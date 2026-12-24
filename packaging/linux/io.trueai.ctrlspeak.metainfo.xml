@@ -22,6 +22,7 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.15.15" date="2026-12-24"><description><p>Cut local desktop-agent latency with persistent ScreenReader serve, parallel observation, fast cursor glide, and OpenAI keep-alive; restore 126-rule gateway voice cleanup for Agent tasks; add conversational reply/question cards, Pause-and-Steer, and UWP Calculator/PowerShell reliability fixes.</p></description></release>
     <release version="0.15.14" date="2026-12-24"><description><p>Add the OpenAI dual-monitor vision desktop agent, Aurora Glass floating Agent Bar with model selector and dedicated hotkey, and Windows 10 UWP/Chrome execution reliability upgrades.</p></description></release>
     <release version="0.15.13" date="2026-12-22"><description><p>Allow slow Antigravity CLI downloads to finish on Windows.</p></description></release>
     <release version="0.15.12" date="2026-12-22"><description><p>Remember the Helium planner preference across restarts on Windows.</p></description></release>

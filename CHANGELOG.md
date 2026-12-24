@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.15 — 2026-12-24
+
+- Cut local desktop-agent latency ~3x with persistent `ScreenReader.exe serve` NDJSON worker, 2-thread parallel observation, patch-only visual change verification, faster cursor glide (`0.10s`), OpenAI HTTP keep-alive + `prompt_cache_key`, and `reasoning: low` routing for faster turns.
+- Restore full 126-rule gateway dictionary cleanup + S1 Mini voice normalization for Agent Bar voice commands while keeping closed-grammar commands on raw text and `feedback_capture_method="disabled"`.
+- Add zero-mutation Screen Q&A (`reply`), conversational follow-ups (`say` + `ConversationState`), persistent Aurora Glass QUESTION/PAUSED/scrollable REPLY cards with one-click Copy and `Esc` Pause-and-Steer, plus Windows 10 UWP Calculator `VK_DECIMAL` locale-safe typing and ConHost `get_focused_control()` stability fixes.
+
 ## 0.15.14 — 2026-12-24
 
 - Add the OpenAI Responses API dual-monitor vision desktop agent (`gpt-6.1-terra` default, switchable to `gpt-6.2-sol`, `gpt-6.3-astra`, Gemini, or Helium) using your saved Windows Credential Manager OpenAI key with `store: false`, password-manager blackout, 1:1 `inspect` zoom, dead-zone protection, and high-consequence review gating (payments, deletions, and credentials).

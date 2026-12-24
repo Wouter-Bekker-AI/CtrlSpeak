@@ -67,7 +67,7 @@ def read_server_versions() -> tuple[str, str]:
 
 # These desktop patches share the unchanged v0.15.5 service tree.
 # All other releases retain the coordinated deployment contract.
-DESKTOP_ONLY = {"0.15.7": "0.15.5", "0.15.8": "0.15.5", "0.15.9": "0.15.5", "0.15.10": "0.15.5", "0.15.11": "0.15.5", "0.15.12": "0.15.5", "0.15.13": "0.15.5", "0.15.14": "0.15.5"}
+DESKTOP_ONLY = {"0.15.7": "0.15.5", "0.15.8": "0.15.5", "0.15.9": "0.15.5", "0.15.10": "0.15.5", "0.15.11": "0.15.5", "0.15.12": "0.15.5", "0.15.13": "0.15.5", "0.15.14": "0.15.5", "0.15.15": "0.15.5"}
 
 
 def check_version(tag: str) -> str:

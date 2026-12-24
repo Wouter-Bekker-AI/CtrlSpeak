@@ -20,6 +20,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.12 | Remember Helium | Reconnect the selected CLI after restarting CtrlSpeak or Windows. |
 | 0.15.13 | CLI downloads | Remove the five-minute limit on active downloads. |
 | 0.15.14 | OpenAI dual-monitor agent & Aurora Agent Bar | Add OpenAI Vision (`gpt-6.1-terra`/`gpt-6.2-sol`/`gpt-6.3-astra`), capture-excluded floating Agent Bar with inline input/model switcher/dedicated hotkey, UWP/Chrome execution reliability, and 1:1 `inspect` zoom. |
+| 0.15.15 | Skydive speed engine, 126-rule STT & conversational bar | Add persistent `ScreenReader.exe serve`, parallel observation, ~3x faster clicks, 126-rule gateway voice cleanup for Agent tasks, zero-mutation Screen Q&A (`reply`), `say` follow-ups, and `Esc` Pause-and-Steer cards. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 
