@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from utils import command_planner as cli, screen_vision
+from utils import command_planner as cli, screen_vision, task_openai
 from utils.command_ai import RESERVE
 from utils.command_intents import Unavailable
 from utils.freefall.gate import encode_jpeg
@@ -101,7 +101,16 @@ def next_turn(commands, goal, history, view, valid):
                          ensure_ascii=False)
     if not valid():
         raise Unavailable("Task interrupted.")
-    if commands.planner:
+    provider = getattr(commands, "task_provider", "") or ""
+    if provider == "openai":
+        key = task_openai.resolve_openai_key(commands)
+        model = getattr(commands, "task_model", task_openai.DEFAULT_OPENAI_TASK_MODEL)
+        answer = task_openai.next_action(key, model, context, view.image, valid)
+    elif provider == "helium":
+        answer = _subscription(commands.planner, context, valid)
+    elif provider == "gemini":
+        answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
+    elif commands.planner:
         answer = _subscription(commands.planner, context, valid)
     else:
         answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
@@ -109,7 +118,7 @@ def next_turn(commands, goal, history, view, valid):
         raise Unavailable("Window changed while planning.")
     if (not isinstance(answer, dict) or set(answer) != {"action", "expect", "review"}
             or not isinstance(answer["review"], bool) or not isinstance(answer["action"], str)
-            or not isinstance(answer["expect"], str) or not 0 < len(answer["action"]) <= 600
+            or not isinstance(answer["expect"], str) or not 0 < len(answer["action"]) <= 2100
             or len(answer["expect"]) > 240 or not answer["action"].isprintable()):
         raise Unavailable("Unexpected action format. Task stopped.")
     return answer

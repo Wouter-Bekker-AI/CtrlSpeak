@@ -23,6 +23,9 @@ LOG_DIR_NAME = "logs"
 ASSETS_DIR_NAME = "assets"
 SETTINGS_SCHEMA_VERSION = 4
 SETTINGS_BACKUP_PREFIX = "settings.pre-migration-v2"
+SUPPORTED_TASK_PROVIDERS = ("", "openai", "gemini", "helium")
+SUPPORTED_TASK_MODELS = ("gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra")
+SUPPORTED_AGENT_BAR_HOTKEYS = ("", "ctrl+space", "alt+space", "f8", "f9", "f10")
 
 DEFAULT_SETTINGS: Dict[str, object] = {
     "settings_schema_version": SETTINGS_SCHEMA_VERSION,
@@ -56,6 +59,10 @@ DEFAULT_SETTINGS: Dict[str, object] = {
     "dictation_live_enabled": False,
     "dictation_primary_key": "ctrl_r",
     "dictation_secondary_key": "ctrl_l",
+    "task_provider": "",
+    "task_model": "gpt-6.1-terra",
+    "agent_bar_hotkey": "ctrl+space",
+    "assistant_auto_enable": False,
 }
 
 settings_lock = threading.RLock()
@@ -120,6 +127,10 @@ _SETTING_VALIDATORS: Dict[str, Callable[[object], bool]] = {
     "dictation_live_enabled": lambda value: isinstance(value, bool),
     "dictation_primary_key": lambda value: value in {"ctrl_r", "ctrl_l", "f8", "f9", "f10"},
     "dictation_secondary_key": lambda value: value in {"ctrl_r", "ctrl_l", "f8", "f9", "f10"},
+    "task_provider": lambda value: value in SUPPORTED_TASK_PROVIDERS,
+    "task_model": lambda value: value in SUPPORTED_TASK_MODELS,
+    "agent_bar_hotkey": lambda value: value in SUPPORTED_AGENT_BAR_HOTKEYS,
+    "assistant_auto_enable": lambda value: isinstance(value, bool),
 }
 
 def get_config_dir() -> Path:

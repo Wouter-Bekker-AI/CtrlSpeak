@@ -4,12 +4,18 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
+os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
+import threading
+from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from utils.command_panel import CommandPanel, dock_rectangle
 from utils.qt_overlay import QtOverlay, overlay_rectangle, overlay_state, waveform_bar_levels
 from utils.ui_state import TranscriptionUiSession, UiPhase
 
@@ -18,6 +24,7 @@ pytestmark = pytest.mark.core_headless
 
 @pytest.fixture(scope="module")
 def qt_app():
+    QQuickStyle.setStyle("Basic")
     app = QApplication.instance() or QApplication(["overlay-tests"])
     app.setQuitOnLastWindowClosed(False)
     return app
@@ -102,3 +109,185 @@ def test_real_window_never_reads_muted_pcm_or_accepts_focus(qt_app, monkeypatch)
         overlay.dispose()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
+
+
+@pytest.mark.parametrize("bounds", [
+    (0, 0, 2560, 1400),        # Display 1 primary (2560x1440 minus taskbar)
+    (2560, 0, 1920, 1040),     # Display 2 secondary (1920x1080 minus taskbar)
+    (2560, 0, 1280, 693),      # Display 2 at 150% DPI
+    (-1920, 0, 1920, 1040),    # Negative-origin left monitor
+    (0, 0, 320, 200),          # Tiny display
+    (0, 0, 1, 1),              # Degenerate bounds
+])
+def test_agent_bar_stays_within_dual_monitor_workareas(bounds):
+    left, top, width, height = bounds
+    x, y, w, h = dock_rectangle(*bounds, preferred_width=688, preferred_height=84)
+    assert left <= x <= x + w <= left + width
+    assert top <= y <= y + h <= top + height
+
+
+def test_agent_bar_focus_handoff_model_switch_and_non_activating_execution(qt_app):
+    fixture = dict(
+        number=7, assistant=True, enabled=True, key="f8", rect=None, visible=False,
+        phase="idle", title="Ready", message="", steps=[], seconds=0,
+        taskProvider="openai", taskModel="gpt-6.1-terra",
+        taskModels=["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
+        openaiTasksReady=True, tasks=True, runningTask=False, step=0, maxSteps=24,
+        handsFree=False, numbers=[], choices=[],
+    )
+    submitted = []
+    switched = []
+    cancelled = []
+
+    def run_text(prompt):
+        submitted.append((prompt, bool(panel.dock.flags() & Qt.WindowDoesNotAcceptFocus)))
+        fixture.update(
+            phase="checking", visible=True, runningTask=True, step=3, maxSteps=24,
+            title="Task · Step 3 of 24", message="Inspecting your screens…",
+        )
+        return True
+
+    def set_task_provider(provider, model=None, *, persist=False):
+        switched.append((provider, model, persist))
+        fixture["taskProvider"] = provider
+        if model:
+            fixture["taskModel"] = model
+
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture),
+        approve=lambda _n: False,
+        cancel=lambda: cancelled.append(True),
+        listen=lambda: None,
+        configure=lambda *_a: None,
+        run_text=run_text,
+        set_task_provider=set_task_provider,
+        key="f8",
+        task_detail="",
+        heard="",
+        agent_bar_toggle_seq=0,
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(60)
+        root = panel.dock.rootObject()
+        assert panel.dock.isVisible()
+        assert panel.dock.flags() & Qt.WindowDoesNotAcceptFocus
+        assert root.findChild(QQuickItem, "listenAssistant") is not None
+        assert root.findChild(QQuickItem, "dockPromptInput") is not None
+        assert root.findChild(QQuickItem, "dockModelPill") is not None
+
+        # Summoning via hotkey sequence makes the bar focusable for typing.
+        commands.agent_bar_toggle_seq = 1
+        panel.refresh()
+        QTest.qWait(40)
+        assert not (panel.dock.flags() & Qt.WindowDoesNotAcceptFocus)
+        assert getattr(commands, "dock_input_focused", False) is True
+
+        # Switching model calls set_task_provider(..., persist=True).
+        root.selectEngine.emit("openai", "gpt-6.3-astra")
+        QTest.qWait(40)
+        assert switched == [("openai", "gpt-6.3-astra", True)]
+        assert root.property("activeEngineLabel") == "gpt-6.3-astra"
+
+        # Submitting a prompt restores WindowDoesNotAcceptFocus BEFORE run_text runs.
+        root.submitPrompt.emit("Open Calculator and compute 47 * 13")
+        QTest.qWait(60)
+        assert submitted == [("Open Calculator and compute 47 * 13", True)]
+        assert panel.dock.flags() & Qt.WindowDoesNotAcceptFocus
+        assert getattr(commands, "dock_input_focused", False) is False
+        assert root.property("stepReadout") == "Step 3 of 24 · Inspecting your screens…"
+
+        # While running a task, focus requests are rejected so execution stays non-activating.
+        root.requestFocus.emit()
+        QTest.qWait(30)
+        assert panel.dock.flags() & Qt.WindowDoesNotAcceptFocus
+
+        # Crisp text reply appears directly in the bar on result.
+        commands.task_detail = "611"
+        fixture.update(
+            phase="result", visible=True, runningTask=False, step=0,
+            title="Desktop task", message="OpenAI (gpt-6.3-astra) reports completion · 3 actions",
+        )
+        panel.refresh()
+        QTest.qWait(40)
+        assert root.property("hasResultBanner") is True
+        assert root.property("replyPrimary") == "611"
+        assert "gpt-6.3-astra" in root.property("replySecondary")
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+
+
+def test_dedicated_agent_bar_hotkey_toggle_keeps_dictation_separate():
+    from utils.dictation_integration import DesktopDictationController
+    from utils.hotkeys import create_global_listener
+
+    suppressed = []
+    edges = []
+    listener = create_global_listener(
+        on_press=lambda _k: None,
+        on_release=lambda _k: None,
+        command_edge=lambda name, down: edges.append((name, down)) or (name == "ctrl+space"),
+        listener_factory=lambda **kw: SimpleNamespace(**kw, suppress_event=lambda: suppressed.append(True)),
+        platform_name="win32",
+    )
+    hook = listener.win32_event_filter
+    # Injected Ctrl+Space must be ignored.
+    assert hook(256, SimpleNamespace(vkCode=0xA2, flags=0x10)) is False
+    # Physical Left Ctrl down -> passes through to dictation recognizer.
+    assert hook(256, SimpleNamespace(vkCode=0xA2, flags=0)) is True
+    # Physical Space down while Ctrl held -> fires ctrl+space and suppresses Space.
+    assert hook(256, SimpleNamespace(vkCode=0x20, flags=0)) is False
+    # Space up -> also suppressed cleanly.
+    assert hook(257, SimpleNamespace(vkCode=0x20, flags=0x80)) is False
+    # Left Ctrl up -> passes through.
+    assert hook(257, SimpleNamespace(vkCode=0xA2, flags=0x80)) is True
+    assert edges == [("ctrl+space", True), ("ctrl+space", False)]
+    assert len(suppressed) == 2
+
+    # Controller integration: Ctrl+Space summons Agent Bar without triggering dictation.
+    configured = []
+    cmd = SimpleNamespace(
+        lock=threading.RLock(),
+        enabled=False,
+        key="f8",
+        planner="",
+        decision=SimpleNamespace(enabled=False),
+        assistant=SimpleNamespace(enabled=False, tasks=False),
+        busy=lambda: False,
+        cancel=lambda: False,
+        configure=lambda en, act, rd, k: (configured.append((en, act, rd, k)), setattr(cmd, "enabled", en)),
+        openai_tasks_ready=lambda: True,
+        task_provider="",
+        set_task_provider=lambda p, m=None: setattr(cmd, "task_provider", p),
+    )
+    host = SimpleNamespace(
+        settings={"dictation_primary_key": "ctrl_r", "dictation_secondary_key": "ctrl_l", "agent_bar_hotkey": "ctrl+space"},
+        client_enabled=True,
+        recording=False,
+        _hold_gesture_tentative=False,
+        _transcription_state_lock=threading.RLock(),
+        is_transcription_busy=lambda: False,
+        commands=cmd,
+        on_press=lambda k: setattr(host, "recording", True),
+        cancel_active_transcription=lambda: setattr(host, "recording", False),
+        _observe_pynput_press=lambda _k: None,
+        _observe_pynput_release=lambda _k: None,
+        _refresh_tray_menu=lambda: None,
+        schedule_management_refresh=lambda: None,
+        logger=SimpleNamespace(warning=lambda *_a: None, exception=lambda *_a: None),
+    )
+    controller = DesktopDictationController(host)
+    controller.press("ctrl_r")
+    assert controller.provisional and host.recording
+    assert controller.command_edge("ctrl+space", True) is True
+    assert controller.command_edge("ctrl+space", True) is True  # autorepeat absorbed
+    assert controller.command_edge("ctrl+space", False) is True
+    assert not controller.provisional and not host.recording
+    assert cmd.enabled and cmd.assistant.enabled and cmd.assistant.tasks
+    assert cmd.task_provider == "openai"
+    assert getattr(cmd, "agent_bar_toggle_seq", 0) == 1
+    controller.release("ctrl_r")
+    assert not controller._await_release and not controller.gestures.keys_down

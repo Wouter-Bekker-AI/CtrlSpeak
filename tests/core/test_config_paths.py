@@ -193,3 +193,63 @@ def test_stale_recording_cleanup_is_bounded_to_generated_temp_wavs(tmp_path, mon
     assert not stale_two.exists()
     assert unrelated_wav.exists()
     assert unrelated_text.exists()
+
+
+def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_path, monkeypatch):
+    config_home = tmp_path / "cfg"
+    config_home.mkdir()
+    if config_paths.sys.platform.startswith("win"):
+        monkeypatch.setenv("APPDATA", str(config_home))
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+
+    import importlib
+
+    importlib.reload(config_paths)
+
+    # Backwards-compatible v4 file missing new desktop-agent settings gets safe defaults
+    settings_file = config_paths.get_config_file_path()
+    settings_file.write_text(
+        json.dumps({"settings_schema_version": 4, "model_name": "small"}),
+        encoding="utf-8",
+    )
+    loaded = config_paths.load_settings()
+    assert loaded["task_provider"] == ""
+    assert loaded["task_model"] == "gpt-6.1-terra"
+    assert loaded["agent_bar_hotkey"] == "ctrl+space"
+    assert loaded["assistant_auto_enable"] is False
+
+    # Valid values persist and reload cleanly
+    with config_paths.settings_lock:
+        config_paths.settings["task_provider"] = "openai"
+        config_paths.settings["task_model"] = "gpt-6.3-astra"
+        config_paths.settings["agent_bar_hotkey"] = "alt+space"
+        config_paths.settings["assistant_auto_enable"] = True
+    assert config_paths.save_settings() is True
+
+    reloaded = config_paths.load_settings()
+    assert reloaded["task_provider"] == "openai"
+    assert reloaded["task_model"] == "gpt-6.3-astra"
+    assert reloaded["agent_bar_hotkey"] == "alt+space"
+    assert reloaded["assistant_auto_enable"] is True
+
+    # Invalid values fall back independently to safe defaults without corrupting valid keys
+    settings_file.write_text(
+        json.dumps(
+            {
+                "settings_schema_version": 4,
+                "model_name": "large-v3",
+                "task_provider": "invalid-provider",
+                "task_model": "gpt-999",
+                "agent_bar_hotkey": "ctrl_r",
+                "assistant_auto_enable": "yes",
+            }
+        ),
+        encoding="utf-8",
+    )
+    salvaged = config_paths.load_settings()
+    assert salvaged["model_name"] == "large-v3"
+    assert salvaged["task_provider"] == ""
+    assert salvaged["task_model"] == "gpt-6.1-terra"
+    assert salvaged["agent_bar_hotkey"] == "ctrl+space"
+    assert salvaged["assistant_auto_enable"] is False

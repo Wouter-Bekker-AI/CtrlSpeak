@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import ssl
 import subprocess
 
@@ -19,6 +20,11 @@ from utils.screen_targets import Hit, ocr_matches
 from utils import screen_windows as windows
 
 MODEL = "gemini-3.5-flash-lite"
+PASSWORD_MANAGERS = re.compile(
+    r"\b(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|proton ?pass|"
+    r"nordpass|roboform|enpass|keeper|credential manager|windows security|password manager)\b",
+    re.I,
+)
 
 # A fixed program. The screenshot is delivered on stdin, never a temp file or an argument.
 _OCR = r"""
@@ -76,6 +82,75 @@ def read_text(frame):
 def capture(box):
     from PIL import ImageGrab
     return ImageGrab.grab(bbox=box, all_screens=True, include_layered_windows=False)
+
+
+def redact_boxes(image, origin, boxes):
+    """Black out sensitive desktop rectangles (such as password managers) before model upload."""
+    if not boxes:
+        return image
+    from PIL import ImageDraw
+    ox, oy = origin
+    width, height = image.size
+    out = image.copy()
+    draw = ImageDraw.Draw(out)
+    for l, t, r, b in boxes:
+        x1 = max(0, min(width, int(l) - ox))
+        y1 = max(0, min(height, int(t) - oy))
+        x2 = max(0, min(width, int(r) - ox))
+        y2 = max(0, min(height, int(b) - oy))
+        if x2 > x1 and y2 > y1:
+            draw.rectangle((x1, y1, x2, y2), fill=(18, 22, 30))
+    return out
+
+
+def sensitive_boxes(windows_list):
+    """Return physical desktop rects for visible password-manager windows."""
+    boxes = []
+    for row in windows_list or ():
+        if getattr(row, "minimized", False):
+            continue
+        app = getattr(getattr(row, "target", None), "app", "") or ""
+        title = getattr(row, "title", "") or ""
+        if PASSWORD_MANAGERS.search(app) or PASSWORD_MANAGERS.search(title):
+            try:
+                boxes.append(windows.bounds(row.target))
+            except Unavailable:
+                pass
+    return boxes
+
+
+def capture_desktop(windows_list=None):
+    """Capture the full stitched virtual desktop across all monitors with password managers blacked out."""
+    vx, vy, vw, vh = windows.virtual_screen()
+    if vw <= 0 or vh <= 0:
+        raise Unavailable("Desktop capture bounds unavailable.")
+    box = (vx, vy, vx + vw, vy + vh)
+    image = capture(box)
+    boxes = sensitive_boxes(windows_list)
+    if boxes:
+        image = redact_boxes(image, (vx, vy), boxes)
+    return image, box
+
+
+def crop_zoom(raw_image, desktop_box, region_box, *, min_size=(480, 320), max_dim=1280):
+    """Crop a 1:1 physical-pixel close-up from the raw desktop capture."""
+    from utils.freefall.gate import downscale
+    dl, dt, dr, db = desktop_box
+    rl, rt, rr, rb = region_box
+    min_w, min_h = min_size
+    cx, cy = (rl + rr) // 2, (rt + rb) // 2
+    w = max(min_w, rr - rl)
+    h = max(min_h, rb - rt)
+    left = max(dl, min(dr - w, cx - w // 2))
+    top = max(dt, min(db - h, cy - h // 2))
+    right = min(dr, left + w)
+    bottom = min(db, top + h)
+    if right <= left or bottom <= top:
+        raise Unavailable("Zoom region is outside the desktop.")
+    crop = raw_image.crop((left - dl, top - dt, right - dl, bottom - dt))
+    if max(crop.size) > max_dim:
+        crop = downscale(crop, max_dim)
+    return crop, (left, top, right, bottom)
 
 
 def fingerprint(image):

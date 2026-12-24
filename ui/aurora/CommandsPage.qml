@@ -13,29 +13,83 @@ ScrollView {
     readonly property bool assistant: !!c.assistant
     readonly property bool armed: c.enabled === true
     readonly property var keys: ["F8", "F9", "F10"]
+    readonly property string selectedProvider: {
+        var raw = c.taskProvider || s.taskProvider || ""
+        if (raw === "openai" || raw === "gemini" || raw === "helium") return raw
+        if (openaiReady) return "openai"
+        if (c.helium) return "helium"
+        if (c.ai && c.ai.connected) return "gemini"
+        return "openai"
+    }
+    readonly property string selectedModel: c.taskModel || s.taskModel || "gpt-6.1-terra"
+    readonly property var taskModels: (c.taskModels && c.taskModels.length)
+                                      ? c.taskModels
+                                      : ((s.taskModels && s.taskModels.length)
+                                         ? s.taskModels
+                                         : ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"])
+    readonly property bool openaiKeySaved: !!(s.openaiTasksReady || c.openaiTasksReady || s.openaiKeyPresent)
+    readonly property bool openaiReady: !!(c.openaiTasksReady || s.openaiTasksReady)
+    readonly property bool geminiReady: !!(c.ai && c.ai.connected)
+    readonly property bool heliumReady: !!c.helium
+    readonly property var agentBarHotkeyChoices: (s.agentBarHotkeyChoices && s.agentBarHotkeyChoices.length)
+                                                 ? s.agentBarHotkeyChoices
+                                                 : [
+                                                     {id: "ctrl+space", label: "Ctrl + Space"},
+                                                     {id: "alt+space", label: "Alt + Space"},
+                                                     {id: "f8", label: "F8"},
+                                                     {id: "f9", label: "F9"},
+                                                     {id: "f10", label: "F10"},
+                                                     {id: "", label: "Off"}
+                                                   ]
+    readonly property string agentBarHotkey: s.agentBarHotkey !== undefined ? String(s.agentBarHotkey) : "ctrl+space"
+    readonly property string agentBarHotkeyLabel: {
+        for (var i = 0; i < agentBarHotkeyChoices.length; ++i) {
+            if (agentBarHotkeyChoices[i].id === agentBarHotkey)
+                return agentBarHotkeyChoices[i].label
+        }
+        return agentBarHotkey ? agentBarHotkey.toUpperCase() : "Off"
+    }
+    readonly property bool anyTaskEngineReady: openaiReady || heliumReady || geminiReady
+
     clip: true
     implicitWidth: 0
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
     function configure(enabled, actions, read, key) {
         backend.setCommands(enabled, actions, read, key || c.key || "f8")
+    }
+    function hotkeyIndex() {
+        for (var i = 0; i < agentBarHotkeyChoices.length; ++i) {
+            if (agentBarHotkeyChoices[i].id === agentBarHotkey) return i
+        }
+        return 0
+    }
+    function stopActive() {
+        if (backend && typeof backend.stopAgent === "function") backend.stopAgent()
+        else if (backend) backend.stopCommand()
     }
 
     ColumnLayout {
         width: page.availableWidth - 12
         spacing: 14
+
         RowLayout {
             Layout.fillWidth: true
             ColumnLayout {
                 Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1
                 spacing: 4
-                Label { text: "Voice commands"; font.pixelSize: 27; font.bold: true; color: Theme.text }
+                Label { text: "Voice commands & agent"; font.pixelSize: 27; font.bold: true; color: Theme.text }
                 Label {
                     Layout.fillWidth: true
-                    text: page.assistant ? (page.c.phase === "listening" ? "Listening · Esc pauses" : page.c.busy ? page.c.title : "Microphone off · Click Listen in the dock or hold " + (page.c.key || "f8").toUpperCase() + " to speak.")
-                        : !page.armed && page.s.decisionSaved
-                        ? "Enabling Commands will also use your saved Decision 2 key. API charges may apply."
-                        : "Right Ctrl still dictates. Choose how to control your screen."
+                    text: page.assistant
+                          ? (page.c.phase === "listening" ? "Listening · Esc pauses"
+                             : page.c.busy ? (page.c.title + (page.c.message ? " · " + page.c.message : ""))
+                             : "Agent Bar ready · Press " + (page.agentBarHotkey ? page.agentBarHotkeyLabel : (page.c.key || "f8").toUpperCase())
+                               + ", click Listen in the bar, or hold " + (page.c.key || "f8").toUpperCase() + ".")
+                          : !page.armed && page.s.decisionSaved
+                          ? "Enabling Commands will also use your saved Decision 2 key. API charges may apply."
+                          : "Right Ctrl still dictates. Choose how to control your screen."
                     color: Theme.muted; wrapMode: Text.Wrap; font.pixelSize: 13
                 }
             }
@@ -54,6 +108,7 @@ ScrollView {
                 onClicked: page.backend.setAssistant(!page.assistant)
             }
         }
+
         RowLayout {
             Layout.fillWidth: true; spacing: 8
             Repeater {
@@ -67,6 +122,7 @@ ScrollView {
                 }
             }
         }
+
         GlassCard {
             visible: page.section === 0; Layout.fillWidth: true
             implicitHeight: assistantInfo.implicitHeight + 32
@@ -75,23 +131,45 @@ ScrollView {
                 id: assistantInfo; anchors.fill: parent; anchors.margins: 16; spacing: 15
                 AssistantOrb { pulsing: page.assistant; Layout.preferredWidth: 46; Layout.preferredHeight: 46 }
                 ColumnLayout {
-                    Layout.fillWidth: true; spacing: 5
-                    Label { text: page.assistant ? "Desktop assistant is on" : "Control apps across your screens"; color: Theme.text; font.bold: true; font.pixelSize: 17 }
+                    Layout.fillWidth: true; spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 8
+                        Label {
+                            text: page.assistant ? "Desktop assistant is on" : "Control apps across your screens"
+                            color: Theme.text; font.bold: true; font.pixelSize: 17
+                        }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            implicitHeight: 24; implicitWidth: enginePillLabel.implicitWidth + 18; radius: 12
+                            color: page.anyTaskEngineReady ? "#D1F3E9" : "#EDF2FF"
+                            Label {
+                                id: enginePillLabel; anchors.centerIn: parent
+                                font.pixelSize: 11; font.bold: true
+                                color: page.anyTaskEngineReady ? Theme.success : Theme.muted
+                                text: page.selectedProvider === "openai"
+                                      ? (page.openaiReady ? "OPENAI · " + page.selectedModel : "OPENAI · KEY NEEDED")
+                                      : page.selectedProvider === "helium"
+                                      ? (page.heliumReady ? "HELIUM READY" : "HELIUM · SETUP")
+                                      : (page.geminiReady ? "GEMINI READY" : "GEMINI · KEY NEEDED")
+                            }
+                        }
+                    }
                     Label {
                         Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.text
-                        text: "Say “Show numbers”, then “Click number three”. Try “Click Edit under Shipping” or “Move Outlook to screen two”. Esc interrupts."
+                        text: "Ask the floating Agent Bar to complete multi-step tasks across Display 1 and Display 2, or say “Show numbers” and “Click Edit under Shipping”. Esc interrupts immediately."
                     }
                     RowLayout {
                         visible: page.assistant; Layout.fillWidth: true
                         TextField {
-                            objectName: "assistantText"; id: request; Layout.fillWidth: true; maximumLength: 260
-                            placeholderText: page.c.tasks ? "Give a goal, e.g. Open Chrome and search for hiking trails" : "Type a request, e.g. Maximize Notepad"
+                            objectName: "assistantText"; id: request; Layout.fillWidth: true; maximumLength: 600
+                            placeholderText: page.c.tasks ? "Ask CtrlSpeak to do something, e.g. Open Chrome and search for hiking trails" : "Type a request, e.g. Maximize Notepad"
                             color: Theme.text; implicitHeight: 38; leftPadding: 12
                             background: Rectangle { color: "white"; radius: 10; border.color: request.activeFocus ? Theme.accent : Theme.outline }
                             onAccepted: if (execute.enabled) execute.clicked()
                         }
                         GlassButton {
                             id: execute; objectName: "runAssistantText"; text: "Run"
+                            primary: true
                             enabled: page.assistant && !page.c.busy && request.text.trim().length > 0
                             onClicked: if (page.backend.runAssistantText(request.text)) request.clear()
                         }
@@ -100,20 +178,31 @@ ScrollView {
                         visible: page.assistant; Layout.fillWidth: true
                         objectName: "desktopTasks"
                         checked: !!page.c.tasks
-                        enabled: !!page.c.tasks || (!page.c.busy && !(page.s.heliumSaved && page.s.googleBusy) && (!!page.c.helium || !!(page.c.ai && page.c.ai.connected)))
+                        enabled: !!page.c.tasks || (!page.c.busy && !(page.s.heliumSaved && page.s.googleBusy) && page.anyTaskEngineReady)
                         text: "Autonomous tasks · " + (page.s.heliumSaved && page.s.googleBusy ? "Checking Helium sign-in…"
-                              : page.c.helium ? "Helium via your signed-in CLI"
-                              : page.c.ai && page.c.ai.connected ? "Gemini API · multiple calls may incur charges"
-                              : "Enable Helium or a Google AI key under Google AI")
-                        onClicked: page.backend.setDesktopTasks(checked)
+                              : page.selectedProvider === "openai" && page.openaiReady ? "OpenAI Vision (" + page.selectedModel + ") · full dual-monitor desktop control"
+                              : page.selectedProvider === "helium" && page.heliumReady ? "Helium via your signed-in CLI"
+                              : page.selectedProvider === "gemini" && page.geminiReady ? "Gemini API · multiple calls may incur charges"
+                              : page.openaiReady ? "OpenAI Vision (" + page.selectedModel + ")"
+                              : page.heliumReady ? "Helium via your signed-in CLI"
+                              : page.geminiReady ? "Gemini API · multiple calls may incur charges"
+                              : "Save an OpenAI key in System, or enable Gemini/Helium under Google AI")
+                        onClicked: {
+                            if (checked && !(page.c.taskProvider || page.s.taskProvider)
+                                    && page.openaiReady && !page.heliumReady && !page.geminiReady
+                                    && typeof page.backend.setTaskProvider === "function") {
+                                page.backend.setTaskProvider("openai")
+                            }
+                            page.backend.setDesktopTasks(checked)
+                        }
                     }
                     Label {
                         visible: page.assistant; Layout.fillWidth: true; wrapMode: Text.Wrap
                         color: Theme.muted; font.pixelSize: 12
-                        text: "Shares the goal, app names, control labels, local OCR and step history. Can open apps, click, type and scroll. Say “Task” before a goal or just describe what to do. Esc stops."
+                        text: "Can open apps, navigate Chrome, copy/paste across apps, and arrange windows across monitors. Password managers are redacted; payments, deletions and logins pause for review. Esc stops."
                     }
                     GlassCheck {
-                        visible: page.assistant && !!(page.c.ai && page.c.ai.connected); Layout.fillWidth: true
+                        visible: page.assistant && page.geminiReady; Layout.fillWidth: true
                         objectName: "assistantLabels"; enabled: !page.c.busy
                         checked: !!(page.c.ai && page.c.ai.share)
                         text: "Let Decision 2 resolve unclear requests using filtered control and group labels. Uses your Google AI key and limit. Also enables Find."
@@ -123,20 +212,140 @@ ScrollView {
                         visible: page.assistant; Layout.fillWidth: true
                         objectName: "visionOptIn"
                         checked: !!page.c.vision
-                        enabled: !!page.c.vision || (!!(page.c.ai && page.c.ai.connected) && !page.c.busy)
+                        enabled: !!page.c.vision || (page.geminiReady && !page.c.busy)
                         text: "Gemini vision · Share the active window area including overlaps on local misses and every Gemini API task step. Uses your Google AI key and monthly limit."
                         onClicked: page.backend.shareAssistantScreen(checked)
                     }
                 }
             }
         }
+
+        GlassCard {
+            Layout.fillWidth: true; visible: page.section === 0
+            tint: "#F2F6FF"
+            implicitHeight: engineCol.implicitHeight + 36
+            ColumnLayout {
+                id: engineCol; anchors.fill: parent; anchors.margins: 18; spacing: 11
+
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 10
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 2
+                        Label { text: "Autonomous vision engine"; color: Theme.text; font.pixelSize: 17; font.bold: true }
+                        Label {
+                            Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: 12
+                            text: "OpenAI Vision Tasks is the primary dual-monitor engine. Gemini and Helium remain available alongside it."
+                        }
+                    }
+                    Rectangle {
+                        objectName: "openaiKeyStatusBadge"
+                        implicitHeight: 28; implicitWidth: keyStatusLabel.implicitWidth + 22; radius: 14
+                        color: page.openaiKeySaved ? "#D3F4EB" : "#FFF2DD"
+                        border.width: 1
+                        border.color: page.openaiKeySaved ? "#A6E2D1" : "#EBD1A7"
+                        Label {
+                            id: keyStatusLabel; anchors.centerIn: parent
+                            font.pixelSize: 11; font.bold: true
+                            color: page.openaiKeySaved ? Theme.success : Theme.warning
+                            text: page.openaiKeySaved
+                                  ? "●  OpenAI key saved in Credential Manager"
+                                  : "○  No OpenAI key saved"
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    GlassButton {
+                        objectName: "providerOpenai"
+                        Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 38
+                        primary: page.selectedProvider === "openai"
+                        enabled: page.s.commandsSupported === true && !page.c.busy
+                        text: (page.selectedProvider === "openai" ? "●  " : "") + (page.openaiKeySaved ? "OpenAI Vision · Ready" : "OpenAI Vision · Primary")
+                        onClicked: if (typeof page.backend.setTaskProvider === "function") page.backend.setTaskProvider("openai")
+                    }
+                    GlassButton {
+                        objectName: "providerGemini"
+                        Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 38
+                        primary: page.selectedProvider === "gemini"
+                        enabled: page.s.commandsSupported === true && !page.c.busy
+                        text: (page.selectedProvider === "gemini" ? "●  " : "") + (page.geminiReady ? "Gemini · Ready" : "Gemini")
+                        onClicked: if (typeof page.backend.setTaskProvider === "function") page.backend.setTaskProvider("gemini")
+                    }
+                    GlassButton {
+                        objectName: "providerHelium"
+                        Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 38
+                        primary: page.selectedProvider === "helium"
+                        enabled: page.s.commandsSupported === true && !page.c.busy
+                        text: (page.selectedProvider === "helium" ? "●  " : "") + (page.heliumReady ? "Helium · Ready" : "Helium")
+                        onClicked: if (typeof page.backend.setTaskProvider === "function") page.backend.setTaskProvider("helium")
+                    }
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    RowLayout {
+                        spacing: 8
+                        Label { text: "OpenAI model"; color: Theme.text; font.weight: Font.DemiBold }
+                        GlassComboBox {
+                            id: modelSelector
+                            objectName: "taskModelSelector"
+                            Layout.preferredWidth: 168
+                            model: page.taskModels
+                            enabled: page.s.commandsSupported === true && !page.c.busy && page.selectedProvider === "openai"
+                            currentIndex: Math.max(0, page.taskModels.indexOf(page.selectedModel))
+                            onActivated: if (typeof page.backend.setTaskModel === "function") page.backend.setTaskModel(page.taskModels[currentIndex])
+                        }
+                    }
+                    RowLayout {
+                        spacing: 8
+                        Label { text: "Agent Bar hotkey"; color: Theme.text; font.weight: Font.DemiBold }
+                        GlassComboBox {
+                            id: hotkeySelector
+                            objectName: "agentBarHotkeySelector"
+                            Layout.preferredWidth: 152
+                            model: page.agentBarHotkeyChoices
+                            textRole: "label"
+                            enabled: page.s.commandsSupported === true && !page.c.busy
+                            currentIndex: page.hotkeyIndex()
+                            onActivated: if (typeof page.backend.setAgentBarHotkey === "function") page.backend.setAgentBarHotkey(page.agentBarHotkeyChoices[currentIndex].id)
+                        }
+                    }
+                    GlassButton {
+                        objectName: "openSystemForOpenai"
+                        visible: !page.openaiKeySaved
+                        implicitHeight: 38
+                        text: "Save OpenAI key in System →"
+                        onClicked: page.backend.action("openSystem")
+                    }
+                }
+
+                GlassCheck {
+                    objectName: "assistantAutoEnableCheck"
+                    Layout.fillWidth: true
+                    checked: !!page.s.assistantAutoEnable
+                    enabled: page.s.commandsSupported === true && !page.c.busy
+                    text: "Start floating Agent Bar automatically on launch (Right Ctrl / Left Ctrl dictation stays separate)"
+                    onClicked: if (typeof page.backend.setAssistantAutoEnable === "function") page.backend.setAssistantAutoEnable(checked)
+                }
+
+                Label {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: 12
+                    text: "OpenAI Vision uses your saved Windows Credential Manager key with store: false and never logs secrets. Manage Gemini or Helium under Google AI."
+                }
+            }
+        }
+
         GooglePanel {
             Layout.fillWidth: true; visible: page.section === 2; backend: page.backend
         }
+
         WorkflowEditor {
             Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.maximumWidth: page.availableWidth - 12; visible: page.section === 1; backend: page.backend
             onPractice: phrase => { page.section = 0; sample.text = ""; sample.text = phrase; sample.forceActiveFocus() }
         }
+
         GlassCard {
             Layout.fillWidth: true; visible: page.section === 0
             tint: "#E7EFFF"
@@ -148,9 +357,11 @@ ScrollView {
                     Rectangle {
                         implicitHeight: 27; implicitWidth: mode.implicitWidth + 24; radius: 13
                         color: page.armed ? "#D2F4EB" : "#F8FAFF"
-                        Label { id: mode; anchors.centerIn: parent; font.bold: true; font.pixelSize: 11
+                        Label {
+                            id: mode; anchors.centerIn: parent; font.bold: true; font.pixelSize: 11
                             text: page.assistant ? "ASSISTANT" : !page.armed ? "OFF" : page.c.actions ? "ASK BEFORE RUNNING" : "PREVIEW ONLY"
-                            color: page.armed ? Theme.success : Theme.muted }
+                            color: page.armed ? Theme.success : Theme.muted
+                        }
                     }
                     Label { text: "Hold to speak"; color: Theme.text; font.weight: Font.DemiBold; Layout.leftMargin: 8 }
                     GlassComboBox {
@@ -162,7 +373,7 @@ ScrollView {
                     }
                     Item { Layout.fillWidth: true }
                     Label { text: "Esc cancels"; color: Theme.muted; font.pixelSize: 12 }
-                    GlassButton { text: "Stop"; danger: true; enabled: !!page.c.busy; onClicked: page.backend.stopCommand() }
+                    GlassButton { text: "Stop"; danger: true; enabled: !!page.c.busy; onClicked: page.stopActive() }
                 }
                 Label {
                     Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
@@ -187,6 +398,7 @@ ScrollView {
                 Label { Layout.fillWidth: true; wrapMode: Text.Wrap; visible: text.length > 0; color: Theme.error; text: page.s.commandError || "" }
             }
         }
+
         GlassCard {
             Layout.fillWidth: true
             visible: page.section === 0
@@ -222,6 +434,7 @@ ScrollView {
                 }
             }
         }
+
         GlassCard {
             Layout.fillWidth: true
             visible: page.section === 3
@@ -247,6 +460,7 @@ ScrollView {
                 }
             }
         }
+
         Item { implicitHeight: 6 }
     }
 }

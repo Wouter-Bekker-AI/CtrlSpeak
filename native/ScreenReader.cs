@@ -112,10 +112,12 @@ internal static class ScreenReader {
     static Request request;
     static int visited;
     static bool truncated;
+    static Stopwatch scanBudget;
 
     static void Visit(AutomationElement element, string parent, int depth, bool flat,
                       string owner = "", int sibling = 0, string layer = "") {
-        if (++visited > 8000 || depth > 48 || rows.Count >= 2500) { truncated = true; return; }
+        if (++visited > 8000 || depth > 48 || rows.Count >= 2500 ||
+            (scanBudget != null && scanBudget.ElapsedMilliseconds > 1500)) { truncated = true; return; }
         var c = element.Cached;
         if (c.IsPassword || !c.IsEnabled) return;
         var r = c.BoundingRectangle;
@@ -160,9 +162,28 @@ internal static class ScreenReader {
         }
     }
 
-    static bool Press(IntPtr hwnd, int pid) {
+    static bool SameWindow(AutomationElement el, AutomationElement root, int pid) {
+        if (el.Current.ProcessId == pid) return true;
+        try {
+            using (var proc = Process.GetProcessById(pid)) {
+                if (!String.Equals(proc.ProcessName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+        } catch (Exception) {
+            return false;
+        }
+        var walker = TreeWalker.ControlViewWalker;
+        var node = el;
+        for (int i = 0; i < 48 && node != null; i++) {
+            if (Automation.Compare(node, root)) return true;
+            node = walker.GetParent(node);
+        }
+        return false;
+    }
+
+    static bool Press(IntPtr hwnd, int pid, AutomationElement root) {
         if (target == null || truncated || GetForegroundWindow() != hwnd ||
-            target.Current.ProcessId != pid || target.Current.IsPassword || target.Current.IsOffscreen ||
+            !SameWindow(target, root, pid) || target.Current.IsPassword || target.Current.IsOffscreen ||
             !target.Current.IsEnabled || Name(target.Current.Name) != request.name ||
             State(target, request.role) != request.state || Role(target.Current.ControlType) != request.role ||
             String.Join(".", target.GetRuntimeId()) != request.id) return false;
@@ -189,8 +210,15 @@ internal static class ScreenReader {
             int pid = int.Parse(args[1]);
             var root = AutomationElement.FromHandle(hwnd);
             if (root == null || root.Current.ProcessId != pid || root.Current.IsPassword) return 2;
-            var focus = AutomationElement.FocusedElement;
-            if (focus != null && focus.Current.IsPassword) return 2;
+            AutomationElement focus = null;
+            try {
+                focus = AutomationElement.FocusedElement;
+                if (focus != null && focus.Current.IsPassword) return 2;
+            } catch (ElementNotAvailableException) {
+                focus = null;
+            } catch (COMException) {
+                focus = null;
+            }
             var json = new JavaScriptSerializer();
             json.MaxJsonLength = 8388608;
             if (args[2] == "focus") {
@@ -225,9 +253,10 @@ internal static class ScreenReader {
             } else {
                 cache.TreeScope = TreeScope.Subtree;
                 cache.TreeFilter = Automation.ControlViewCondition;
+                scanBudget = Stopwatch.StartNew();
                 Visit(root.GetUpdatedCache(cache), "", 0, false);
             }
-            if (request != null) return Press(hwnd, pid) ? 0 : 4;
+            if (request != null) return Press(hwnd, pid, root) ? 0 : 4;
             Console.WriteLine(json.Serialize(rows));
             return 0;
         } catch (Exception ex) {

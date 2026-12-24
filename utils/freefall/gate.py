@@ -22,14 +22,17 @@ def downscale(img: Image.Image, max_edge: int) -> Image.Image:
     size = fit_size(img.width, img.height, max_edge)
     if size == img.size:
         return img
-    return img.resize(size, Image.Resampling.BILINEAR)
+    return img.resize(size, Image.Resampling.LANCZOS)
 
 
-def encode_jpeg(img: Image.Image, quality: int = 70) -> bytes:
+def encode_jpeg(img: Image.Image, quality: int = 70, *, subsampling: int = -1) -> bytes:
     if img.mode != "RGB":
         img = img.convert("RGB")
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=False)
+    kwargs = dict(format="JPEG", quality=quality, optimize=False)
+    if subsampling >= 0:
+        kwargs["subsampling"] = subsampling
+    img.save(buf, **kwargs)
     return buf.getvalue()
 
 

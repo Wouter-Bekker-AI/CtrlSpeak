@@ -46,6 +46,14 @@ STRATEGIES = {
     "openai-preferred": "OpenAI preferred", "ubuntu-gpu-only": "GPU only",
     "openai-only": "OpenAI only", "gateway-tiny-only": "Gateway tiny only",
 }
+AGENT_BAR_HOTKEY_CHOICES = (
+    {"id": "ctrl+space", "label": "Ctrl + Space"},
+    {"id": "alt+space", "label": "Alt + Space"},
+    {"id": "f8", "label": "F8"},
+    {"id": "f9", "label": "F9"},
+    {"id": "f10", "label": "F10"},
+    {"id": "", "label": "Off"},
+)
 LIVE_NOTICE = (
     "Live Dictation inserts stable phrases, not revisable word-by-word text. It uses "
     "your selected provider route; frequent cloud requests may incur API charges.\n\n"
@@ -134,7 +142,12 @@ class AuroraBridge(QObject):
         self._state.update(heliumSaved=bool(self._saved_planner), workflows=[], workflowStatus="", workflowFailure=False,
                            cliPath=executable() if not offline else "", googleBusy=False,
                            googleStatus="", googleReady=False, decisionStatus="",
-                           decisionSaved=False, decisionVaultError=False, decisionCap=1)
+                           decisionSaved=False, decisionVaultError=False, decisionCap=1,
+                           taskProvider="", taskModel=str(config_paths.DEFAULT_SETTINGS["task_model"]),
+                           taskModels=list(config_paths.SUPPORTED_TASK_MODELS), openaiTasksReady=False,
+                           agentBarHotkey=str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]),
+                           agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
+                           assistantAutoEnable=False)
         if not offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "workflows"):
             self._workflows(self.system.commands.workflows.list)
             if self._state["commandsSupported"]:
@@ -169,10 +182,40 @@ class AuroraBridge(QObject):
     def _status(self, message):
         self._publish(preferencesStatus=str(message))
 
+    def _openai_tasks_ready(self, *, force=False):
+        if self._offline:
+            return False
+        if get_session_openai_api_key():
+            return True
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and hasattr(commands, "openai_tasks_ready"):
+            return bool(commands.openai_tasks_ready(force=force))
+        try:
+            return bool(credential_store.load_openai_api_key())
+        except credential_store.CredentialStorageError:
+            return False
+
     def _read_preferences(self):
         with config_paths.settings_lock:
             saved = dict(config_paths.DEFAULT_SETTINGS if self._offline else config_paths.settings)
         primary, secondary = effective_keys(str(saved.get("dictation_primary_key", "ctrl_r")), str(saved.get("dictation_secondary_key", "ctrl_l")))
+        provider = str(saved.get("task_provider", "") or "")
+        if provider not in config_paths.SUPPORTED_TASK_PROVIDERS:
+            provider = ""
+        model = str(saved.get("task_model", config_paths.DEFAULT_SETTINGS["task_model"]) or "")
+        if model not in config_paths.SUPPORTED_TASK_MODELS:
+            model = str(config_paths.DEFAULT_SETTINGS["task_model"])
+        hotkey = str(saved.get("agent_bar_hotkey", config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]) or "")
+        if hotkey not in config_paths.SUPPORTED_AGENT_BAR_HOTKEYS:
+            hotkey = str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"])
+        auto_enable = saved.get("assistant_auto_enable") is True
+        if not self._offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "set_task_provider"):
+            commands = self.system.commands
+            if not commands.busy() and (commands.task_provider != provider or commands.task_model != model):
+                try:
+                    commands.set_task_provider(provider, model)
+                except (Unavailable, ValueError):
+                    pass
         self._publish(
             primaryKey=KEY_LABELS[primary], secondaryKey=KEY_LABELS[secondary],
             primaryKeyId=primary, secondaryKeyId=secondary,
@@ -186,6 +229,13 @@ class AuroraBridge(QObject):
             microphoneDbfs=saved.get("microphone_level_dbfs") is True,
             showWhatsNew=saved.get("show_whats_new_on_update", True) is True,
             updateLastCheck=str(saved.get("last_update_check_at") or "Not yet checked"),
+            taskProvider=provider,
+            taskModel=model,
+            taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
+            openaiTasksReady=self._openai_tasks_ready(),
+            agentBarHotkey=hotkey,
+            agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
+            assistantAutoEnable=auto_enable,
         )
 
     def _read_backend(self):
@@ -209,10 +259,12 @@ class AuroraBridge(QObject):
             if "openai-gpt-transcribe" in route_providers(active.provider_strategy):
                 command_route += (" OpenAI API charges may apply to each phrase."
                                   if get_session_openai_api_key() else " No OpenAI key configured.")
+        openai_ready = self._openai_tasks_ready(force=True)
         self._publish(
             commandRoute=command_route,
             backend=configured.backend, backendStatus=status, apiUrl=configured.api_url,
             apiTokenPresent=bool(configured.api_token), openaiKeyPresent=bool(get_session_openai_api_key()) if not self._offline else False,
+            openaiTasksReady=openai_ready,
             secureStorageAvailable=secure_storage_available() if not self._offline else False,
             feedbackCaptureMethod=configured.feedback_capture_method,
             outputLanguages=list(configured.allowed_output_languages),
@@ -235,7 +287,13 @@ class AuroraBridge(QObject):
         if not self._offline and hasattr(self.system, "commands"):
             if self._resume_planner and not self.system.commands.busy():
                 self._resume_helium()
-            self._publish(commands=self.system.commands.snapshot())
+            snap = self.system.commands.snapshot()
+            self._publish(
+                commands=snap,
+                taskProvider=snap.get("taskProvider", self._state["taskProvider"]),
+                taskModel=snap.get("taskModel", self._state["taskModel"]),
+                openaiTasksReady=bool(snap.get("openaiTasksReady") or get_session_openai_api_key()),
+            )
         status = dict(self.system.get_dictation_status())
         presentation = dictation_presentation(status)
         client_enabled = True if self._offline else bool(self.system.client_enabled)
@@ -339,6 +397,110 @@ class AuroraBridge(QObject):
         self._publish(commandError="" if started else "Pause listening and finish the current request first.")
         return started
 
+    @Slot(str, result=bool)
+    def runAgentPrompt(self, text):
+        if not self._state["commandsSupported"]:
+            return False
+        prompt = str(text or "").strip()
+        if not prompt or len(prompt) > 600:
+            self._publish(commandError="Enter a prompt up to 600 characters.")
+            return False
+        c = self.system.commands
+        if c.busy() or not self.system.client_enabled:
+            self._publish(commandError="Start the client and finish the current request first.")
+            return False
+        if not c.assistant.enabled:
+            self.setAssistant(True)
+            if not c.assistant.enabled:
+                return False
+            self.setDesktopTasks(True)
+        started = c.run_text(prompt)
+        self._publish(commandError="" if started else "Pause listening and finish the current request first.")
+        self.poll()
+        return started
+
+    @Slot()
+    def stopAgent(self):
+        if self._state["commandsSupported"]:
+            self.system.commands.cancel()
+            self.poll()
+
+    @Slot(str)
+    def setTaskProvider(self, provider):
+        if self._offline:
+            return
+        value = str(provider or "").strip().lower()
+        if value not in config_paths.SUPPORTED_TASK_PROVIDERS:
+            self._publish(commandError="Choose OpenAI, Gemini, Helium, or Auto.")
+            return
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and commands.busy():
+            self._publish(commandError="Finish the current request before changing the task engine.")
+            return
+        try:
+            self._persist({"task_provider": value})
+            if commands is not None and hasattr(commands, "set_task_provider"):
+                commands.set_task_provider(value)
+            self._publish(taskProvider=value, commandError="", openaiTasksReady=self._openai_tasks_ready(force=True))
+        except (ValueError, Unavailable) as error:
+            self._publish(commandError=str(error))
+        self.poll()
+
+    @Slot(str)
+    def setTaskModel(self, model):
+        if self._offline:
+            return
+        value = str(model or "").strip()
+        if value not in config_paths.SUPPORTED_TASK_MODELS:
+            self._publish(commandError="Choose a supported OpenAI task model.")
+            return
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and commands.busy():
+            self._publish(commandError="Finish the current request before changing the task model.")
+            return
+        try:
+            self._persist({"task_model": value})
+            if commands is not None and hasattr(commands, "set_task_provider"):
+                commands.set_task_provider(commands.task_provider, value)
+            self._publish(taskModel=value, commandError="")
+        except (ValueError, Unavailable) as error:
+            self._publish(commandError=str(error))
+        self.poll()
+
+    @Slot(str)
+    def setAgentBarHotkey(self, hotkey):
+        if self._offline:
+            return
+        value = str(hotkey or "").strip().lower()
+        if value not in config_paths.SUPPORTED_AGENT_BAR_HOTKEYS:
+            self._publish(commandError="Choose a supported Agent Bar shortcut.")
+            return
+        if value and value in (self._state.get("primaryKeyId"), self._state.get("secondaryKeyId")):
+            msg = "Choose a different Agent Bar shortcut from both dictation keys."
+            self._publish(commandError=msg)
+            self._status(msg)
+            return
+        try:
+            self._persist({"agent_bar_hotkey": value})
+            self._publish(agentBarHotkey=value, commandError="")
+            self._status("Agent bar shortcut saved.")
+        except ValueError as error:
+            self._publish(commandError=str(error))
+            self._status(str(error))
+
+    @Slot(bool)
+    def setAssistantAutoEnable(self, enabled):
+        if self._offline:
+            return
+        if not isinstance(enabled, bool):
+            return
+        try:
+            self._persist({"assistant_auto_enable": enabled})
+            self._publish(assistantAutoEnable=enabled)
+            self._status("Assistant startup preference saved.")
+        except ValueError as error:
+            self._status(str(error))
+
     @Slot(bool)
     def setAssistant(self, enabled):
         if not self._state["commandsSupported"]:
@@ -362,8 +524,17 @@ class AuroraBridge(QObject):
             if not enabled:
                 c.cancel()
             restoring = self._state["heliumSaved"] and self._state["googleBusy"]
-            c.assistant.tasks = bool(enabled and not restoring and c.assistant.enabled and c.actions
-                                     and not c.busy() and (c.planner or c.decision.enabled))
+            provider = getattr(c, "task_provider", "") or ""
+            if provider == "openai":
+                provider_ok = self._openai_tasks_ready(force=True)
+            elif provider == "helium":
+                provider_ok = bool(c.planner) and not restoring
+            elif provider == "gemini":
+                provider_ok = bool(c.decision.enabled)
+            else:
+                provider_ok = (not restoring) and bool(c.planner or c.decision.enabled)
+            c.assistant.tasks = bool(enabled and c.assistant.enabled and c.actions
+                                     and not c.busy() and provider_ok)
         self.poll()
 
     @Slot(bool)
@@ -754,7 +925,16 @@ class AuroraBridge(QObject):
 
     def _forget_key(self):
         forget_openai_api_key()
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and hasattr(commands, "lock"):
+            with commands.lock:
+                if getattr(commands, "task_provider", "") == "openai" and commands.assistant.tasks:
+                    commands.cancel()
+                    commands.assistant.tasks = False
+                if hasattr(commands, "_openai_ready_checked"):
+                    commands._openai_ready_checked = 0.0
         self._read_backend()
+        self.poll()
         self._status("OpenAI key removed from this computer and the current session.")
 
     def _run_job(self, kind, generation, work, *, epoch=None):

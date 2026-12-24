@@ -382,7 +382,11 @@ def main() -> int:
             assert owner.bridge.state["commandPreview"].startswith("No match")
             fixture = dict(number=42, phase="review", title="Next tab", message="Chrome · Local Whisper",
                            rect=None, visible=True, seconds=15)
-            dry = CommandPanel(SimpleNamespace(snapshot=lambda: dict(fixture), approve=_forbidden, cancel=_forbidden))
+            mock_commands = SimpleNamespace(
+                snapshot=lambda: dict(fixture), approve=_forbidden, cancel=_forbidden,
+                task_detail="", heard="",
+            )
+            dry = CommandPanel(mock_commands)
             try:
                 dry.refresh()
                 QTest.qWait(140)
@@ -400,17 +404,54 @@ def main() -> int:
                 fixture.update(phase="result", steps=[], rect=[80, 80, 180, 40])
                 dry.refresh()
                 assert dry.outline.flags() & Qt.WindowTransparentForInput
-                fixture.update(assistant=True, key="f8", rect=None, visible=False, phase="idle", steps=[])
+                fixture.update(
+                    assistant=True, key="f8", rect=None, visible=False, phase="idle", steps=[],
+                    taskProvider="openai", taskModel="gpt-6.1-terra",
+                    taskModels=["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
+                    openaiTasksReady=True, tasks=True, runningTask=False, step=0, maxSteps=24,
+                )
                 dry.refresh()
-                QTest.qWait(100)
+                QTest.qWait(110)
                 assert dry.dock.isVisible() and not dry.panel.isVisible()
+                assert dry.dock.flags() & Qt.WindowDoesNotAcceptFocus
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-ready.png"))
+                    screenshot_names.append("assistant-ready.png")
+                dry.dock.rootObject().setProperty("pickerOpen", True)
+                QTest.qWait(110)
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-picker.png"))
+                    screenshot_names.append("assistant-picker.png")
+                dry.dock.rootObject().setProperty("pickerOpen", False)
+                mock_commands.heard = "Open YouTube and search lofi hip hop"
+                fixture.update(
+                    phase="checking", visible=True, runningTask=True, step=3, maxSteps=24,
+                    title="Task · Step 3 of 24", message="Inspecting your screens…",
+                )
+                dry.refresh()
+                QTest.qWait(110)
+                assert dry.dock.isVisible() and (dry.dock.flags() & Qt.WindowDoesNotAcceptFocus)
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-working.png"))
+                    screenshot_names.append("assistant-working.png")
+                mock_commands.task_detail = "Calculated 47 × 13 = 611 in Calculator and copied to Notepad."
+                fixture.update(
+                    phase="result", visible=True, runningTask=False, step=0,
+                    title="Desktop task", message="OpenAI (gpt-6.1-terra) reports completion · 4 actions",
+                )
+                dry.refresh()
+                QTest.qWait(110)
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-reply.png"))
+                    screenshot_names.append("assistant-reply.png")
+                mock_commands.task_detail = ""
+                mock_commands.heard = ""
                 fixture.update(phase="listening", visible=True, handsFree=True, message="Esc pauses")
                 dry.refresh()
                 QTest.qWait(100)
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-listening.png"))
+                    screenshot_names.append("assistant-listening.png")
                 fixture.update(phase="choose", choices=["Report A", "Report B"])
                 dry.refresh()
                 QTest.qWait(100)
@@ -421,6 +462,7 @@ def main() -> int:
                 assert dry.pointer.isVisible() and dry.pointer.flags() & Qt.WindowTransparentForInput
                 if output:
                     assert dry.pointer.grabWindow().save(str(output / "assistant-pointer.png"))
+                    screenshot_names.append("assistant-pointer.png")
             finally:
                 dry.dispose()
             if sys.platform == "win32" and not offscreen:

@@ -115,13 +115,56 @@ def create_global_listener(
     if (platform_name or sys.platform).lower().startswith("win"):
         # LLKHF_INJECTED: our own SendInput must never toggle shortcuts or
         # impersonate physical typing in the live editing guard.
+        ctrl_vks = {0x11, 0xA2, 0xA3}
+        alt_vks = {0x12, 0xA4, 0xA5}
+        shift_vks = {0x10, 0xA0, 0xA1}
+        held_mods = set()
+        suppressed_space = None
+
         def physical(message, data):
+            nonlocal suppressed_space
             if data.flags & 0x10:
                 return False
-            if command_edge and data.vkCode in (0x77, 0x78, 0x79):
-                if command_edge("f" + str(data.vkCode - 0x6f), not (data.flags & 0x80)):
+            down = not (data.flags & 0x80)
+            vk = data.vkCode
+            if vk in ctrl_vks or vk in alt_vks or vk in shift_vks:
+                if down:
+                    held_mods.add(vk)
+                else:
+                    held_mods.discard(vk)
+                return True
+            if command_edge and vk in (0x77, 0x78, 0x79):
+                if command_edge("f" + str(vk - 0x6f), down):
                     observer.suppress_event()
                     return False
+            if command_edge and vk == 0x20:
+                if not down and suppressed_space is not None:
+                    chord, suppressed_space = suppressed_space, None
+                    if command_edge(chord, False):
+                        observer.suppress_event()
+                        return False
+                elif down:
+                    has_ctrl = bool(held_mods & ctrl_vks)
+                    has_alt = bool(held_mods & alt_vks)
+                    has_shift = bool(held_mods & shift_vks)
+                    if not has_ctrl and not has_alt and not has_shift and sys.platform == "win32":
+                        try:
+                            import ctypes
+                            user32 = ctypes.windll.user32
+                            has_ctrl = bool((user32.GetAsyncKeyState(0xA2) | user32.GetAsyncKeyState(0xA3)) & 0x8000)
+                            has_alt = bool((user32.GetAsyncKeyState(0xA4) | user32.GetAsyncKeyState(0xA5)) & 0x8000)
+                            has_shift = bool((user32.GetAsyncKeyState(0xA0) | user32.GetAsyncKeyState(0xA1)) & 0x8000)
+                        except Exception:
+                            pass
+                    chord = None
+                    if has_ctrl and not has_alt and not has_shift:
+                        chord = "ctrl+space"
+                    elif has_alt and not has_ctrl and not has_shift:
+                        chord = "alt+space"
+                    if chord and command_edge(chord, True):
+                        suppressed_space = chord
+                        observer.suppress_event()
+                        return False
             return True
         options["win32_event_filter"] = physical
     observer = listener_factory(

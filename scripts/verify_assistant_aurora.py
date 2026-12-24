@@ -121,6 +121,8 @@ def verify():
             print("Aurora Start assistant, typed Run, Listen, voice endpoint, restore and navigation passed", flush=True)
 
             window.setProperty("currentPage", "Commands")
+            if hasattr(commands, "set_task_provider"):
+                commands.set_task_provider("gemini")
             commands.set_decision("AIza" + "x"*35, 1, False)
             QTest.qWait(350)
             refresh()

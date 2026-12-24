@@ -71,6 +71,17 @@ def foreground():
         return None
     process = get_window_process_name(hwnd)
     app = APPS.get(process, process.removesuffix(".exe"))
+    if process == "applicationframehost.exe":
+        title_buf = ctypes.create_unicode_buffer(256)
+        u.GetWindowTextW(hwnd, title_buf, len(title_buf))
+        clean_title = " ".join(title_buf.value.split())
+        low = clean_title.casefold()
+        if "calculator" in low:
+            app = "Calculator"
+        elif "settings" in low:
+            app = "Settings"
+        elif clean_title:
+            app = clean_title
     if not app or u.GetForegroundWindow() != hwnd:
         return None
     return Target(hwnd, pid.value, gui.hwndFocus or gui.hwndActive or hwnd, app)
@@ -197,11 +208,32 @@ def inspect(target, intent):
     return info["id"], tabs, info["selected"]
 
 
+_EXTENDED_VKS = frozenset({33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 91, 92, 163, 165})
+_KEYEVENTF_EXTENDEDKEY = 0x0001
+
+
+def _vk_scan_and_flags(vk):
+    flags = _KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
+    scan = 0
+    if sys.platform == "win32":
+        try:
+            u = ctypes.windll.user32
+            fg = u.GetForegroundWindow()
+            tid = u.GetWindowThreadProcessId(fg, None) if fg else 0
+            layout = u.GetKeyboardLayout(tid)
+            scan = int(u.MapVirtualKeyExW(vk, 0, layout)) & 0xFF
+        except (AttributeError, OSError, TypeError, ValueError):
+            scan = 0
+    return scan, flags
+
+
 def _send(keys, valid):
     from utils.windows_input import INPUT, _keyboard_event, _send_input, KEYEVENTF_KEYUP
     u = ctypes.windll.user32
-    events = ([_keyboard_event(vk=k) for k in keys] +
-              [_keyboard_event(vk=k, flags=KEYEVENTF_KEYUP) for k in reversed(keys)])
+    key_specs = [(k, *_vk_scan_and_flags(k)) for k in keys]
+    events = ([_keyboard_event(vk=k, code=scan, flags=flags) for k, scan, flags in key_specs] +
+              [_keyboard_event(vk=k, code=scan, flags=flags | KEYEVENTF_KEYUP)
+               for k, scan, flags in reversed(key_specs)])
     packet = (INPUT * len(events))(*events)
     if (any(u.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 91, 92))
             or not valid()):
@@ -209,8 +241,8 @@ def _send(keys, valid):
     sent = _send_input(len(events), packet, ctypes.sizeof(INPUT))
     if sent != len(events):
         if sent:
-            for key in reversed(keys[:min(sent, len(keys))]):
-                release = _keyboard_event(vk=key, flags=KEYEVENTF_KEYUP)
+            for key, scan, flags in reversed(key_specs[:min(sent, len(key_specs))]):
+                release = _keyboard_event(vk=key, code=scan, flags=flags | KEYEVENTF_KEYUP)
                 _send_input(1, ctypes.byref(release), ctypes.sizeof(INPUT))
         raise Unavailable("Shortcut incomplete. Check the browser. No retry.")
 

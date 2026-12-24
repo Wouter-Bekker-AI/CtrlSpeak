@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ctypes
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 from urllib.parse import urlsplit
 
@@ -22,25 +24,98 @@ from utils.window_intents import Scope, WindowCommand
 
 BROWSERS = {"chrome": "chrome.exe", "edge": "msedge.exe", "firefox": "firefox.exe",
             "brave": "brave.exe", "vivaldi": "vivaldi.exe", "opera": "opera.exe"}
-BLOCKED = re.compile(r"\b(cmd|command prompt|powershell|pwsh|terminal|regedit|registry editor|"
-                     r"run as administrator|windows script host|wscript|cscript|developer tools|"
-                     r"devtools|bash|wsl|python|ssh|console|credentials|password manager)\b", re.I)
-KEYS = {("return",): (13,), ("shift", "return"): (16, 13), ("tab",): (9,), ("shift", "tab"): (16, 9),
-        ("escape",): (27,), ("space",): (32,), ("delete",): (8,), ("forwarddelete",): (46,),
-        ("f5",): (116,), ("up",): (38,), ("down",): (40,), ("left",): (37,), ("right",): (39,),
+APP_PATHS = {
+    **BROWSERS,
+    "word": "winword.exe",
+    "microsoft word": "winword.exe",
+    "excel": "excel.exe",
+    "microsoft excel": "excel.exe",
+    "powerpoint": "powerpnt.exe",
+    "microsoft powerpoint": "powerpnt.exe",
+    "vscode": "code.exe",
+    "vs code": "code.exe",
+    "visual studio code": "code.exe",
+    "discord": "discord.exe",
+    "spotify": "spotify.exe",
+}
+BUILTIN_APPS = {
+    "notepad": "notepad.exe",
+    "calculator": "calc.exe",
+    "calc": "calc.exe",
+    "file explorer": "explorer.exe",
+    "explorer": "explorer.exe",
+    "paint": "mspaint.exe",
+    "mspaint": "mspaint.exe",
+    "task manager": "taskmgr.exe",
+    "snipping tool": "snippingtool.exe",
+    "cmd": "cmd.exe",
+    "command prompt": "cmd.exe",
+    "powershell": "powershell.exe",
+    "windows powershell": "powershell.exe",
+    "terminal": "wt.exe",
+    "windows terminal": "wt.exe",
+    "settings": "ms-settings:",
+    "windows settings": "ms-settings:",
+}
+# Protect password managers and elevated system security tools while allowing
+# ordinary developer tools (terminals, editors, IDEs).
+BLOCKED = re.compile(
+    r"\b(regedit|registry editor|run as administrator|windows script host|wscript|cscript|"
+    r"1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|proton ?pass|nordpass|"
+    r"roboform|enpass|keeper|credential manager|windows security|credentials|password manager)\b",
+    re.I,
+)
+MAX_FILL_CHARS = 2000
+
+
+def clipboard_sequence():
+    """Return the Windows clipboard sequence number without reading clipboard contents."""
+    if sys.platform != "win32":
+        return None
+    try:
+        return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+    except (AttributeError, OSError):
+        return None
+
+
+def _valid_type_text(text):
+    return bool(text) and len(text) <= MAX_FILL_CHARS and all(ch.isprintable() or ch in "\n\t" for ch in text)
+KEYS = {("return",): (13,), ("shift", "return"): (16, 13), ("option", "return"): (18, 13),
+        ("tab",): (9,), ("shift", "tab"): (16, 9), ("escape",): (27,), ("space",): (32,),
+        ("delete",): (8,), ("forwarddelete",): (46,), ("f2",): (113,), ("f5",): (116,), ("f6",): (117,),
+        ("up",): (38,), ("down",): (40,), ("left",): (37,), ("right",): (39,),
         ("pageup",): (33,), ("pagedown",): (34,), ("home",): (36,), ("end",): (35,),
+        ("shift", "home"): (16, 36), ("shift", "end"): (16, 35),
+        ("control", "home"): (17, 36), ("control", "end"): (17, 35),
         ("control", "a"): (17, 65), ("control", "c"): (17, 67), ("control", "v"): (17, 86),
-        ("control", "x"): (17, 88), ("control", "z"): (17, 90), ("control", "y"): (17, 89),
-        ("control", "shift", "z"): (17, 16, 90), ("control", "f"): (17, 70), ("control", "l"): (17, 76),
-        ("control", "t"): (17, 84), ("control", "w"): (17, 87), ("control", "shift", "t"): (17, 16, 84),
-        ("control", "s"): (17, 83), ("control", "n"): (17, 78), ("control", "tab"): (17, 9),
+        ("control", "shift", "v"): (17, 16, 86), ("control", "x"): (17, 88), ("control", "z"): (17, 90),
+        ("control", "y"): (17, 89), ("control", "shift", "z"): (17, 16, 90), ("control", "f"): (17, 70),
+        ("control", "h"): (17, 72), ("control", "l"): (17, 76), ("control", "t"): (17, 84),
+        ("control", "w"): (17, 87), ("control", "shift", "t"): (17, 16, 84), ("control", "s"): (17, 83),
+        ("control", "shift", "s"): (17, 16, 83), ("control", "n"): (17, 78),
+        ("control", "shift", "n"): (17, 16, 78), ("control", "tab"): (17, 9),
         ("control", "shift", "tab"): (17, 16, 9), ("control", "+"): (17, 187),
         ("control", "="): (17, 187), ("control", "-"): (17, 189), ("control", "0"): (17, 48),
-        ("option", "left"): (18, 37), ("option", "right"): (18, 39)}
+        ("option", "d"): (18, 68), ("option", "left"): (18, 37), ("option", "right"): (18, 39),
+        ("k",): (75,), ("/",): (191,)}
 
 
 def same(a, b):
     return bool(a and b and (a.pid, a.hwnd) == (b.pid, b.hwnd))
+
+
+def _crop_native(raw_image, raw_bounds, target_bounds):
+    if raw_image is None or len(raw_bounds) != 4 or len(target_bounds) != 4:
+        return None
+    dl, dt, dr, db = raw_bounds
+    tl, tt, tr, tb = target_bounds
+    x1 = max(0, min(raw_image.width, tl - dl))
+    y1 = max(0, min(raw_image.height, tt - dt))
+    x2 = max(0, min(raw_image.width, tr - dl))
+    y2 = max(0, min(raw_image.height, tb - dt))
+    if x2 - x1 < 4 or y2 - y1 < 4:
+        return None
+    return raw_image.crop((x1, y1, x2, y2))
 
 
 @dataclass
@@ -52,47 +127,82 @@ class View:
     prompt: dict
     image: object
     windows: tuple
+    scope: str = "window"
+    raw_image: object = None
+    raw_bounds: tuple = ()
+    target_bounds: tuple = ()
 
     def changed(self, other):
         if not same(self.target, other.target) or self.prompt["controls"] != other.prompt["controls"]:
             return True
         if self.image is None or other.image is None:
             return False
-        return diff_box(self.image, other.image)[0] > .002
+        if self.image.size != other.image.size:
+            return True
+        if self.scope == "desktop" and self.target_bounds and self.target_bounds == other.target_bounds:
+            crop_a = _crop_native(self.raw_image, self.raw_bounds, self.target_bounds)
+            crop_b = _crop_native(other.raw_image, other.raw_bounds, other.target_bounds)
+            if crop_a is not None and crop_b is not None and crop_a.size == crop_b.size:
+                if diff_box(crop_a, crop_b, threshold=16)[0] > .0005:
+                    return True
+        threshold = 18 if self.scope == "desktop" else 24
+        limit = .0004 if self.scope == "desktop" else .002
+        return diff_box(self.image, other.image, threshold=threshold)[0] > limit
 
-    def corroborates(self, evidence):
+    def corroborates(self, evidence, *, verified_outcomes=()):
         """Require a quotation in the last observation before reporting a result."""
         def words(text):
             return " ".join(re.findall(r"\w+", text.casefold()))
         needle = words(evidence)
         if not needle:
             return False
-        labels = [self.prompt.get("app", ""), *self.prompt.get("local_ocr", [])]
+        labels = [self.prompt.get("app", ""), *self.prompt.get("local_ocr", []), *verified_outcomes]
         labels.extend(el["label"] for el in self.prompt["controls"]
                       if el["role"] != "tabitem" or el.get("selected_or_on") is not False)
+        for row in self.prompt.get("open_windows") or ():
+            labels.append(str(row.get("app", "")))
+            labels.append(str(row.get("title", "")))
         def contains(label):
             return " " + needle + " " in " " + words(label) + " "
         if any(map(contains, labels)):
             return True
         if self.image is not None and self.prompt.get("image_size") and "local_ocr" not in self.prompt:
-            try:
-                return any(contains(" ".join(w["text"] for w in line))
-                           for line in screen_vision.read_text(self.image))
-            except Unavailable:
-                pass
+            ocr_targets = []
+            if self.scope == "desktop":
+                native = _crop_native(self.raw_image, self.raw_bounds, self.target_bounds)
+                if native is not None:
+                    ocr_targets.append(native)
+            ocr_targets.append(self.image)
+            for candidate in ocr_targets:
+                try:
+                    if any(contains(" ".join(w["text"] for w in line))
+                           for line in screen_vision.read_text(candidate)):
+                        return True
+                except Unavailable:
+                    pass
         return False
 
     def check_pixels(self, *points):
         """Compare each intended contact point with the frame the planner saw."""
-        if not self.prompt.get("image_size") or self.image is None or win.bounds(self.target) != self.bounds:
+        if not self.prompt.get("image_size") or self.image is None:
             raise win.StaleTarget("The visual target changed.")
-        current = downscale(screen_vision.capture(self.bounds), 1440)
+        for x, y in points:
+            self.pixel(x, y)
+        if self.scope == "window":
+            if win.bounds(self.target) != self.bounds:
+                raise win.StaleTarget("The visual target changed.")
+            current = downscale(screen_vision.capture(self.bounds), 1440)
+            limit = 4
+        else:
+            current = screen_vision.capture(self.bounds)
+            if current.size != self.image.size:
+                current = downscale(current, max(self.image.size))
+            limit = 18
         if current.size != self.image.size:
             raise win.StaleTarget("Window size changed.")
         for x, y in points:
-            self.pixel(x, y)
-            box = (x-16, y-16, x+16, y+16)
-            if diff_score(thumbnail(self.image.crop(box)), thumbnail(current.crop(box))) > 4:
+            box = (max(0, x-16), max(0, y-16), min(self.image.width, x+16), min(self.image.height, y+16))
+            if diff_score(thumbnail(self.image.crop(box)), thumbnail(current.crop(box))) > limit:
                 raise win.StaleTarget("The visual target changed.")
 
     def pixel(self, x, y):
@@ -101,7 +211,26 @@ class View:
         l, t, r, b = self.bounds
         if not (0 <= x < self.image.width and 0 <= y < self.image.height):
             raise Unavailable("Point outside the image.")
-        return l + int((x+.5)*(r-l)/self.image.width), t + int((y+.5)*(b-t)/self.image.height)
+        px = l + int((x+.5)*(r-l)/self.image.width)
+        py = t + int((y+.5)*(b-t)/self.image.height)
+        if self.scope in ("desktop", "zoom") and not win.point_on_monitor(px, py):
+            raise Unavailable("Point is in an empty area outside your monitors.")
+        return px, py
+
+    def desktop_rect(self, x, y, w, h):
+        """Convert an image-space box (x, y, w, h) into physical desktop bounds (l, t, r, b)."""
+        if not self.prompt.get("image_size") or self.image is None:
+            raise Unavailable("Zoom requires a current image.")
+        l, t, r, b = self.bounds
+        sx = (r - l) / self.image.width
+        sy = (b - t) / self.image.height
+        dl = l + int(max(0, x) * sx)
+        dt = t + int(max(0, y) * sy)
+        dr = l + int(min(self.image.width, x + max(1, w)) * sx)
+        db = t + int(min(self.image.height, y + max(1, h)) * sy)
+        if dr <= dl or db <= dt:
+            raise Unavailable("Zoom region is empty.")
+        return dl, dt, dr, db
 
 
 def table_for(sequence, box, rows, goal):
@@ -146,11 +275,116 @@ def table_for(sequence, box, rows, goal):
     return table, hits, lines
 
 
-def observe(sequence, target, goal, share_image, valid, *, ocr=False):
+def _monitor_metadata(desktop_box):
+    dl, dt, dr, db = desktop_box
+    dw, dh = max(1, dr - dl), max(1, db - dt)
+    monitors = []
+    for item in win.display_rects():
+        ml, mt, mr, mb = item["rect"]
+        monitors.append(dict(
+            number=item["number"],
+            primary=item["primary"],
+            rect=item["rect"],
+            grid=[
+                round(1000 * (ml - dl) / dw),
+                round(1000 * (mt - dt) / dh),
+                round(1000 * (mr - dl) / dw),
+                round(1000 * (mb - dt) / dh),
+            ],
+        ))
+    return monitors
+
+
+def _grid_rect(box, view_box):
+    vl, vt, vr, vb = view_box
+    vw, vh = max(1, vr - vl), max(1, vb - vt)
+    return [
+        max(0, min(1000, round(1000 * (box[0] - vl) / vw))),
+        max(0, min(1000, round(1000 * (box[1] - vt) / vh))),
+        max(0, min(1000, round(1000 * (box[2] - vl) / vw))),
+        max(0, min(1000, round(1000 * (box[3] - vt) / vh))),
+    ]
+
+
+def _window_summary(apps, target, view_box=None):
+    rows = []
+    for row in apps[:24]:
+        app = row.target.app
+        title = "" if BLOCKED.search(app) or BLOCKED.search(row.title) else row.title[:80]
+        entry = dict(
+            app=app,
+            title=title,
+            screen=row.display.number,
+            minimized=row.minimized,
+            active=same(row.target, target),
+        )
+        if view_box and not row.minimized and not BLOCKED.search(app):
+            try:
+                entry["grid"] = _grid_rect(win.bounds(row.target), view_box)
+            except Unavailable:
+                pass
+        rows.append(entry)
+    return rows
+
+
+def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_desktop=False, zoom_box=None):
     if not valid():
         raise Unavailable("Task interrupted.")
     apps, _ = desktop_windows.inventory(target)
     names = list(dict.fromkeys(row.target.app for row in apps))[:36]
+    if full_desktop:
+        raw_image, desktop_box = screen_vision.capture_desktop(apps)
+        lines, hits = [], {}
+        table, _, _ = table_for(sequence, desktop_box, [], goal)
+        active_app = ""
+        target_bounds = ()
+        if target and not BLOCKED.search(target.app):
+            active_app = target.app
+            try:
+                box = win.bounds(target)
+                target_bounds = box
+                rows = [h for h in win.elements(target) if win.visible(target, h.center)]
+                table, hits, lines = table_for(sequence, box, rows, goal)
+            except Unavailable:
+                pass
+        if not valid():
+            raise Unavailable("Task interrupted.")
+        if zoom_box:
+            image, view_box = screen_vision.crop_zoom(raw_image, desktop_box, zoom_box)
+            scope = "zoom"
+        else:
+            image = downscale(raw_image, 2048)
+            view_box = desktop_box
+            scope = "desktop"
+        vl, vt, vr, vb = view_box
+        vw, vh = max(1, vr - vl), max(1, vb - vt)
+        for item in lines:
+            hit = hits.get(item["id"])
+            if hit:
+                cx, cy = hit.center
+                if vl <= cx < vr and vt <= cy < vb:
+                    item["grid"] = [round(1000 * (cx - vl) / vw), round(1000 * (cy - vt) / vh)]
+        prompt = dict(
+            app=active_app,
+            open_apps=names,
+            open_windows=_window_summary(apps, target, view_box=desktop_box),
+            monitors=_monitor_metadata(desktop_box),
+            controls=lines,
+            image_size=list(image.size),
+            zoomed=(scope == "zoom"),
+        )
+        if scope == "zoom":
+            prompt["zoom_box"] = list(view_box)
+        if ocr:
+            ocr_img = _crop_native(raw_image, desktop_box, target_bounds) if scope == "desktop" else None
+            try:
+                text = screen_vision.read_text(ocr_img or image)
+                prompt["local_ocr"] = [" ".join(w["text"] for w in line)[:128] for line in text[:36]]
+            except Unavailable:
+                pass
+        return View(target, view_box, table, hits, prompt, image, tuple(apps),
+                    scope=scope, raw_image=raw_image, raw_bounds=desktop_box, target_bounds=target_bounds)
+
     if not target or BLOCKED.search(target.app):
         table, _, _ = table_for(sequence, (0, 0, 1, 1), [], goal)
         return View(target, (), table, {}, dict(app="", open_apps=names, controls=[]), None, tuple(apps))
@@ -165,7 +399,11 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False):
     table, hits, lines = table_for(sequence, box, rows, goal)
     prompt = dict(app=target.app, open_apps=names, controls=lines)
     try:
-        image = downscale(screen_vision.capture(box), 1440)
+        captured = screen_vision.capture(box)
+        sensitive = screen_vision.sensitive_boxes(apps)
+        if sensitive:
+            captured = screen_vision.redact_boxes(captured, (box[0], box[1]), sensitive)
+        image = downscale(captured, 1440)
     except OSError:
         image = None
     if image and share_image:
@@ -179,9 +417,9 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False):
     return View(target, box, table, hits, prompt, image, tuple(apps))
 
 
-def _browser_exe(app):
+def _app_exe(app, table=APP_PATHS):
     import winreg
-    name = BROWSERS.get(app.casefold())
+    name = table.get(app.casefold())
     if not name:
         return None
     for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
@@ -195,6 +433,10 @@ def _browser_exe(app):
     return None
 
 
+def _browser_exe(app):
+    return _app_exe(app, BROWSERS)
+
+
 def _installed(name, valid):
     """Resolve an exact Windows Start menu display name to its OS-provided app ID."""
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -206,8 +448,11 @@ def _installed(name, valid):
         rows = json.loads(proc.stdout.decode("utf-8-sig"))
     except (ValueError, OSError, subprocess.SubprocessError):
         raise Unavailable("Windows could not read the Start menu.") from None
+    if isinstance(rows, dict):
+        rows = [rows]
     aliases = {"chrome": "google chrome", "edge": "microsoft edge", "firefox": "mozilla firefox"}
-    matches = {r["AppID"] for r in rows if r["Name"].casefold() in {name, aliases.get(name, name)}}
+    matches = {r["AppID"] for r in rows
+               if isinstance(r, dict) and (r.get("Name") or "").casefold() in {name, aliases.get(name, name)}}
     if len(matches) != 1 or not valid():
         raise Unavailable("No unique installed app. Use its Windows Start menu name.")
     return matches.pop()
@@ -222,9 +467,85 @@ def link(name):
     return address
 
 
+def _choose_matching_window(rows, target, query):
+    """Deterministically select the best matching window when multiple windows of one app exist."""
+    if len(rows) == 1:
+        return rows[0]
+    needle = query.casefold().strip()
+    title_hits = [r for r in rows if needle and needle in r.title.casefold()]
+    if len(title_hits) == 1:
+        return title_hits[0]
+    pool = title_hits or rows
+    # Prefer visible (non-minimized) windows; if the topmost visible match is
+    # already active and another visible match exists, cycle to the other one.
+    visible = [r for r in pool if not r.minimized]
+    if visible:
+        if same(visible[0].target, target):
+            non_active = [r for r in visible if not same(r.target, target)]
+            if non_active:
+                return non_active[0]
+        return visible[0]
+    return pool[0]
+
+
+def _builtin_exe(name):
+    exe = BUILTIN_APPS.get(name.casefold())
+    if not exe:
+        return None
+    if exe == "ms-settings:":
+        return exe
+    if exe == "wt.exe":
+        local = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/WindowsApps/wt.exe"
+        return str(local) if local.is_file() else None
+    sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    for candidate in (sys_root / "System32" / exe, sys_root / exe):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+_KNOWN_APP_KEYS = {
+    "chrome": frozenset({"chrome"}),
+    "edge": frozenset({"edge", "msedge"}),
+    "firefox": frozenset({"firefox"}),
+    "brave": frozenset({"brave"}),
+    "vivaldi": frozenset({"vivaldi"}),
+    "opera": frozenset({"opera"}),
+    "notepad": frozenset({"notepad"}),
+    "calculator": frozenset({"calculator", "calculatorapp"}),
+    "calc": frozenset({"calculator", "calculatorapp"}),
+    "file explorer": frozenset({"fileexplorer", "explorer"}),
+    "explorer": frozenset({"fileexplorer", "explorer"}),
+    "paint": frozenset({"paint", "mspaint"}),
+    "mspaint": frozenset({"paint", "mspaint"}),
+    "task manager": frozenset({"taskmgr", "taskmanager"}),
+    "snipping tool": frozenset({"snippingtool"}),
+    "cmd": frozenset({"cmd"}),
+    "command prompt": frozenset({"cmd"}),
+    "powershell": frozenset({"powershell"}),
+    "windows powershell": frozenset({"powershell"}),
+    "terminal": frozenset({"wt", "windowsterminal"}),
+    "windows terminal": frozenset({"wt", "windowsterminal"}),
+    "settings": frozenset({"settings"}),
+    "windows settings": frozenset({"settings"}),
+    "word": frozenset({"word", "winword"}),
+    "microsoft word": frozenset({"word", "winword"}),
+    "excel": frozenset({"excel"}),
+    "microsoft excel": frozenset({"excel"}),
+    "powerpoint": frozenset({"powerpoint", "powerpnt"}),
+    "microsoft powerpoint": frozenset({"powerpoint", "powerpnt"}),
+    "vscode": frozenset({"visualstudiocode", "code", "vscode"}),
+    "vs code": frozenset({"visualstudiocode", "code", "vscode"}),
+    "visual studio code": frozenset({"visualstudiocode", "code", "vscode"}),
+    "discord": frozenset({"discord"}),
+    "spotify": frozenset({"spotify"}),
+}
+
+
 def open_target(view, name, valid, begin):
     address = link(name)
-    name = name.casefold()
+    raw_name = name.strip()
+    name = raw_name.casefold()
     if address:
         browser = _browser_exe(view.target.app) if view.target else None
         if not valid():
@@ -238,26 +559,47 @@ def open_target(view, name, valid, begin):
     name = {"google chrome": "chrome", "microsoft edge": "edge", "mozilla firefox": "firefox"}.get(name, name)
     if not re.fullmatch(r"[\w .()+&'-]{1,70}", name) or BLOCKED.search(name):
         raise Unavailable("Choose an ordinary desktop application.")
-    rows = desktop_windows.resolve(Scope(name), view.target, view.windows, [])
-    matching_apps = [r for r in rows if desktop_windows._key(r.target.app) == desktop_windows._key(name)]
-    if matching_apps:
-        rows = matching_apps
-    if len(rows) == 1:
-        return desktop_windows.operate(rows[0], WindowCommand("focus", Scope()), valid, begin,
-                                       command_desktop.foreground)
+    known_app = name in BUILTIN_APPS or name in APP_PATHS
+    if known_app:
+        expected_keys = _KNOWN_APP_KEYS.get(name, frozenset({desktop_windows._key(name)}))
+        rows = [r for r in view.windows if desktop_windows._key(r.target.app) in expected_keys]
+    else:
+        rows = desktop_windows.resolve(Scope(name), view.target, view.windows, [])
+        matching_apps = [r for r in rows if desktop_windows._key(r.target.app) == desktop_windows._key(name)]
+        if matching_apps:
+            rows = matching_apps
     if rows:
-        raise Unavailable("Several windows match. Use the window title.")
-    exe = _browser_exe(name)
+        chosen = _choose_matching_window(rows, view.target, raw_name)
+        return desktop_windows.operate(chosen, WindowCommand("focus", Scope()), valid, begin,
+                                       command_desktop.foreground)
+    exe = _app_exe(name) or _builtin_exe(name)
     app_id = None if exe else _installed(name, valid)
     if not valid():
         raise Unavailable("Task interrupted.")
     begin()
-    if exe:
+    if exe == "ms-settings:":
+        os.startfile("ms-settings:", "open")
+    elif exe:
         subprocess.Popen([exe], close_fds=True)
     else:
         subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "explorer.exe"),
                           "shell:AppsFolder\\" + app_id], close_fds=True)
     return "Requested app launch"
+
+
+def arrange_window(view, task, valid, begin):
+    """Arrange an open ordinary window across displays via desktop_windows.operate."""
+    windows_list, displays = desktop_windows.inventory(view.target)
+    rows = desktop_windows.resolve(task.source, view.target, windows_list, displays)
+    if not rows:
+        raise Unavailable("No matching window found. Name an open app or 'this window'.")
+    if task.source.name in ("", "this") and view.target:
+        chosen = next((r for r in rows if same(r.target, view.target)), rows[0])
+    else:
+        chosen = _choose_matching_window(rows, view.target, task.source.name)
+    if BLOCKED.search(chosen.target.app) or BLOCKED.search(chosen.title):
+        raise Unavailable("Choose an ordinary desktop application.")
+    return desktop_windows.operate(chosen, task, valid, begin, command_desktop.foreground)
 
 
 def focused(target):
@@ -272,28 +614,102 @@ def focused(target):
         raise Unavailable("Cannot verify the focused field.") from None
 
 
+def _focus_hwnd_for_window(active):
+    """Return the focused control HWND inside active.hwnd without failing on hwndCaret drift."""
+    if sys.platform != "win32":
+        return active.focus
+    from utils.windows_input import get_focused_control
+    focused_hwnd = get_focused_control()
+    if not focused_hwnd:
+        return active.focus
+    try:
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        u.GetAncestor.restype = wintypes.HWND
+        root = u.GetAncestor(wintypes.HWND(focused_hwnd), 2) or focused_hwnd
+        if int(root) == int(active.hwnd):
+            return int(focused_hwnd)
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+    return active.focus
+
+
+def _deliver_text(text, active, valid):
+    from utils.input_errors import InputInsertionError
+    from utils.windows_input import get_class_name, send_unicode_input
+    is_browser = (active.app in win.BROWSER_APPS.values()
+                  or any(tok in get_class_name(active.hwnd) for tok in ("chrome", "mozilla")))
+    newline_keys = (16, 13) if is_browser else (13,)
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    target_hwnd = _focus_hwnd_for_window(active)
+    for idx, line in enumerate(lines):
+        if not valid():
+            raise Unavailable("Task interrupted.")
+        if line:
+            try:
+                ok = send_unicode_input(
+                    line,
+                    preserve_formatting=True,
+                    cancel_check=lambda: not valid(),
+                    target_hwnd=target_hwnd,
+                )
+            except InputInsertionError as exc:
+                if exc.events_inserted == 0 and not exc.may_have_inserted:
+                    raise Unavailable("Input focus changed. Nothing typed.") from None
+                raise Unavailable(str(exc)) from None
+            if not ok:
+                raise Unavailable("Windows did not accept the text.")
+        if idx + 1 < len(lines):
+            if not same(command_desktop.foreground(), active) or not valid():
+                raise Unavailable("Input focus changed.")
+            command_desktop._send(newline_keys, valid)
+            time.sleep(.025)
+
+
 def fill(hit, text, valid, arrived):
-    from utils.windows_input import send_unicode_input
-    if hit.role not in ("edit", "combobox", "document") or not text.isprintable() or len(text) > 500:
-        raise Unavailable("Choose an editable field and one line of text.")
+    if hit.role not in ("edit", "combobox", "document") or not _valid_type_text(text):
+        raise Unavailable("Choose an editable field and valid text (up to 2000 characters).")
     win.dispatch(hit, valid, arrived)
     time.sleep(.1)
-    if not valid() or focused(hit.window) != (hit.identity, hit.role):
+    if not valid():
+        raise Unavailable("Task interrupted.")
+    foc = focused(hit.window)
+    # Browsers and Electron apps frequently move UIA focus to an inner editable
+    # node after clicking an input container; accept any editable focus inside
+    # the same intended window.
+    if foc != (hit.identity, hit.role) and foc[1] not in ("edit", "combobox", "document"):
         raise Unavailable("The intended field did not take focus. Nothing typed.")
     active = command_desktop.foreground()
     if not same(active, hit.window) or not valid():
         raise Unavailable("Input focus changed.")
-    if not send_unicode_input(text, preserve_formatting=True, cancel_check=lambda: not valid(),
-                              target_hwnd=active.focus):
-        raise Unavailable("Windows did not accept the text.")
+    _deliver_text(text, active, valid)
     return "Text sent to selected field"
+
+
+def type_focused(text, valid, arrived):
+    """Type into the currently focused ordinary control (vision-grounded typing)."""
+    if not _valid_type_text(text):
+        raise Unavailable("Provide printable text (up to 2000 characters).")
+    active = command_desktop.foreground()
+    if not active or BLOCKED.search(active.app):
+        raise Unavailable("Focus an ordinary desktop window before typing.")
+    win.protect(active)
+    if not valid():
+        raise Unavailable("Task interrupted.")
+    arrived(win.cursor())
+    _deliver_text(text, active, valid)
+    return "Text sent to focused field"
 
 
 def drag(view, args, valid):
     start = view.pixel(args["x1"], args["y1"])
     end = view.pixel(args["x2"], args["y2"])
-    if not (win.visible(view.target, start) and win.visible(view.target, end)):
-        raise Unavailable("Drag area is covered.")
+    if view.scope == "window":
+        if not (win.visible(view.target, start) and win.visible(view.target, end)):
+            raise Unavailable("Drag area is covered.")
+    else:
+        if not (win.point_on_monitor(*start) and win.point_on_monitor(*end)):
+            raise Unavailable("Drag point is outside connected monitors.")
     view.check_pixels((args["x1"], args["y1"]), (args["x2"], args["y2"]))
     win.glide(start, valid)
     if not valid() or not win._near(win.cursor(), start, 1) or not win._free():
@@ -307,7 +723,8 @@ def drag(view, args, valid):
             if not valid():
                 raise Unavailable("Drag stopped.")
             pos = tuple(round(a+(b-a)*i/20) for a,b in zip(start, end))
-            if not win.visible(view.target, pos) or win._input((0xC001, *normalize_absolute(*pos, *screen))) != 1:
+            ok_pos = win.visible(view.target, pos) if view.scope == "window" else win.point_on_monitor(*pos)
+            if not ok_pos or win._input((0xC001, *normalize_absolute(*pos, *screen))) != 1:
                 raise Unavailable("Drag interrupted.")
             time.sleep(.016)
     finally:

@@ -25,9 +25,31 @@ def reader():
     return get_app_base_dir() / ("tools/assistant" if getattr(sys, "frozen", False) else "build") / "ScreenReader.exe"
 
 
+def _default_input_desktop():
+    """Verify the active input desktop is 'default' (not UAC/Winlogon/lock screen)."""
+    if sys.platform != "win32":
+        return True
+    user32 = ctypes.windll.user32
+    user32.OpenInputDesktop.restype = ctypes.c_void_p
+    user32.CloseDesktop.argtypes = [ctypes.c_void_p]
+    desktop = user32.OpenInputDesktop(0, False, 0x0001)
+    if not desktop:
+        return False
+    try:
+        name = ctypes.create_unicode_buffer(128)
+        needed = ctypes.c_ulong()
+        user32.GetUserObjectInformationW.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+        ]
+        if not user32.GetUserObjectInformationW(desktop, 2, name, ctypes.sizeof(name), ctypes.byref(needed)):
+            return False
+        return name.value.lower() == "default"
+    finally:
+        user32.CloseDesktop(desktop)
+
+
 def protect(window, *, allow_minimized=False):
-    from utils.dictation_integration import desktop_target
-    if not window or not desktop_target() or not _ordinary_process(window.pid):
+    if not window or not _default_input_desktop() or not _ordinary_process(window.pid):
         raise Unavailable("Select an ordinary Windows app.")
     pid = w.DWORD()
     user = ctypes.windll.user32
@@ -59,15 +81,90 @@ def elements(window, tabs=False):
         raise ReadFailed("Windows could not read this app. Try another window.") from None
 
 
+def _monitor_from_point(x, y):
+    u = ctypes.windll.user32
+    fn = u.MonitorFromPoint
+    try:
+        fn.argtypes = [w.POINT, w.DWORD]
+        fn.restype = w.HANDLE
+    except AttributeError:
+        pass
+    return fn(w.POINT(int(x), int(y)), 0)
+
+
 def visible(window, point):
     u = ctypes.windll.user32
     u.WindowFromPoint.restype = w.HWND
     u.WindowFromPoint.argtypes = [w.POINT]
     u.GetAncestor.restype = w.HWND
-    if not u.MonitorFromPoint(w.POINT(*point), 0):
+    if not _monitor_from_point(*point):
         return False
     child = u.WindowFromPoint(w.POINT(*point))
     return bool(child and u.GetAncestor(w.HWND(child), 2) == window.hwnd)
+
+
+def point_on_monitor(x, y):
+    """True when physical virtual-desktop coordinate (x, y) lies on an active monitor."""
+    if sys.platform != "win32":
+        return True
+    return bool(_monitor_from_point(x, y))
+
+
+def display_rects():
+    """Return physical bounds and work areas for every connected monitor."""
+    if sys.platform != "win32":
+        return []
+    import re
+    class _Info(ctypes.Structure):
+        _fields_ = [("size", w.DWORD), ("area", w.RECT), ("work", w.RECT),
+                    ("flags", w.DWORD), ("device", w.WCHAR * 32)]
+    u = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HANDLE, w.HDC, ctypes.POINTER(w.RECT), w.LPARAM)
+    def collect(handle, dc, rect, param):
+        info = _Info()
+        info.size = ctypes.sizeof(info)
+        if not u.GetMonitorInfoW(w.HANDLE(handle), ctypes.byref(info)):
+            return False
+        suffix = re.search(r"(\d+)$", info.device)
+        number = int(suffix[1]) if suffix else len(found) + 1
+        found.append(dict(
+            number=number,
+            rect=[info.area.left, info.area.top, info.area.right, info.area.bottom],
+            work=[info.work.left, info.work.top, info.work.right, info.work.bottom],
+            primary=bool(info.flags & 1),
+        ))
+        return True
+
+    if not u.EnumDisplayMonitors(None, None, collect, 0):
+        return []
+    return sorted(found, key=lambda item: item["number"])
+
+
+def window_at(point):
+    """Return (hwnd, pid, app, title) for the top-level window under physical point, or None."""
+    if sys.platform != "win32":
+        return None
+    from utils.windows_input import get_window_process_name
+    u = ctypes.windll.user32
+    u.WindowFromPoint.restype = w.HWND
+    u.WindowFromPoint.argtypes = [w.POINT]
+    u.GetAncestor.restype = w.HWND
+    if not _monitor_from_point(point[0], point[1]):
+        return None
+    child = u.WindowFromPoint(w.POINT(int(point[0]), int(point[1])))
+    if not child:
+        return None
+    root = u.GetAncestor(w.HWND(child), 2) or child
+    pid = w.DWORD()
+    if not u.GetWindowThreadProcessId(w.HWND(root), ctypes.byref(pid)) or not pid.value:
+        return None
+    exe = get_window_process_name(int(root))
+    app = BROWSER_APPS.get(exe) or exe.removesuffix(".exe") or "Application"
+    buf = ctypes.create_unicode_buffer(256)
+    u.GetWindowTextW(w.HWND(root), buf, len(buf))
+    return int(root), int(pid.value), app, " ".join(buf.value.split())
 
 
 def visible_matches(query, hits):
@@ -141,9 +238,20 @@ def locate(active, query, valid, *, scoped=False, decide=None):
 def bounds(window):
     protect(window)
     r = w.RECT()
-    u = ctypes.windll.user32
-    if not u.GetWindowRect(w.HWND(window.hwnd), ctypes.byref(r)):
-        raise Unavailable("Window bounds unavailable.")
+    # Prefer DWM extended frame bounds on Windows 10/11 to avoid the 7 px
+    # invisible resize shadow that GetWindowRect includes on left/right/bottom.
+    dwm_ok = False
+    if sys.platform == "win32":
+        try:
+            dwm_ok = (ctypes.windll.dwmapi.DwmGetWindowAttribute(
+                w.HWND(window.hwnd), 9, ctypes.byref(r), ctypes.sizeof(r)
+            ) == 0 and r.right > r.left and r.bottom > r.top)
+        except (AttributeError, OSError):
+            dwm_ok = False
+    if not dwm_ok:
+        u = ctypes.windll.user32
+        if not u.GetWindowRect(w.HWND(window.hwnd), ctypes.byref(r)):
+            raise Unavailable("Window bounds unavailable.")
     x, y, width, height = virtual_screen()
     box = max(r.left,x), max(r.top,y), min(r.right,x+width), min(r.bottom,y+height)
     if box[2] <= box[0] or box[3] <= box[1]:
@@ -211,7 +319,7 @@ def glide(end, valid):
             raise Unavailable("Window changed during pointer movement.")
         # A diagonal path between offset monitors can cross empty virtual space.
         # Only send coordinates on physical displays, jumping across gaps.
-        if t == 1. or ctypes.windll.user32.MonitorFromPoint(w.POINT(*pos), 0):
+        if t == 1. or _monitor_from_point(*pos):
             dx, dy = normalize_absolute(*pos, *screen)
             if _input((0xC001, dx, dy)) != 1:
                 raise Unavailable("Pointer movement failed.")
@@ -320,6 +428,35 @@ def dispatch(hit, valid, arrived, gesture="click"):
     return _outcome(hit, False)
 
 
+def click_point(point, valid, arrived, gesture="click"):
+    """Click an arbitrary physical desktop coordinate on any active monitor."""
+    dest = (int(point[0]), int(point[1]))
+    if not point_on_monitor(*dest):
+        raise Unavailable("Point is outside every connected monitor.")
+    if sys.platform == "win32":
+        if not _default_input_desktop():
+            raise Unavailable("Protected desktop. No action taken.")
+        owner = window_at(dest)
+        if owner and not _ordinary_process(owner[1]):
+            raise Unavailable("Cannot click an elevated or protected window.")
+    if not valid():
+        raise Unavailable("Cancelled.")
+    glide(dest, valid)
+    if not (_free() and _near(cursor(), dest, 1) and point_on_monitor(*cursor()) and valid()):
+        raise Unavailable("Pointer or target changed.")
+    arrived(dest)
+    if not valid():
+        raise Unavailable("Cancelled.")
+    down, up = (8, 16) if gesture == "right click" else (2, 4)
+    packets = [(down, 0, 0), (up, 0, 0)] * (2 if gesture == "double click" else 1)
+    sent = _input(*packets)
+    if sent != len(packets):
+        if sent % 2:
+            _input((up, 0, 0))
+        raise Unavailable("Click incomplete. Check the screen.")
+    return gesture.capitalize() + " sent"
+
+
 def scroll(window, action, valid, arrived, *, point=None, ticks=3):
     from utils.windows_input import INPUT, MOUSEINPUT, _send_input
     left, top, right, bottom = bounds(window)
@@ -327,6 +464,9 @@ def scroll(window, action, valid, arrived, *, point=None, ticks=3):
     if not 1 <= ticks <= 8 or not visible(window, dest) or not valid():
         raise Unavailable("Window is covered.")
     glide(dest, valid)
+    if sys.platform == "win32":
+        # Allow Chrome/Chromium hover tracking to settle so wheel ticks aren't double-counted.
+        time.sleep(.06)
     protect(window)
     if not (_free() and _near(cursor(), dest, 1) and visible(window, cursor()) and valid()):
         raise Unavailable("Scroll interrupted.")
@@ -334,13 +474,20 @@ def scroll(window, action, valid, arrived, *, point=None, ticks=3):
     from utils.opensky.outcome import scroll_moved
     box = (max(left, dest[0]-420), max(top, dest[1]-420),
            min(right, dest[0]+420), min(bottom, dest[1]+420))
+    vertical = action in ("scroll up", "scroll down")
     try:
-        before = capture(box)
+        before = capture(box) if vertical else None
     except OSError:
         before = None
     event = INPUT()
     event.type = 0
-    event.union.mi = MOUSEINPUT(0, 0, ticks * (120 if action == "scroll up" else -120), 0x0800, 0, 0)
+    if vertical:
+        delta = ticks * (120 if action == "scroll up" else -120)
+        flag = 0x0800
+    else:
+        delta = ticks * (120 if action == "scroll right" else -120)
+        flag = 0x01000
+    event.union.mi = MOUSEINPUT(0, 0, delta, flag, 0, 0)
     arrived(dest)
     if not valid() or _send_input(1, ctypes.byref(event), ctypes.sizeof(INPUT)) != 1:
         raise Unavailable("Scroll interrupted.")

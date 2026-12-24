@@ -1,9 +1,33 @@
-"""Qt-owned, non-activating review panel and transparent highlight."""
-from PySide6.QtCore import QRect, Qt, QUrl, QTimer
+"""Qt-owned, non-activating review panel, floating Agent Bar, and transparent highlight."""
+from __future__ import annotations
+
+import ctypes
+import sys
+
+from PySide6.QtCore import QMetaObject, QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QCursor, QGuiApplication
 from PySide6.QtQuick import QQuickView
 
 from utils.config_paths import get_app_base_dir
+
+WORKING_PHASES = frozenset({"listening", "recognizing", "checking", "aiming", "running", "review", "verify", "choose"})
+HIDE_DOCK_PHASES = frozenset({"choose", "review", "aiming", "verify"})
+WDA_EXCLUDEFROMCAPTURE = 0x11
+
+
+def _exclude_from_capture(window):
+    """Exclude CtrlSpeak floating overlays from Win10 BitBlt/ImageGrab desktop capture."""
+    if sys.platform != "win32":
+        return False
+    try:
+        if QGuiApplication.platformName() == "offscreen":
+            return False
+        hwnd = int(window.winId() or 0)
+        if not hwnd:
+            return False
+        return bool(ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+    except Exception:
+        return False
 
 
 def display_bounds(rect):
@@ -16,9 +40,54 @@ def display_bounds(rect):
         left, top = native.x(), native.y()
         if (left <= x < left + native.width() * ratio and
                 top <= y < top + native.height() * ratio):
-            return QRect(left + round((x-left)/ratio), top + round((y-top)/ratio),
-                         max(1, round(w/ratio)), max(1, round(h/ratio)))
+            return QRect(left + round((x - left) / ratio), top + round((y - top) / ratio),
+                         max(1, round(w / ratio)), max(1, round(h / ratio)))
     return QRect()
+
+
+def dock_rectangle(left, top, width, height, preferred_width=688, preferred_height=76):
+    """Compute a monitor-clamped floating Agent Bar rectangle in Qt logical coordinates."""
+    width = max(1, int(width))
+    height = max(1, int(height))
+    margin_x = 12 if width > 360 else 0
+    margin_bottom = 16 if height > 200 else 0
+    margin_top = 8 if height > 200 else 0
+    w = max(1, min(int(preferred_width), width - margin_x * 2))
+    h = max(1, min(int(preferred_height), height - margin_bottom - margin_top))
+    x = int(left) + max(0, (width - w) // 2)
+    y = int(top) + max(0, height - h - margin_bottom)
+    x = max(int(left), min(x, int(left) + width - w))
+    y = max(int(top), min(y, int(top) + height - h))
+    return x, y, w, h
+
+
+def _dock_flags(*, focusable=False):
+    flags = Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    if not focusable:
+        flags |= Qt.WindowDoesNotAcceptFocus
+    return flags
+
+
+def _capture_foreground_hwnd(exclude_hwnd=0):
+    if sys.platform != "win32":
+        return 0
+    try:
+        hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        return hwnd if hwnd and hwnd != int(exclude_hwnd or 0) else 0
+    except Exception:
+        return 0
+
+
+def _restore_foreground_hwnd(hwnd):
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        if not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd):
+            return False
+        return bool(user32.SetForegroundWindow(hwnd))
+    except Exception:
+        return False
 
 
 def view(name, passive=False):
@@ -30,6 +99,7 @@ def view(name, passive=False):
     window.setSource(QUrl.fromLocalFile(str(get_app_base_dir() / "ui/aurora" / name)))
     if window.status() == QQuickView.Error:
         raise RuntimeError(str(window.errors()))
+    _exclude_from_capture(window)
     return window
 
 
@@ -42,9 +112,16 @@ class CommandPanel:
         self.panel.rootObject().dismiss.connect(commands.cancel)
         self.panel.rootObject().choose.connect(lambda n, i: commands.assistant.choose(n, i))
         self.dock = view("AssistantDock.qml")
-        self.dock.rootObject().pause.connect(commands.cancel)
-        self.dock.rootObject().listen.connect(lambda: commands.listen())
-        self.dock.rootObject().stop.connect(lambda: commands.configure(False, False, False, commands.key))
+        dock_root = self.dock.rootObject()
+        dock_root.pause.connect(commands.cancel)
+        dock_root.listen.connect(lambda: commands.listen())
+        dock_root.stop.connect(lambda: commands.configure(False, False, False, commands.key))
+        dock_root.submitPrompt.connect(self._submit_prompt)
+        dock_root.selectEngine.connect(self._select_engine)
+        dock_root.requestFocus.connect(self._activate_dock_input)
+        dock_root.dismissFocus.connect(self._dismiss_dock_input)
+        dock_root.layoutChanged.connect(self._reposition_dock)
+        self.dock.activeChanged.connect(self._on_dock_active_changed)
         self.pointer = view("AssistantCursor.qml", True)
         self.pointer.resize(96, 96)
         self.tracker = QTimer(self.pointer)
@@ -56,33 +133,198 @@ class CommandPanel:
         self.numbers = {}
         self.last = None
         self.screen = None
+        self._dock_screen = None
+        self._dock_focusable = False
+        self._dock_was_active = False
+        self._prev_hwnd = 0
+        self._last_toggle_seq = getattr(commands, "agent_bar_toggle_seq", 0)
+
+    def _set_commands_attr(self, name, value):
+        try:
+            setattr(self.commands, name, value)
+        except Exception:
+            pass
+
+    def _dock_win_id(self):
+        try:
+            return int(self.dock.winId() or 0)
+        except Exception:
+            return 0
+
+    def _active_dock_screen(self, *, prefer_cursor=False):
+        screens = QGuiApplication.screens()
+        pinned = self._dock_focusable or bool(
+            self.last and (self.last.get("runningTask") or self.last.get("phase") in WORKING_PHASES)
+        )
+        if not prefer_cursor and pinned and self._dock_screen in screens:
+            return self._dock_screen
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        self._dock_screen = screen
+        return screen
+
+    def _reposition_dock(self, *, prefer_cursor=False):
+        if not self.last or not self.last.get("assistant"):
+            return
+        screen = self._active_dock_screen(prefer_cursor=prefer_cursor)
+        if screen is None:
+            return
+        root = self.dock.rootObject()
+        pref_w = int(root.property("preferredWidth") or 688)
+        pref_h = int(root.property("preferredHeight") or 76)
+        area = screen.availableGeometry()
+        x, y, w, h = dock_rectangle(area.x(), area.y(), area.width(), area.height(), pref_w, pref_h)
+        if self.dock.screen() is not screen:
+            self.dock.setScreen(screen)
+        self.dock.setGeometry(x, y, w, h)
+        if self.dock.isVisible():
+            origin = screen.geometry().topLeft()
+            scale = screen.devicePixelRatio()
+            self._set_commands_attr("dock_rect", (
+                origin.x() + round((x - origin.x()) * scale),
+                origin.y() + round((y - origin.y()) * scale),
+                round(w * scale),
+                round(h * scale),
+            ))
+        else:
+            self._set_commands_attr("dock_rect", None)
+
+    def _set_dock_focusable(self, focusable, *, restore_prev=False):
+        phase = (self.last or {}).get("phase", "idle")
+        assistant_on = bool((self.last or {}).get("assistant"))
+        if focusable and (not assistant_on or phase in WORKING_PHASES):
+            focusable = False
+        root = self.dock.rootObject()
+        if focusable:
+            if not self._dock_focusable:
+                self._prev_hwnd = _capture_foreground_hwnd(self._dock_win_id())
+                self._dock_focusable = True
+                self._dock_was_active = False
+                self._set_commands_attr("dock_input_focused", True)
+                self.dock.setFlags(_dock_flags(focusable=True))
+                _exclude_from_capture(self.dock)
+                root.setProperty("inputActive", True)
+                self._reposition_dock(prefer_cursor=True)
+                self.dock.show()
+                self.dock.raise_()
+            self.dock.requestActivate()
+            QMetaObject.invokeMethod(root, "focusInput")
+            return
+        if self._dock_focusable:
+            self._dock_focusable = False
+            self._dock_was_active = False
+            self._set_commands_attr("dock_input_focused", False)
+            root.setProperty("inputActive", False)
+            QMetaObject.invokeMethod(root, "clearFocus")
+            should_show = assistant_on and phase not in HIDE_DOCK_PHASES
+            self.dock.setFlags(_dock_flags(focusable=False))
+            _exclude_from_capture(self.dock)
+            if should_show:
+                self.dock.show()
+                self._reposition_dock()
+            else:
+                self.dock.hide()
+                self._set_commands_attr("dock_rect", None)
+        if restore_prev and self._prev_hwnd:
+            prev, self._prev_hwnd = self._prev_hwnd, 0
+            _restore_foreground_hwnd(prev)
+
+    def _activate_dock_input(self):
+        self._set_dock_focusable(True)
+
+    def _dismiss_dock_input(self):
+        self._set_dock_focusable(False, restore_prev=True)
+        if self.last and self.last.get("visible"):
+            cancel = getattr(self.commands, "cancel", None)
+            if callable(cancel):
+                cancel()
+
+    def _on_dock_active_changed(self):
+        active = self.dock.isActive()
+        if active:
+            self._dock_was_active = True
+        elif self._dock_was_active and self._dock_focusable:
+            self._dock_was_active = False
+            self._set_dock_focusable(False, restore_prev=False)
+
+    def _submit_prompt(self, text):
+        prompt = str(text or "").strip()
+        if not prompt:
+            return
+        root = self.dock.rootObject()
+        root.setProperty("pickerOpen", False)
+        # Always restore non-activating focus and hand foreground back to the
+        # user's target app before run_text() inspects desktop.foreground().
+        self._set_dock_focusable(False, restore_prev=True)
+        runner = getattr(self.commands, "run_text", None)
+        if callable(runner) and runner(prompt):
+            QMetaObject.invokeMethod(root, "clearPrompt")
+        self.refresh()
+
+    def _select_engine(self, provider, model):
+        setter = getattr(self.commands, "set_task_provider", None)
+        if callable(setter):
+            try:
+                setter(str(provider or ""), str(model or "") or None, persist=True)
+            except TypeError:
+                try:
+                    setter(str(provider or ""), str(model or "") or None)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        self.refresh()
+
+    def toggle_agent_bar(self):
+        """Summon and focus the Agent Bar on the active cursor screen, or release focus if already focused."""
+        if not self.last or not self.last.get("assistant"):
+            return False
+        phase = self.last.get("phase", "idle")
+        if phase in HIDE_DOCK_PHASES:
+            return False
+        if self.dock.isVisible() and self._dock_focusable:
+            self._set_dock_focusable(False, restore_prev=True)
+            return True
+        if phase in WORKING_PHASES:
+            self._reposition_dock(prefer_cursor=True)
+            self.dock.show()
+            return True
+        self._set_dock_focusable(True)
+        return True
 
     def _follow(self):
         pos = QCursor.pos()
-        self.pointer.setPosition(pos.x()-48, pos.y()-48)
+        self.pointer.setPosition(pos.x() - 48, pos.y() - 48)
 
     def _assistant(self, info):
         if not info.get("assistant"):
+            self._set_dock_focusable(False, restore_prev=False)
             self.dock.hide()
+            self._set_commands_attr("dock_rect", None)
             self.pointer.hide()
             self.tracker.stop()
             self.ripple.stop()
             return
-        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-        area = screen.availableGeometry()
-        width = min(area.width(), 526)
-        self.dock.setGeometry(area.center().x()-width//2, area.bottom()-110, width, 92)
+        if info.get("phase") in WORKING_PHASES and self._dock_focusable:
+            self._set_dock_focusable(False, restore_prev=False)
         self.dock.rootObject().setProperty("info", info)
-        if info["phase"] in ("choose", "review", "aiming", "verify"):
+        if info["phase"] in HIDE_DOCK_PHASES:
             self.dock.hide()
+            self._set_commands_attr("dock_rect", None)
         else:
+            self._reposition_dock()
             self.dock.show()
+            self._reposition_dock()
         if info["phase"] == "aiming" and info["visible"]:
             self.ripple.stop()
             self._follow()
             self.pointer.rootObject().setProperty("landed", False)
+            _exclude_from_capture(self.pointer)
             self.pointer.show()
             self.tracker.start()
+        elif info["phase"] == "checking" and info.get("runningTask"):
+            self.tracker.stop()
+            self.ripple.stop()
+            self.pointer.hide()
         elif self.tracker.isActive():
             self.tracker.stop()
             self._follow()
@@ -121,12 +363,20 @@ class CommandPanel:
                 info["message"] = info["history"][0]["result"]
         if info.get("assistant") and info["phase"] == "listening":
             self.dock.rootObject().setProperty("level", getattr(self.commands, "level", 0.))
+        toggle_seq = getattr(self.commands, "agent_bar_toggle_seq", 0)
+        toggled = toggle_seq != self._last_toggle_seq
+        if toggled:
+            self._last_toggle_seq = toggle_seq
         if info == self.last:
+            if toggled:
+                self.toggle_agent_bar()
             return
         if info.get("numbers") != (self.last or {}).get("numbers"):
             self._numbers(info.get("numbers") or [])
         self.last = info
         self._assistant(info)
+        if toggled:
+            self.toggle_agent_bar()
         if not info["visible"] or (info.get("assistant") and info["phase"] in ("listening", "result", "aiming", "checking", "recognizing")):
             if info.get("assistant") and info.get("rect") and info["phase"] == "result":
                 self.outline.setGeometry(display_bounds(info["rect"]).adjusted(-5, -5, 5, 5))
@@ -157,8 +407,8 @@ class CommandPanel:
         self.panel.show()
         origin = self.screen.geometry().topLeft()
         scale = self.screen.devicePixelRatio()
-        self.commands.panel = (origin.x()+round((x-origin.x())*scale), origin.y()+round((y-origin.y())*scale),
-                               round(w*scale), round(h*scale)) if review else None
+        self.commands.panel = (origin.x() + round((x - origin.x()) * scale), origin.y() + round((y - origin.y()) * scale),
+                               round(w * scale), round(h * scale)) if review else None
         if rect.isValid():
             self.outline.setGeometry(rect.adjusted(-5, -5, 5, 5))
             self.outline.show()
@@ -166,6 +416,8 @@ class CommandPanel:
             self.outline.hide()
 
     def dispose(self):
+        self._set_dock_focusable(False, restore_prev=False)
+        self._set_commands_attr("dock_rect", None)
         self._numbers([])
         self.ripple.stop()
         self.tracker.stop()

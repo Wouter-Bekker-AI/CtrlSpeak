@@ -59,6 +59,7 @@ class DesktopDictationController:
         self.host = host
         self.commands = getattr(host, "commands", None)
         self._command_down = None
+        self._agent_bar_down = None
         self.lock = threading.RLock()
         try:
             self.gestures = DictationGestures(
@@ -151,12 +152,83 @@ class DesktopDictationController:
                     cmd.assistant.live = False
                     return False
 
-    def command_edge(self, key, down):
-        """Called only for a physical Windows function key, before normal dispatch."""
+    def _agent_bar_hotkey(self) -> str:
+        raw = str((getattr(self.host, "settings", None) or {}).get("agent_bar_hotkey", "") or "").strip().lower()
+        if raw not in {"ctrl+space", "alt+space", "f8", "f9", "f10"}:
+            return ""
+        if raw in (self.gestures.primary_key, self.gestures.secondary_key):
+            return ""
+        return raw
+
+    def _trigger_agent_bar_toggle(self) -> bool:
         cmd = self.commands
-        if not cmd or not (cmd.enabled or self._command_down):
+        if (not cmd or self._closed or self._await_release or self.resume_requested.is_set()
+                or self.keyboard_fault or self.busy() or self.hold_committed or self.pending_start):
+            return False
+        if not self.host.client_enabled:
+            return False
+        # Abort any tentative <200ms Ctrl hold pre-roll without submitting audio
+        # so Ctrl+Space never leaks into dictation.
+        had_provisional = self.provisional
+        if had_provisional:
+            self._abort_hold()
+        held_dictation = self.gestures.keys_down & {self.gestures.primary_key, self.gestures.secondary_key}
+        self.gestures.reset()
+        if held_dictation:
+            self._await_release.update(held_dictation)
+        lock = getattr(self.host, "_transcription_state_lock", None)
+        if lock is not None:
+            lock.acquire()
+        try:
+            if not had_provisional and self.host.is_transcription_busy():
+                return False
+            with cmd.lock:
+                if not cmd.enabled or not cmd.assistant.enabled:
+                    if cmd.busy():
+                        return False
+                    if not cmd.enabled:
+                        cmd.configure(True, True, True, cmd.key)
+                    cmd.assistant.enabled = True
+                    provider = getattr(cmd, "task_provider", "") or ""
+                    openai_ready = bool(getattr(cmd, "openai_tasks_ready", lambda: False)())
+                    if not provider and openai_ready and hasattr(cmd, "set_task_provider"):
+                        try:
+                            cmd.set_task_provider("openai")
+                            provider = "openai"
+                        except Exception:
+                            pass
+                    if (provider == "openai" and openai_ready) or cmd.planner or cmd.decision.enabled:
+                        cmd.assistant.tasks = True
+                cmd.agent_bar_toggle_seq = getattr(cmd, "agent_bar_toggle_seq", 0) + 1
+        finally:
+            if lock is not None:
+                lock.release()
+        self._changed()
+        return True
+
+    def command_edge(self, key, down):
+        """Called only for physical Windows command/Agent Bar hotkeys, before normal dispatch."""
+        cmd = self.commands
+        if not cmd:
             return False
         with self.lock:
+            if key == self._agent_bar_down:
+                if not down:
+                    self._agent_bar_down = None
+                return True
+            agent_hotkey = self._agent_bar_hotkey()
+            is_agent_hotkey = bool(agent_hotkey and key == agent_hotkey and (
+                agent_hotkey in ("ctrl+space", "alt+space") or not cmd.enabled or key != cmd.key
+            ))
+            if is_agent_hotkey:
+                if not down:
+                    return False
+                if self._trigger_agent_bar_toggle():
+                    self._agent_bar_down = key
+                    return True
+                return False
+            if not (cmd.enabled or self._command_down):
+                return False
             if key == self._command_down:
                 if not down:
                     self._command_down = None
@@ -194,7 +266,8 @@ class DesktopDictationController:
                     self._await_release.add(name)
                 return
             if self.commands and self.commands.enabled:
-                self.commands.cancel()
+                if name == "esc" or self.commands.busy() or not getattr(self.commands, "dock_input_focused", False):
+                    self.commands.cancel()
             self.host._observe_pynput_press(key)
             actions = self.gestures.press(name, mode=self._mode())
             if self.busy():
@@ -285,7 +358,13 @@ class DesktopDictationController:
 
     def _click(self, x, y, button, pressed):
         if not self._closed and pressed and self.commands and self.commands.enabled:
-            self.commands.mouse(x, y, getattr(button, "name", "") == "left")
+            in_dock = False
+            dock_rect = getattr(self.commands, "dock_rect", None)
+            if dock_rect and not self.commands.busy() and getattr(button, "name", "") == "left":
+                a, b, w, h = dock_rect
+                in_dock = a <= x < a + w and b <= y < b + h
+            if not in_dock:
+                self.commands.mouse(x, y, getattr(button, "name", "") == "left")
         if not self._closed and pressed and self.busy():
             self.session.physical_edit()
 
@@ -497,6 +576,7 @@ class DesktopDictationController:
             if self.commands:
                 self.commands.cancel()
             self._command_down = None
+            self._agent_bar_down = None
             self.gestures.reset()
             self._await_release.clear()
             self.pending_start = None

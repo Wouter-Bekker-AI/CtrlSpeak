@@ -207,8 +207,14 @@ def inventory(active):
             target = active
         else:
             exe = get_window_process_name(hwnd)
-            app = win.BROWSER_APPS.get(exe) or {"winword.exe": "Word", "explorer.exe": "File Explorer",
-                  "powerpnt.exe": "PowerPoint", "code.exe": "Visual Studio Code"}.get(exe, exe.removesuffix(".exe"))
+            if exe == "applicationframehost.exe":
+                low = title.casefold()
+                app = "Calculator" if "calculator" in low else "Settings" if "settings" in low else title
+            else:
+                app = win.BROWSER_APPS.get(exe) or {"winword.exe": "Word", "explorer.exe": "File Explorer",
+                      "powerpnt.exe": "PowerPoint", "excel.exe": "Excel", "notepad.exe": "Notepad",
+                      "calculatorapp.exe": "Calculator", "code.exe": "Visual Studio Code"}.get(
+                          exe, exe.removesuffix(".exe"))
             target = Target(hwnd, pid.value, 0, app or "Application")
         result.append(Window(target, title, screen, bool(u.IsIconic(handle))))
         return True
@@ -254,6 +260,29 @@ def validate(row):
     return sorted(screens.values(), key=lambda d: d.number)
 
 
+def _force_foreground(u, hwnd):
+    """Fallback when Windows' foreground lock prevents bare SetForegroundWindow."""
+    try:
+        kernel = ctypes.windll.kernel32
+        cur_tid = kernel.GetCurrentThreadId()
+        fg = u.GetForegroundWindow()
+        fg_tid = u.GetWindowThreadProcessId(w.HWND(fg), None) if fg else 0
+        target_tid = u.GetWindowThreadProcessId(hwnd, None)
+        attached_fg = bool(fg_tid and fg_tid != cur_tid and u.AttachThreadInput(cur_tid, fg_tid, True))
+        attached_target = bool(target_tid and target_tid not in (cur_tid, fg_tid)
+                               and u.AttachThreadInput(cur_tid, target_tid, True))
+        try:
+            u.BringWindowToTop(hwnd)
+            u.SetForegroundWindow(hwnd)
+        finally:
+            if attached_target:
+                u.AttachThreadInput(cur_tid, target_tid, False)
+            if attached_fg:
+                u.AttachThreadInput(cur_tid, fg_tid, False)
+    except (AttributeError, OSError):
+        pass
+
+
 def operate(row, task, valid, begin, foreground):
     """Recheck identity before any focus change and observe the requested result."""
     screens = validate(row)
@@ -291,7 +320,8 @@ def operate(row, task, valid, begin, foreground):
             show(9, lambda: not minimized())
         if not focused():
             check()
-            u.SetForegroundWindow(hwnd)
+            if not u.SetForegroundWindow(hwnd):
+                _force_foreground(u, hwnd)
             _wait(focused, valid)
         return "Verified · Window focused"
     if task.action not in ("move", "restore", "resize"):

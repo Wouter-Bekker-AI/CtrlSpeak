@@ -683,3 +683,39 @@ def test_ordinary_description_can_reach_decision_without_find_or_assist(rig, mon
     rig.text = "Make the text bigger"
     rig.speak()
     assert rig.calls == [options[1].center] and "Decision 2" in c.history[0]["route"]
+
+
+def test_commands_task_provider_snapshot_persist_and_600_char_run_text(rig, monkeypatch):
+    from utils import config_paths, credential_store
+
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+    c.assistant.enabled = True
+    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: "sk-synthetic-cmd-key")
+    monkeypatch.setattr("utils.transcription_backend.get_session_openai_api_key", lambda: None)
+
+    c.set_task_provider("openai", "gpt-6.3-astra", persist=True)
+    snap = c.snapshot()
+    assert snap["taskProvider"] == "openai"
+    assert snap["taskModel"] == "gpt-6.3-astra"
+    assert snap["taskModels"] == ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
+    assert snap["openaiTasksReady"] is True
+    assert snap["step"] == 0 and snap["maxSteps"] == 24
+    assert "sk-synthetic-cmd-key" not in repr(snap)
+    assert config_paths.load_settings()["task_provider"] == "openai"
+    assert config_paths.load_settings()["task_model"] == "gpt-6.3-astra"
+
+    with pytest.raises(ValueError):
+        c.set_task_provider("bogus")
+    with pytest.raises(ValueError):
+        c.set_task_provider("openai", "bogus-model")
+
+    # run_text accepts rich task goals up to 600 chars and rejects >600 chars
+    received = []
+    monkeypatch.setattr(c, "propose", lambda req, text: received.append(text) or c._finish(req, "Done"))
+    rich_goal = "Open Chrome, research Voyager 1 launch date, then summarize in Notepad: " + ("a" * 500)
+    assert 260 < len(rich_goal) <= 600
+    assert c.run_text(rich_goal) is True
+    c.worker.join(2)
+    assert received == [rich_goal]
+    assert c.run_text("z" * 601) is False

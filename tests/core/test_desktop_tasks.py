@@ -362,3 +362,511 @@ def test_common_windows_shortcuts_parse_and_dispatch(rig, monkeypatch, shortcut,
     rig.run()
     assert rig.actions == [expected_vks]
     assert rig.cmd.task_detail == "Copied"
+
+
+def test_openai_responses_planner_schema_store_false_and_no_secret_leak(monkeypatch):
+    from utils import credential_store, task_openai
+
+    secret = "sk-synthetic-openai-test-key-01514"
+    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: secret)
+    assert task_openai.resolve_openai_key() == secret
+    assert task_openai.normalize_model("gpt-6.2-sol") == "gpt-6.2-sol"
+    assert task_openai.normalize_model("gpt-6.3-astra") == "gpt-6.3-astra"
+    assert task_openai.normalize_model("unknown-model") == task_openai.DEFAULT_OPENAI_TASK_MODEL
+
+    sent = []
+
+    def poster(key, body):
+        sent.append((key, json.loads(body.decode("utf-8"))))
+        return {
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": json.dumps(answer("click 500 500")),
+                        }
+                    ],
+                }
+            ],
+        }
+
+    frame = Image.new("RGB", (320, 180), "white")
+    result = task_openai.next_action(secret, "gpt-6.1-terra", '{"goal":"test"}', frame, lambda: True, poster=poster)
+    assert result == answer("click 500 500")
+    assert len(sent) == 1
+    used_key, payload = sent[0]
+    assert used_key == secret
+    assert payload["model"] == "gpt-6.1-terra"
+    assert payload["store"] is False
+    assert payload["text"]["format"]["strict"] is True
+    assert payload["text"]["format"]["type"] == "json_schema"
+    content = payload["input"][0]["content"]
+    assert content[0]["type"] == "input_text"
+    assert content[1]["type"] == "input_image"
+    assert content[1]["image_url"].startswith("data:image/jpeg;base64,")
+    assert secret not in json.dumps(payload)
+
+
+def test_dual_monitor_mapping_overhang_and_dead_zone_rejection(monkeypatch):
+    # Display 1: 2560x1440 at (0, 0); Display 2: 1920x1080 at (2560, 0)
+    # Virtual desktop: (0, 0, 4480, 1440); dead zone: x >= 2560 and y >= 1080
+    def on_monitor(x, y):
+        return (0 <= x < 2560 and 0 <= y < 1440) or (2560 <= x < 4480 and 0 <= y < 1080)
+
+    monkeypatch.setattr(win, "point_on_monitor", on_monitor)
+    raw = Image.new("RGB", (4480, 1440), "white")
+    scaled = desk.downscale(raw, 2048)
+    desktop_box = (0, 0, 4480, 1440)
+    table, hits, lines = desk.table_for(1, desktop_box, [], "Dual monitor test")
+    view = desk.View(
+        TARGET, desktop_box, table, hits,
+        dict(app="Chrome", controls=lines, image_size=list(scaled.size), zoomed=False),
+        scaled, (), scope="desktop", raw_image=raw, raw_bounds=desktop_box,
+    )
+
+    # Display 1 interior point
+    c1 = tasks.parse_action(answer("click 250 500"), view)
+    px1, py1 = view.pixel(c1.args["x"], c1.args["y"])
+    assert 0 <= px1 < 2560 and 0 <= py1 < 1440
+
+    # Display 2 interior point (x in 2560..4480, y in 0..1080)
+    c2 = tasks.parse_action(answer("click 750 400"), view)
+    px2, py2 = view.pixel(c2.args["x"], c2.args["y"])
+    assert 2560 <= px2 < 4480 and 0 <= py2 < 1080
+
+    # Overhanging seam around x=2533 (Display 1 edge) and x=2600 (Display 2 edge)
+    seam_left = tasks.parse_action(answer("click 565 300"), view)
+    assert 2500 <= view.pixel(seam_left.args["x"], seam_left.args["y"])[0] < 2560
+    seam_right = tasks.parse_action(answer("click 585 300"), view)
+    assert 2560 <= view.pixel(seam_right.args["x"], seam_right.args["y"])[0] < 2660
+
+    # Dead zone: x >= 2560 and y >= 1080 must reject cleanly
+    dead = tasks.parse_action(answer("click 800 900"), view)
+    with pytest.raises(Unavailable, match="outside your monitors"):
+        view.pixel(dead.args["x"], dead.args["y"])
+
+
+def test_password_manager_blackout_and_sensitive_redaction(monkeypatch):
+    from utils import desktop_windows as dw, screen_vision
+
+    disp = dw.Display(1, (0, 0, 2560, 1400), True)
+    vault_row = dw.Window(desktop.Target(90, 91, 0, "Bitwarden"), "Bitwarden Vault", disp, False)
+    notes_row = dw.Window(desktop.Target(92, 93, 0, "Notepad"), "Notes - Notepad", disp, False)
+    min_row = dw.Window(desktop.Target(94, 95, 0, "1Password"), "1Password", disp, True)
+
+    monkeypatch.setattr(win, "virtual_screen", lambda: (0, 0, 400, 300))
+    monkeypatch.setattr(win, "bounds", lambda t: (40, 50, 200, 180) if t.hwnd == 90 else (0, 0, 100, 100))
+    monkeypatch.setattr(screen_vision, "capture", lambda box: Image.new("RGB", (box[2] - box[0], box[3] - box[1]), (255, 255, 255)))
+
+    boxes = screen_vision.sensitive_boxes([vault_row, notes_row, min_row])
+    assert boxes == [(40, 50, 200, 180)]
+    img, box = screen_vision.capture_desktop([vault_row, notes_row, min_row])
+    assert box == (0, 0, 400, 300)
+    assert img.getpixel((100, 100)) == (18, 22, 30)  # blacked out
+    assert img.getpixel((10, 10)) == (255, 255, 255)  # untouched ordinary desktop
+
+
+def test_inspect_zoom_1to1_crop_and_coordinate_mapping(monkeypatch):
+    from utils import screen_vision
+
+    raw = Image.new("RGB", (4480, 1440), "white")
+    raw.paste((220, 30, 30), (3000, 400, 3040, 440))
+    desktop_box = (0, 0, 4480, 1440)
+    crop, zoom_box = screen_vision.crop_zoom(raw, desktop_box, (2950, 350, 3150, 550))
+    assert zoom_box[2] - zoom_box[0] >= 480 and zoom_box[3] - zoom_box[1] >= 320
+    assert crop.size == (zoom_box[2] - zoom_box[0], zoom_box[3] - zoom_box[1])
+
+    monkeypatch.setattr(win, "point_on_monitor", lambda x, y: True)
+    table, hits, lines = desk.table_for(2, zoom_box, [], "Click red icon")
+    zoom_view = desk.View(
+        TARGET, zoom_box, table, hits,
+        dict(app="Chrome", controls=lines, image_size=list(crop.size), zoomed=True, zoom_box=list(zoom_box)),
+        crop, (), scope="zoom", raw_image=raw, raw_bounds=desktop_box,
+    )
+    click_cmd = tasks.parse_action(answer("click 500 500"), zoom_view)
+    px, py = zoom_view.pixel(click_cmd.args["x"], click_cmd.args["y"])
+    assert abs(px - 3050) <= 5 and abs(py - 450) <= 5
+
+
+def test_autonomous_risk_gate_pauses_only_high_consequence_actions():
+    view = screen(1, "Save", "Accept all", "Close", "Subscribe to newsletter", "Pay Now", "Delete Account", "Sign in", "Start subscription")
+    by_name = {h.name: (k, h) for k, h in view.hits.items()}
+
+    # Harmless actions (including newsletter checkboxes) run autonomously in Skydive mode
+    for label in ("Save", "Accept all", "Close", "Subscribe to newsletter"):
+        cid, hit = by_name[label]
+        cmd = tasks.parse_action(answer(f"click #{cid}"), view)
+        assert not tasks.review_needed(cmd, "Save the document", hit, None, autonomous=True)
+
+    open_cmd = tasks.parse_action(answer('open "Notepad"'), view)
+    assert not tasks.review_needed(open_cmd, "Open Notepad", None, None, autonomous=True)
+
+    win_cmd = tasks.parse_action(answer('window "Move Notepad to screen 2"'), view)
+    assert not tasks.review_needed(win_cmd, "Move Notepad to screen 2", None, None, autonomous=True)
+
+    img_view = screen(2, "Search", image=Image.new("RGB", (600, 400), "white"))
+    vis_click = tasks.parse_action(answer("click 400 300"), img_view)
+    assert not tasks.review_needed(vis_click, "Click button", None, None, autonomous=True)
+
+    safe_type = tasks.parse_action(answer('type "Hello world\\nLine two"'), img_view)
+    assert not tasks.review_needed(safe_type, "Write a note", None, None, autonomous=True)
+
+    # High-consequence actions (payments, paid subscriptions, deletions, credentials) ALWAYS pause
+    for label in ("Pay Now", "Delete Account", "Sign in", "Start subscription"):
+        cid, hit = by_name[label]
+        cmd = tasks.parse_action(answer(f"click #{cid}"), view)
+        assert tasks.review_needed(cmd, "Do task", hit, None, autonomous=True)
+
+    secret_type = tasks.parse_action(answer('type "my password is 123"'), img_view)
+    assert tasks.review_needed(secret_type, "Enter form", None, None, autonomous=True)
+
+    del_press = tasks.parse_action(answer("press del"), view)
+    assert tasks.review_needed(del_press, "Delete the selected files", None, None, autonomous=True)
+    assert not tasks.review_needed(del_press, "Edit draft text", None, None, autonomous=True)
+
+
+def test_multiline_typing_browser_vs_notepad_and_chrome_inner_focus(monkeypatch):
+    import utils.windows_input as windows_input
+
+    sent_chunks = []
+    sent_keys = []
+    monkeypatch.setattr(windows_input, "send_unicode_input",
+                        lambda text, **kw: sent_chunks.append((text, kw)) or True)
+    monkeypatch.setattr(windows_input, "get_class_name", lambda hwnd: "Chrome_WidgetWin_1" if hwnd == 1 else "Notepad")
+    monkeypatch.setattr(windows_input, "get_focused_control", lambda: 555)
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: sent_keys.append(keys))
+    monkeypatch.setattr(win, "protect", lambda *_: None)
+    monkeypatch.setattr(win, "cursor", lambda: (100, 100))
+
+    chrome = desktop.Target(1, 10, 11, "Chrome")
+    notepad = desktop.Target(2, 20, 21, "Notepad")
+
+    # Chrome multiline uses Shift+Enter between lines
+    monkeypatch.setattr(desktop, "foreground", lambda: chrome)
+    assert desk.type_focused("Line 1\nLine 2\nLine 3", lambda: True, lambda p: None) == "Text sent to focused field"
+    assert [c[0] for c in sent_chunks] == ["Line 1", "Line 2", "Line 3"]
+    assert sent_keys == [(16, 13), (16, 13)]
+
+    # Notepad multiline uses Enter between lines and accepts up to 2000 chars
+    sent_chunks.clear()
+    sent_keys.clear()
+    monkeypatch.setattr(desktop, "foreground", lambda: notepad)
+    long_text = ("a" * 900) + "\n" + ("b" * 900)
+    assert desk.type_focused(long_text, lambda: True, lambda p: None) == "Text sent to focused field"
+    assert len(sent_chunks) == 2 and sent_keys == [(13,)]
+
+    with pytest.raises(Unavailable, match="2000"):
+        desk.type_focused("x" * 2001, lambda: True, lambda p: None)
+
+    # Chrome inner-focus resilience in fill(): clicking container focuses inner edit node
+    hit = Hit(chrome, "edit", "Search", (10, 10, 100, 30), "outer-id", raw_name="Search")
+    monkeypatch.setattr(desktop, "foreground", lambda: chrome)
+    monkeypatch.setattr(win, "dispatch", lambda *a: "Click sent")
+    monkeypatch.setattr(desk, "focused", lambda target: ("inner-child-id", "document"))
+    assert desk.fill(hit, "hello", lambda: True, lambda p: None) == "Text sent to selected field"
+
+
+def test_multi_window_open_builtin_apps_and_window_arrangement(monkeypatch):
+    from utils import desktop_windows as dw
+
+    d1 = dw.Display(1, (0, 0, 2560, 1400), True)
+    d2 = dw.Display(2, (2560, 0, 4480, 1040), False)
+    n1 = dw.Window(desktop.Target(10, 100, 0, "Notepad"), "SourceNotes - Notepad", d1, False)
+    n2 = dw.Window(desktop.Target(20, 200, 0, "Notepad"), "DestNotes - Notepad", d2, False)
+
+    # Title match picks exact window
+    assert desk._choose_matching_window([n1, n2], n1.target, "DestNotes") is n2
+    # Generic app match while n1 is already active cycles to n2
+    assert desk._choose_matching_window([n1, n2], n1.target, "Notepad") is n2
+    # Generic app match from another app picks topmost visible (n1)
+    assert desk._choose_matching_window([n1, n2], TARGET, "Notepad") is n1
+
+    # Terminals/IDEs allowed; password managers/regedit still blocked
+    assert not desk.BLOCKED.search("powershell")
+    assert not desk.BLOCKED.search("Windows Terminal")
+    assert not desk.BLOCKED.search("Visual Studio Code")
+    for blocked in ("1Password", "Bitwarden", "KeePassXC", "regedit", "Credential Manager"):
+        assert desk.BLOCKED.search(blocked)
+
+    # Built-in apps resolution
+    assert desk._builtin_exe("settings") == "ms-settings:"
+
+    # Window arrangement via window "..." action
+    operated = []
+    monkeypatch.setattr(dw, "inventory", lambda active: ([n1, n2], [d1, d2]))
+    monkeypatch.setattr(dw, "operate", lambda row, task, valid, begin, fg: operated.append((row, task)) or "Verified · Moved to screen 2")
+    view = screen(1, "Text")
+    cmd = tasks.parse_action(answer('window "Move SourceNotes to screen 2"'), view)
+    assert cmd.verb == "window" and cmd.args["task"].action == "move" and cmd.args["task"].destination == "2"
+    res = desk.arrange_window(view, cmd.args["task"], lambda: True, lambda: True)
+    assert res == "Verified · Moved to screen 2"
+    assert operated[0][0] is n1
+
+
+def _openai_rig(monkeypatch, tmp_path, *, screens, replies):
+    app = SimpleNamespace(settings={}, client_enabled=True, _transcription_state_lock=threading.RLock(),
+                          is_transcription_busy=lambda: False)
+    live = SimpleNamespace(target=TARGET, actions=[], replies=list(replies), screens=list(screens), contexts=[])
+    cmd = live.cmd = Commands(app, SimpleNamespace(foreground=lambda: live.target))
+    cmd.decision = command_ai.Decision(command_ai.Usage(tmp_path / "usage.sqlite"))
+    cmd.configure(True, True, True, "f8")
+    cmd.openai_key = "sk-synthetic-test-key"
+    cmd.set_task_provider("openai", "gpt-6.1-terra")
+    cmd.assistant.enabled = cmd.assistant.tasks = True
+
+    def observe(sequence, target, goal, share_image, valid, **options):
+        assert valid() and share_image and options.get("full_desktop") is True
+        return live.screens.pop(0) if len(live.screens) > 1 else live.screens[0]
+
+    def openai_next(key, model, context, frame, valid, **kw):
+        assert key == "sk-synthetic-test-key" and model == "gpt-6.1-terra"
+        live.contexts.append(json.loads(context))
+        return live.replies.pop(0)
+
+    def settle(self, cmd_obj, view):
+        self.job.changing_window = False
+        self.job.delivered = None
+        return self.observe()
+
+    monkeypatch.setattr(desk, "observe", observe)
+    monkeypatch.setattr(tasks.Runner, "settle", settle)
+    monkeypatch.setattr(task_model.task_openai, "next_action", openai_next)
+    monkeypatch.setattr(win, "protect", lambda *_: None)
+    monkeypatch.setattr(win, "point_on_monitor", lambda x, y: (0 <= x < 2560 and 0 <= y < 1440) or (2560 <= x < 4480 and 0 <= y < 1080))
+    monkeypatch.setattr(win, "window_at", lambda pt: (TARGET.hwnd, TARGET.pid, "Chrome", "Chrome"))
+
+    def run(goal="Copy value and finish"):
+        assert cmd.run_text(goal)
+        cmd.worker.join(4)
+        assert not cmd.busy(), cmd.message
+
+    live.run = run
+    return live
+
+
+def _desktop_view(n, color="white", label="Ready", target=TARGET):
+    raw = Image.new("RGB", (4480, 1440), color)
+    img = desk.downscale(raw, 2048)
+    box = (0, 0, 4480, 1440)
+    rows = [Hit(target, "button", label, (100, 100, 80, 28), str(n), raw_name=label)]
+    table, hits, lines = desk.table_for(n, box, rows, "test")
+    prompt = dict(app=target.app, controls=lines, image_size=list(img.size), zoomed=False,
+                  open_windows=[dict(app=target.app, title=label, screen=1, minimized=False, active=True)])
+    return desk.View(target, box, table, hits, prompt, img, (), scope="desktop",
+                     raw_image=raw, raw_bounds=box, target_bounds=(50, 50, 500, 400))
+
+
+def test_clipboard_sequence_verification_and_unchanged_screen_completion(monkeypatch, tmp_path):
+    seq = iter([10, 11])
+    monkeypatch.setattr(desk, "clipboard_sequence", lambda: next(seq))
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: None)
+    monkeypatch.setattr(tasks.time, "sleep", lambda _: None)
+
+    v1 = _desktop_view(1, color="white", label="Source")
+    v2 = _desktop_view(2, color="white", label="Source")  # Pixels identical after Ctrl+C!
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, v2],
+        replies=[answer("press ctrl+c"), answer('done "Clipboard updated"')],
+    )
+    live.run("Copy the selected text")
+    assert "OpenAI (gpt-6.1-terra) reports completion" in live.cmd.message
+    assert live.contexts[-1]["previous_steps"][0]["observed"] == "Verified · Clipboard updated"
+
+
+def test_recoverable_error_self_correction_and_dead_zone_recovery(monkeypatch, tmp_path):
+    v1 = _desktop_view(1, color="white", label="Start")
+    v2 = _desktop_view(2, color="black", label="DoneLabel")
+    clicked = []
+    monkeypatch.setattr(win, "click_point", lambda pt, valid, arrived, g: clicked.append(pt) or arrived(pt) or "Click sent")
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (box[2] - box[0], box[3] - box[1]), "white"))
+
+    # Turn 1 clicks dead zone (800, 900 -> x>=2560, y>=1080), recovers cleanly without crashing,
+    # Turn 2 clicks valid Display 1 point (250, 400), Turn 3 finishes!
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, v1, v2],
+        replies=[answer("click 800 900"), answer("click 250 400"), answer('done "DoneLabel"')],
+    )
+    live.run("Task: click the button")
+    assert len(clicked) == 1 and clicked[0][0] < 2560
+    assert "Error (no input sent)" in live.contexts[1]["previous_steps"][0]["observed"]
+    assert "reports completion" in live.cmd.message
+
+
+def test_coordinate_jitter_loop_guard_stops_repeated_clicks_without_progress(monkeypatch, tmp_path):
+    v = _desktop_view(1, color="white", label="Stuck")
+    clicked = []
+    monkeypatch.setattr(win, "click_point", lambda pt, valid, arrived, g: clicked.append(pt) or arrived(pt) or "Click sent")
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (box[2] - box[0], box[3] - box[1]), "white"))
+
+    # Three clicks within 24px of each other on unchanged screen trigger loop guard on 3rd click
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v, v, v, v, v, v],
+        replies=[answer("click 250 400"), answer("click 252 403"), answer("click 248 398")],
+    )
+    live.run("Task: click stuck control")
+    assert len(clicked) == 2
+    assert "Repeated click without progress" in live.cmd.message
+
+
+def test_openai_runner_window_management_and_autonomous_risk_pause(monkeypatch, tmp_path):
+    import time
+
+    # 1. Window move completes autonomously without pausing for review
+    arranged = []
+    monkeypatch.setattr(desk, "arrange_window", lambda view, task, valid, begin: arranged.append(task) or "Verified · Moved to screen 2")
+    v1 = _desktop_view(1, color="white", label="Notes")
+    v2 = _desktop_view(2, color="black", label="Notes")
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, v2],
+        replies=[answer('window "Move Notepad to screen 2"'), answer('done "Moved to screen 2"')],
+    )
+    live.run("Task: move Notepad to screen 2")
+    assert len(arranged) == 1 and arranged[0].action == "move" and arranged[0].destination == "2"
+    assert "reports completion" in live.cmd.message
+
+    # 2. High-consequence "Pay Now" button pauses in review phase until approved/cancelled
+    pay_view = _desktop_view(1, color="white", label="Pay Now")
+    live2 = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[pay_view],
+        replies=[answer("click #1")],
+    )
+    dispatched = []
+    monkeypatch.setattr(win, "dispatch", lambda hit, *a: dispatched.append(hit.name) or "Click sent")
+    assert live2.cmd.run_text("Task: buy the item")
+    deadline = time.monotonic() + 2.0
+    while live2.cmd.phase != "review" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert live2.cmd.phase == "review" and not dispatched
+    live2.cmd.cancel()
+    live2.cmd.worker.join(2)
+    assert not live2.cmd.busy() and not dispatched
+
+
+def test_dual_monitor_small_active_window_change_detected_and_native_crop_ocr(monkeypatch):
+    raw_a = Image.new("RGB", (4480, 1440), "white")
+    raw_b = raw_a.copy()
+    # Small 35x20 edit inside a 320x480 Calculator window on a huge 4480x1440 desktop
+    raw_b.paste((0, 0, 0), (120, 120, 155, 140))
+    box = (0, 0, 4480, 1440)
+    win_box = (80, 80, 400, 560)
+    img_a = desk.downscale(raw_a, 2048)
+    img_b = desk.downscale(raw_b, 2048)
+    table, hits, lines = desk.table_for(1, box, [], "calc")
+    va = desk.View(TARGET, box, table, hits, dict(app="Calculator", controls=lines, image_size=list(img_a.size)),
+                   img_a, (), scope="desktop", raw_image=raw_a, raw_bounds=box, target_bounds=win_box)
+    vb = desk.View(TARGET, box, table, hits, dict(app="Calculator", controls=lines, image_size=list(img_b.size)),
+                   img_b, (), scope="desktop", raw_image=raw_b, raw_bounds=box, target_bounds=win_box)
+    assert va.changed(vb)
+
+    seen_sizes = []
+
+    def fake_ocr(image):
+        seen_sizes.append(image.size)
+        return [[{"text": "611", "rect": [10, 10, 30, 20]}]]
+
+    monkeypatch.setattr(desk.screen_vision, "read_text", fake_ocr)
+    assert vb.corroborates("611")
+    assert seen_sizes == [(320, 480)]  # Used crisp 1:1 active-window crop, not blurry stitched frame!
+
+
+def test_open_builtin_app_ignores_unrelated_window_with_matching_title(monkeypatch):
+    from utils import desktop_windows as dw
+
+    d1 = dw.Display(1, (0, 0, 2560, 1400), True)
+    notepad = dw.Window(desktop.Target(10, 100, 0, "Notepad"), "settings_start.txt - Notepad", d1, False)
+    settings_win = dw.Window(desktop.Target(20, 200, 0, "Settings"), "Settings", d1, False)
+    view = screen(1, "Text")
+    view.windows = (notepad,)
+
+    launched = []
+    focused = []
+    monkeypatch.setattr(desk.os, "startfile", lambda target, op="open": launched.append((target, op)), raising=False)
+    monkeypatch.setattr(dw, "operate", lambda row, task, *a: focused.append(row) or "Verified · Window focused")
+
+    # With only "settings_start.txt - Notepad" open, open "Settings" must launch ms-settings:, not focus Notepad
+    assert desk.open_target(view, "Settings", lambda: True, lambda: True) == "Requested app launch"
+    assert launched == [("ms-settings:", "open")] and not focused
+
+    # Once a real Settings window is open, open "Settings" focuses it cleanly
+    view.windows = (notepad, settings_win)
+    launched.clear()
+    assert desk.open_target(view, "Settings", lambda: True, lambda: True) == "Verified · Window focused"
+    assert focused == [settings_win] and not launched
+
+
+def test_protect_allows_default_input_desktop_during_transient_null_focus(monkeypatch):
+    # During ShowWindowAsync(9) restore, get_focused_control() can briefly return 0
+    # while the input desktop is still "default" and the target window is ordinary.
+    monkeypatch.setattr(win, "_default_input_desktop", lambda: True)
+    monkeypatch.setattr(win, "_ordinary_process", lambda pid: True)
+    fake_user = SimpleNamespace(
+        GetWindowThreadProcessId=lambda hwnd, ptr: setattr(ptr._obj, "value", 42) or 1,
+        IsWindowVisible=lambda hwnd: True,
+        IsIconic=lambda hwnd: True,
+    )
+    monkeypatch.setattr(win.ctypes, "windll", SimpleNamespace(user32=fake_user), raising=False)
+    monkeypatch.setattr("utils.dictation_integration.desktop_target", lambda: None)
+
+    target = desktop.Target(99, 42, 0, "File Explorer")
+    win.protect(target, allow_minimized=True)
+
+    # Still fails closed when active input desktop is not "default" (e.g. UAC/Winlogon)
+    monkeypatch.setattr(win, "_default_input_desktop", lambda: False)
+    with pytest.raises(Unavailable, match="ordinary Windows app"):
+        win.protect(target, allow_minimized=True)
+
+
+def test_autonomous_duplicate_el_type_self_corrects_without_resending(monkeypatch, tmp_path):
+    typed = []
+
+    def fake_fill(hit, text, valid, arrived):
+        typed.append((hit.name, text))
+        arrived(hit.center)
+        return "Text sent to selected field"
+
+    monkeypatch.setattr(desk, "fill", fake_fill)
+
+    def form_view(n, color="white", label="Full Name"):
+        raw = Image.new("RGB", (4480, 1440), color)
+        img = desk.downscale(raw, 2048)
+        box = (0, 0, 4480, 1440)
+        rows = [
+            Hit(TARGET, "edit", "Full Name", (100, 100, 200, 28), "field-name", raw_name="Full Name"),
+            Hit(TARGET, "edit", "Email", (100, 150, 200, 28), "field-email", raw_name="Email"),
+        ]
+        table, hits, lines = desk.table_for(n, box, rows, "Fill form")
+        prompt = dict(app=TARGET.app, controls=lines, image_size=list(img.size), zoomed=False,
+                      open_windows=[dict(app=TARGET.app, title=label, screen=1, minimized=False, active=True)])
+        return desk.View(TARGET, box, table, hits, prompt, img, (), scope="desktop",
+                         raw_image=raw, raw_bounds=box, target_bounds=(50, 50, 500, 400))
+
+    v1 = form_view(1, color="white", label="Form")
+    v2 = form_view(2, color="gray", label="Form")
+    v3 = form_view(3, color="black", label="Submitted")
+    name_id = next(k for k, h in v1.hits.items() if h.name == "Full Name")
+    email_id = next(k for k, h in v1.hits.items() if h.name == "Email")
+
+    # Turn 1 types Full Name; Turn 2 accidentally repeats Full Name -> zero input sent, self-corrects;
+    # Turn 3 types Email; Turn 4 finishes cleanly!
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, v2, v2, v3],
+        replies=[
+            answer(f'type #{name_id} "Elena Vance"'),
+            answer(f'type #{name_id} "Elena Vance"'),
+            answer(f'type #{email_id} "elena@example.com"'),
+            answer('done "Submitted"'),
+        ],
+    )
+    live.run("Task: fill out the form")
+    assert typed == [("Full Name", "Elena Vance"), ("Email", "elena@example.com")]
+    assert "Already performed that step earlier" in live.contexts[2]["previous_steps"][1]["observed"]
+    assert "reports completion" in live.cmd.message

@@ -9,14 +9,32 @@ from urllib.parse import urlsplit
 
 from utils import command_desktop, screen_vision, screen_windows as win, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
-from utils.freefall.commands import Command, PIXELS, model_space, parse_all
+from utils.freefall.commands import Command, NORM1000, PIXELS, model_space, parse_all
 from utils.screen_targets import Hit, Query
+from utils.window_intents import window_command
 
-LIMIT = 16
+LIMIT = 24
 RISK = re.compile(r"\b(send|post|share|commit|submit|upload|download|remove|delete|erase|pay|buy|"
                   r"publish|order|book|email|approve|cancel|log ?in|sign ?in|sign ?out|install|"
                   r"allow|accept|save|close|discard|run|apply|reset|transfer|subscribe)\b", re.I)
+# High-consequence risk gate for autonomous Skydive mode: pause ONLY on
+# payments/purchases, deletions/destructive actions, and credentials/logins.
+AUTONOMOUS_RISK = re.compile(
+    r"\b(pay|buy|purchase|checkout|place order|billing|credit card|cvv|wire transfer|"
+    r"paid subscription|start subscription|subscribe (?:now|to (?:pro|plus|premium|plan))|"
+    r"delete|erase|remove permanently|empty recycle|format|uninstall|destroy|wipe|purge|"
+    r"password|passcode|2fa|two[- ]factor|otp|secret key|api key|credential|sign ?in|log ?in)\b",
+    re.I,
+)
 SEARCH = re.compile(r"\b(search|find|look up|filter|lookup)\b", re.I)
+CLIPBOARD_KEYS = frozenset({("control", "c"), ("control", "x")})
+RECOVERABLE_ERRORS = (
+    "covered", "outside", "changed", "focus", "unique", "missing", "ambiguous",
+    "unsupported shortcut", "editable field", "declined", "matching",
+    "window command", "usable action", "https", "scroll", "zoom", "corroborate",
+)
+_SMART_QUOTES = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
+_WINDOW_LINE = re.compile(r'^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?window\s+"([^"\r\n]{1,200})"`?\s*$', re.I)
 
 
 def requested(text):
@@ -30,16 +48,26 @@ def requested(text):
 def parse_action(answer, view):
     image_size = view.prompt.get("image_size") or (None, None)
     line = answer["action"]
-    if not line.isprintable() or len(line) > 600:
+    if not line.isprintable() or len(line) > 2100:
         raise Unavailable("Expected one action. Task stopped.")
-    space = model_space(screen_vision.MODEL) if image_size[0] else PIXELS
+    cleaned = line.translate(_SMART_QUOTES).strip()
+    win_match = _WINDOW_LINE.fullmatch(cleaned)
+    if win_match:
+        spec = win_match.group(1).strip()
+        task = window_command(spec)
+        if not task:
+            raise Unavailable('Invalid window command. Use e.g. window "Move Notepad to screen 2".')
+        return Command("window", {"text": spec, "task": task}, f'window "{spec}"')
+    space = NORM1000 if image_size[0] else PIXELS
     parsed = parse_all(line, elements=view.table, width=image_size[0], height=image_size[1], space=space)
     cmd = parsed[0] if len(parsed) == 1 else None
-    if not isinstance(cmd, Command) or cmd.verb not in {
-            "open", "el_press", "el_focus", "el_type", "press", "click", "double", "point",
-            "scroll", "wait", "drag", "say", "done"}:
+    allowed = {
+        "open", "el_press", "el_focus", "el_type", "press", "click", "double", "point",
+        "scroll", "wait", "drag", "say", "done", "inspect", "type",
+    }
+    if not isinstance(cmd, Command) or cmd.verb not in allowed:
         raise Unavailable("No usable action on this screen. Task stopped.")
-    if cmd.verb in ("click", "double", "drag") and not image_size[0]:
+    if cmd.verb in ("click", "double", "drag", "inspect", "type") and not image_size[0]:
         raise Unavailable("A visual point needs a current image.")
     return cmd
 
@@ -50,7 +78,17 @@ def contains_words(goal, value):
     return bool(requested_words) and requested_words <= words
 
 
-def review_needed(cmd, goal, hit, previous):
+def review_needed(cmd, goal, hit, previous, *, autonomous=False):
+    if autonomous:
+        if hit and hit.role != "tabitem":
+            meta = " ".join((hit.name, hit.help, hit.automation))
+            if AUTONOMOUS_RISK.search(meta):
+                return True
+        if cmd.verb == "press" and tuple(cmd.args["keys"]) == ("forwarddelete",):
+            return bool(AUTONOMOUS_RISK.search(goal))
+        if cmd.verb in ("type", "el_type"):
+            return bool(AUTONOMOUS_RISK.search(cmd.args.get("text", "")))
+        return False
     if hit and (hit.needs_review or RISK.search(hit.name) or hit.anonymous):
         return True
     if cmd.verb == "open":
@@ -77,7 +115,7 @@ def review_needed(cmd, goal, hit, previous):
         return not contains_words(goal, cmd.args["text"]) or bool(RISK.search(goal))
     if cmd.verb == "press" and cmd.args["keys"] == ["return"]:
         return not (previous and SEARCH.search(goal))
-    return cmd.verb in ("click", "double", "drag", "point")
+    return cmd.verb in ("click", "double", "drag", "point", "window")
 
 
 class Runner:
@@ -88,14 +126,39 @@ class Runner:
         self.history = []
         self.recent = Counter()
         self.attempts = Counter()
+        self.recent_points = []
+        self.spatial_clicks = Counter()
+        self.verified_outcomes = []
         self.last_field = None
         self.last_changed = False
         self.mutations = 0
         self.seq = 0
         self.refreshes = 0
+        self.recoveries = 0
         self.ocr = False
-        self.route = "Helium" if commands.planner else "Gemini"
-        self.share_image = bool(not commands.planner and commands.assistant.vision)
+        self.zoom_box = None
+        provider = getattr(commands, "task_provider", "") or ""
+        if provider == "openai":
+            model = getattr(commands, "task_model", "gpt-6.1-terra") or "gpt-6.1-terra"
+            self.route = f"OpenAI ({model})"
+            self.share_image = True
+            self.full_desktop = True
+            self.autonomous = True
+        elif provider == "helium":
+            self.route = "Helium"
+            self.share_image = False
+            self.full_desktop = False
+            self.autonomous = False
+        elif provider == "gemini":
+            self.route = "Gemini"
+            self.share_image = bool(commands.assistant.vision)
+            self.full_desktop = False
+            self.autonomous = False
+        else:
+            self.route = "Helium" if commands.planner else "Gemini"
+            self.share_image = bool(not commands.planner and commands.assistant.vision)
+            self.full_desktop = False
+            self.autonomous = False
 
     def valid(self):
         return (self.c.assistant.tasks and self.c.assistant.enabled and self.c.actions
@@ -111,9 +174,15 @@ class Runner:
             self.c.rect = rect
 
     def observe(self):
-        self.stage("checking", "Inspecting the current window…")
+        self.stage("checking", "Inspecting your screens…" if self.full_desktop else "Inspecting the current window…")
         self.seq += 1
-        view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid, ocr=self.ocr)
+        zoom = self.zoom_box
+        self.zoom_box = None
+        if self.full_desktop:
+            view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid,
+                                ocr=self.ocr, full_desktop=True, zoom_box=zoom)
+        else:
+            view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid, ocr=self.ocr)
         self.ocr = False
         return view
 
@@ -157,17 +226,29 @@ class Runner:
     def settle(self, cmd, before):
         # Allow the action itself to change focus. Adopt only the new foreground,
         # and never keep the exception active during a model call.
+        is_browser = bool(before.target and before.target.app in win.BROWSER_APPS.values())
+        initial_wait = .30 if (self.autonomous and is_browser and cmd.verb in ("click", "double", "press")) else .18
         until = time.monotonic() + (3.5 if cmd.verb == "open" else .65)
+        opened_new = False
         while True:
-            if self.job.cancelled.wait(.18) or not self.valid():
+            if self.job.cancelled.wait(initial_wait) or not self.valid():
                 raise Unavailable("Task stopped.")
+            initial_wait = .18
             current = self.c.desktop.foreground()
             if current and (cmd.verb != "open" or not desk.same(current, before.target)):
+                opened_new = cmd.verb == "open" and not desk.same(current, before.target)
                 break
             if time.monotonic() >= until:
                 break
             if cmd.verb == "open" and current and desk.link(cmd.args["text"]) and time.monotonic() > until-2.7:
                 break
+        if opened_new:
+            # Give newly launched/switched windows (especially UWP XAML apps) time to finish first-paint.
+            app_name = (getattr(current, "app", "") or "").casefold()
+            paint_wait = .45 if app_name in ("calculator", "settings") else .35
+            if self.job.cancelled.wait(paint_wait) or not self.valid():
+                raise Unavailable("Task stopped.")
+            current = self.c.desktop.foreground() or current
         with self.c.lock:
             self.job.delivered = None
             self.job.changing_window = False
@@ -186,11 +267,19 @@ class Runner:
             else:
                 view.check_pixels((cmd.args["x"], cmd.args["y"]))
                 x, y = view.pixel(cmd.args["x"], cmd.args["y"])
-            if not win.visible(view.target, (x, y)):
-                raise Unavailable("The visual target is covered.")
+            if view.scope == "window":
+                if not win.visible(view.target, (x, y)):
+                    raise Unavailable("The visual target is covered.")
+            else:
+                if not win.point_on_monitor(x, y):
+                    raise Unavailable("Point is outside connected monitors.")
+                owner = win.window_at((x, y))
+                if owner and (desk.BLOCKED.search(owner[2]) or desk.BLOCKED.search(owner[3])):
+                    raise Unavailable("Protected password manager window. Review required.")
             patch = screen_vision._patch((x, y))
+            source = "OpenAI" if self.full_desktop else "Gemini"
             return Hit(view.target, "region", "Visual target", (x-10, y-10, 20, 20),
-                       screen_vision.fingerprint(screen_vision.capture(patch)), "Gemini")
+                       screen_vision.fingerprint(screen_vision.capture(patch)), source)
         if cmd.verb == "point":
             query = Query(cmd.args["text"])
             options = win.locate(view.target, query, self.valid, scoped=True)
@@ -208,15 +297,19 @@ class Runner:
                 raise Unavailable("Task stopped.")
             self.ocr = True
             return "Waited and checked again"
-        if cmd.verb != "open" and (not view.target or desk.BLOCKED.search(view.target.app)):
+        if cmd.verb == "inspect":
+            self.zoom_box = view.desktop_rect(cmd.args["x"], cmd.args["y"], cmd.args["w"], cmd.args["h"])
+            return "Zoomed into requested region"
+        allow_cross_window = view.scope in ("desktop", "zoom") and cmd.verb in ("click", "double", "drag", "scroll", "window")
+        if cmd.verb not in ("open", "window") and not allow_cross_window and (not view.target or desk.BLOCKED.search(view.target.app)):
             raise Unavailable("Choose an ordinary app for this task.")
         hit = self.target(view, cmd)
-        if (answer["review"] or review_needed(cmd, self.goal, hit, self.last_field)):
+        if (answer["review"] or review_needed(cmd, self.goal, hit, self.last_field, autonomous=self.autonomous)):
             detail = cmd.raw + (" · " + hit.caption if hit else "")
             if len(detail) > 220:
                 raise Unavailable("Review text too long. Try a shorter task.")
             self.review(detail, hit)
-        if not self.valid() or (view.target and not desk.same(self.c.desktop.foreground(), view.target)):
+        if not self.valid() or (not allow_cross_window and cmd.verb not in ("open", "window") and view.target and not desk.same(self.c.desktop.foreground(), view.target)):
             raise Unavailable("Window changed. Task stopped.")
         if hit:
             self.stage("aiming", hit.caption, rect=list(hit.rect))
@@ -226,7 +319,12 @@ class Runner:
         self.last_field = None
         if cmd.verb == "open":
             return desk.open_target(view, cmd.args["text"], self.valid, self.begin)
-        win.protect(view.target)
+        if cmd.verb == "window":
+            return desk.arrange_window(view, cmd.args["task"], self.valid, self.begin)
+        if cmd.verb == "type":
+            return desk.type_focused(cmd.args["text"], self.valid, self.arrived)
+        if not allow_cross_window:
+            win.protect(view.target)
         if cmd.verb == "el_focus" and hit.role not in ("edit", "combobox", "document"):
             raise Unavailable("Choose an editable field to focus.")
         if cmd.verb == "el_type":
@@ -234,30 +332,49 @@ class Runner:
             self.last_field = (hit.identity, hit.role)
             return result
         if cmd.verb == "press":
-            keys = desk.KEYS.get(tuple(cmd.args["keys"]))
+            combo = tuple(cmd.args["keys"])
+            keys = desk.KEYS.get(combo)
             if not keys:
                 raise Unavailable("Unsupported shortcut. Task stopped.")
-            focus = desk.focused(view.target)
-            if previous and previous != focus:
-                raise Unavailable("The input field changed. Task stopped.")
-            if not previous and view.target.focus != self.c.desktop.foreground().focus:
-                raise Unavailable("The focused control changed.")
-            was_focused = next(((h.identity, h.role) for h in view.hits.values() if h.focused), None)
-            if was_focused and was_focused != focus:
-                raise Unavailable("The focused control changed.")
-            command_desktop._send(keys, self.valid)
+            if not self.autonomous or previous:
+                focus = desk.focused(view.target)
+                if previous and previous != focus and focus[1] not in ("edit", "combobox", "document"):
+                    raise Unavailable("The input field changed. Task stopped.")
+                if not previous and view.target.focus != self.c.desktop.foreground().focus:
+                    raise Unavailable("The focused control changed.")
+                was_focused = next(((h.identity, h.role) for h in view.hits.values() if h.focused), None)
+                if was_focused and was_focused != focus and focus[1] not in ("edit", "combobox", "document"):
+                    raise Unavailable("The focused control changed.")
+            clip_before = desk.clipboard_sequence() if combo in CLIPBOARD_KEYS else None
             self.begin()
+            command_desktop._send(keys, self.valid)
+            if clip_before is not None:
+                for _ in range(5):
+                    time.sleep(.05)
+                    clip_after = desk.clipboard_sequence()
+                    if clip_after is not None and clip_after != clip_before:
+                        return "Verified · Clipboard updated"
+                return "Shortcut sent · Clipboard did not change (select text first)"
             return "Sent keyboard shortcut"
         if cmd.verb == "scroll":
-            if not cmd.args["dy"] or cmd.args["dx"]:
-                raise Unavailable("Choose a vertical scroll.")
+            dx, dy = cmd.args["dx"], cmd.args["dy"]
+            if (not dy and not dx) or (dx and dy):
+                raise Unavailable("Choose a vertical or horizontal scroll.")
             point = None
             if cmd.args["x"] or cmd.args["y"]:
                 point = view.pixel(cmd.args["x"], cmd.args["y"])
-            return win.scroll(view.target, "scroll down" if cmd.args["dy"] < 0 else "scroll up",
-                              self.valid, self.arrived, point=point, ticks=min(abs(cmd.args["dy"]), 8))
+            target_win = view.target
+            if allow_cross_window and point is not None:
+                owner = win.window_at(point)
+                if owner:
+                    target_win = command_desktop.Target(owner[0], owner[1], 0, owner[2])
+            if dy:
+                direction, ticks = ("scroll down" if dy < 0 else "scroll up"), min(abs(dy), 8)
+            else:
+                direction, ticks = ("scroll right" if dx > 0 else "scroll left"), min(abs(dx), 8)
+            return win.scroll(target_win, direction, self.valid, self.arrived, point=point, ticks=ticks)
         if cmd.verb == "drag":
-            if not win.unchanged(hit):
+            if view.scope == "window" and not win.unchanged(hit):
                 raise win.StaleTarget("The drag target moved.")
             return desk.drag(view, cmd.args, self.valid)
         gesture = "click"
@@ -267,12 +384,14 @@ class Runner:
             gesture = "right click"
         elif cmd.args.get("button", "left") != "left" or cmd.args.get("count", 1) > 2:
             raise Unavailable("Unsupported pointer gesture.")
+        if allow_cross_window and cmd.verb in ("click", "double"):
+            return win.click_point(hit.center, self.valid, self.arrived, gesture)
         return win.dispatch(hit, self.valid, self.arrived, gesture)
 
     def finish(self, status, detail=""):
         with self.c.lock:
             if self.c.request is self.job:
-                self.c.task_detail = " ".join(detail.split())[:160]
+                self.c.task_detail = " ".join(detail.split())[:240]
                 self.c._finish(self.job, status)
 
     def run(self):
@@ -288,12 +407,39 @@ class Runner:
         for turn in range(LIMIT+1):
             self.stage("checking", self.route + " · Deciding the next step…")
             answer = task_model.next_turn(self.c, self.goal, self.history, current, self.valid)
-            cmd = parse_action(answer, current)
+            try:
+                cmd = parse_action(answer, current)
+            except Unavailable as exc:
+                msg = str(exc).casefold()
+                if (not self.autonomous or self.recoveries >= 3 or not self.valid()
+                        or not any(token in msg for token in RECOVERABLE_ERRORS)):
+                    raise
+                self.recoveries += 1
+                self.history.append(dict(action=answer.get("action", ""), expected=answer.get("expect", ""),
+                                         observed=f"Invalid action (no input sent): {exc} Return one valid single-line action.",
+                                         screen_changed=False))
+                continue
             if cmd.verb == "say":
                 return self.finish("Task paused · More information needed", cmd.args["text"])
             if cmd.verb == "done":
                 evidence = cmd.args["text"].strip()
-                if (self.mutations and not self.last_changed) or not current.corroborates(evidence):
+                if ((self.mutations and not self.last_changed)
+                        or not current.corroborates(evidence, verified_outcomes=self.verified_outcomes)):
+                    if self.autonomous and self.recoveries < 3 and self.valid() and turn < LIMIT:
+                        self.recoveries += 1
+                        self.ocr = True
+                        after = self.observe()
+                        changed = current.changed(after)
+                        if changed:
+                            self.last_changed = True
+                        self.history.append(dict(
+                            action=cmd.as_written,
+                            expected=answer["expect"],
+                            observed="Could not corroborate done evidence on screen yet; inspect local_ocr/screen and either finish remaining work or quote exact visible text.",
+                            screen_changed=changed,
+                        ))
+                        current = after
+                        continue
                     return self.finish("Could not verify the final action. Check the app.")
                 unit = "action" if self.mutations == 1 else "actions"
                 return self.finish(f"{self.route} reports completion · {self.mutations} {unit}", evidence)
@@ -309,15 +455,39 @@ class Runner:
             signature = (identity, action)
             # Carets, spinners and unrelated animation can change the picture
             # without advancing a task. Never enter the same text twice.
-            maximum = 1 if cmd.verb == "el_type" else 6 if cmd.verb in ("scroll", "press") else 3
+            maximum = 1 if cmd.verb in ("el_type", "type") else 6 if cmd.verb in ("scroll", "press") else 3
             if (self.recent[signature] >= (2 if cmd.verb == "wait" else 1)
                     or self.attempts[signature] >= maximum):
+                if self.autonomous and self.recoveries < 3 and self.valid():
+                    self.recoveries += 1
+                    after = self.observe()
+                    self.history.append(dict(
+                        action=cmd.as_written,
+                        expected=answer["expect"],
+                        observed="Already performed that step earlier (no input sent). Look at the full desktop and proceed to the next uncompleted step.",
+                        screen_changed=False,
+                    ))
+                    current = after
+                    continue
                 return self.finish("Task stopped · Repeated step without progress")
+            if cmd.verb in ("click", "double") and current.image is not None:
+                pt = (current.scope, current.bounds, cmd.verb, cmd.args.get("button", "left"),
+                      cmd.args["x"], cmd.args["y"])
+                near_count = sum(1 for sc, bnd, v, btn, px, py in self.recent_points
+                                 if (sc, bnd, v, btn) == pt[:4] and max(abs(px - pt[4]), abs(py - pt[5])) <= 24)
+                cell = (current.scope, current.bounds, cmd.verb, cmd.args.get("button", "left"),
+                        cmd.args["x"] // 12, cmd.args["y"] // 12)
+                if near_count >= 2 or self.spatial_clicks[cell] >= 5:
+                    return self.finish("Task stopped · Repeated click without progress")
+                self.recent_points.append(pt)
+                self.spatial_clicks[cell] += 1
             self.recent[signature] += 1
             self.attempts[signature] += 1
             try:
                 result = self.act(current, cmd, answer)
             except win.StaleTarget:
+                with self.c.lock:
+                    self.job.changing_window = False
                 # An animated page moved the control before any click, text
                 # or drag was sent. Never replay a possibly delivered action.
                 if self.refreshes >= 2 or not self.valid():
@@ -330,15 +500,49 @@ class Runner:
                                          screen_changed=changed))
                 if changed:
                     self.recent.clear()
+                    self.recent_points.clear()
                     self.attempts[signature] -= 1
                 current = after
                 continue
-            if cmd.verb != "wait":
+            except Unavailable as exc:
+                with self.c.lock:
+                    self.job.changing_window = False
+                # In autonomous mode, recover cleanly from non-delivered local
+                # errors (such as a dead-zone point or unfocusable control) so
+                # the planner can choose a different strategy on the next turn.
+                msg = str(exc).casefold()
+                if (not self.autonomous or self.job.delivered is not None
+                        or self.recoveries >= 3 or not self.valid()
+                        or not any(token in msg for token in RECOVERABLE_ERRORS)):
+                    raise
+                self.recoveries += 1
+                after = self.observe()
+                self.history.append(dict(action=cmd.as_written, expected=answer["expect"],
+                                         observed=f"Error (no input sent): {exc} Try a different approach.",
+                                         screen_changed=False))
+                current = after
+                continue
+            if cmd.verb not in ("wait", "inspect"):
                 self.mutations += 1
+            if result.startswith("Verified · "):
+                self.verified_outcomes.append(result)
+            if cmd.verb == "inspect":
+                after = self.observe()
+                self.history.append(dict(action=cmd.as_written, expected=answer["expect"],
+                                         observed=result, screen_changed=True))
+                current = after
+                continue
             after = self.settle(cmd, current)
             changed = current.changed(after)
-            if changed:
+            if (self.autonomous and not changed and not result.startswith("Verified · ")
+                    and cmd.verb not in ("wait", "inspect") and self.valid()):
+                # One bounded late-settle re-observe for async page/app rendering.
+                if not self.job.cancelled.wait(.30) and self.valid():
+                    after = self.observe()
+                    changed = current.changed(after)
+            if changed or result.startswith("Verified · "):
                 self.recent.clear()
+                self.recent_points.clear()
             if cmd.verb != "wait" or changed:
                 self.last_changed = changed or result.startswith("Verified · ")
             self.history.append(dict(action=cmd.as_written, expected=answer["expect"], observed=result,

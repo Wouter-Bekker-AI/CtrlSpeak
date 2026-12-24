@@ -664,3 +664,94 @@ def test_helium_preference_write_failure_is_visible(remembered, monkeypatch):
     b.enablePlanner(False)
     assert b.state["heliumSaved"] and "Could not save" in b.state["googleStatus"]
     assert config_paths.settings["helium_cli_path"] == "installed/agy.exe"
+
+
+def test_openai_task_provider_settings_slots_and_no_key_leak(google, monkeypatch):
+    from utils import credential_store as store
+
+    b, values, _ = google
+    b.system.client_enabled = True
+    b.system.commands.host = SimpleNamespace(
+        settings=config_paths.settings,
+        client_enabled=True,
+        _transcription_state_lock=threading.RLock(),
+        is_transcription_busy=lambda: False,
+    )
+    b.system.commands.desktop = SimpleNamespace(foreground=lambda: None)
+    monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
+
+    # Vault has OpenAI key -> openaiTasksReady is True, secret never leaks into state or snapshot
+    values[store.OPENAI_CREDENTIAL_TARGET] = "sk-synthetic-vault-secret-01514"
+    b.setTaskProvider("openai")
+    b.setTaskModel("gpt-6.2-sol")
+    b.setAgentBarHotkey("alt+space")
+    b.setAssistantAutoEnable(True)
+
+    state = b.state
+    assert state["taskProvider"] == "openai"
+    assert state["taskModel"] == "gpt-6.2-sol"
+    assert state["taskModels"] == ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
+    assert state["openaiTasksReady"] is True
+    assert state["agentBarHotkey"] == "alt+space"
+    assert state["assistantAutoEnable"] is True
+    assert "sk-synthetic-vault-secret-01514" not in repr(state)
+    assert "sk-synthetic-vault-secret-01514" not in repr(b.system.commands.snapshot())
+
+    # Persisted cleanly to settings.json
+    reloaded = config_paths.load_settings()
+    assert reloaded["task_provider"] == "openai"
+    assert reloaded["task_model"] == "gpt-6.2-sol"
+    assert reloaded["agent_bar_hotkey"] == "alt+space"
+    assert reloaded["assistant_auto_enable"] is True
+
+    # setDesktopTasks(True) succeeds for task_provider=="openai" when Credential Manager has key
+    b.setAssistant(True)
+    b.setDesktopTasks(True)
+    assert b.state["commands"]["tasks"] is True
+
+    # Removing OpenAI key blocks setDesktopTasks(True) for openai provider
+    values.pop(store.OPENAI_CREDENTIAL_TARGET, None)
+    b.setDesktopTasks(False)
+    b.setDesktopTasks(True)
+    assert b.state["commands"]["tasks"] is False
+    assert b.state["openaiTasksReady"] is False
+
+    # Hotkey collision with dictation key is rejected
+    b._publish(primaryKeyId="f8", secondaryKeyId="ctrl_l")
+    b.setAgentBarHotkey("f8")
+    assert b.state["agentBarHotkey"] == "alt+space"
+    assert "different" in b.state["commandError"].lower()
+
+
+def test_run_agent_prompt_auto_arms_and_stop_agent_cancels(google, monkeypatch):
+    from utils import credential_store as store
+
+    b, values, _ = google
+    values[store.OPENAI_CREDENTIAL_TARGET] = "sk-synthetic-vault-secret-01514"
+    monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
+    b.system.client_enabled = True
+    b.system.commands.host = SimpleNamespace(
+        settings=config_paths.settings,
+        client_enabled=True,
+        _transcription_state_lock=threading.RLock(),
+        is_transcription_busy=lambda: False,
+    )
+    b.system.commands.desktop = SimpleNamespace(foreground=lambda: None)
+    b.setTaskProvider("openai")
+
+    started_texts = []
+    monkeypatch.setattr(b.system.commands, "run_text", lambda text: started_texts.append(text) or True)
+    long_prompt = "Open Chrome and compare " + ("x" * 400)
+    assert len(long_prompt) > 260
+    assert b.runAgentPrompt(long_prompt) is True
+    assert started_texts == [long_prompt]
+    assert b.system.commands.assistant.enabled is True
+    assert b.system.commands.assistant.tasks is True
+
+    # Over 600 chars rejected
+    assert b.runAgentPrompt("y" * 601) is False
+
+    cancelled = []
+    monkeypatch.setattr(b.system.commands, "cancel", lambda *a: cancelled.append(True) or True)
+    b.stopAgent()
+    assert cancelled == [True]

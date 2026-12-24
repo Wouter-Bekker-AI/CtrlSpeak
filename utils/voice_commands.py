@@ -7,7 +7,7 @@ from pathlib import Path
 import threading
 import time
 
-from utils import command_planner
+from utils import command_planner, config_paths, task_openai
 from utils.screen_assistant import ScreenAssistant
 from utils.command_ai import Decision, safe_goal
 from utils.command_intents import Intent, Unavailable, normalized, parse, recognize
@@ -17,6 +17,7 @@ from utils.command_workflows import Workflows, phrase, local_steps
 log = get_logger()
 KEYS = ("f8", "f9", "f10")
 TIMEOUT = 15.0
+TASK_LIMIT = 24
 
 
 @dataclass
@@ -65,6 +66,10 @@ class Commands:
         self.listen_after = self.level = 0.
         self.heard = self.task_detail = ''
         self.planner = ""
+        self.task_provider = ""
+        self.task_model = task_openai.DEFAULT_OPENAI_TASK_MODEL
+        self._openai_ready_cache = False
+        self._openai_ready_checked = 0.0
         self.enabled = self.actions = self.read = False
         self.key = "f8"
         self.serial = 0
@@ -120,15 +125,72 @@ class Commands:
             self.assistant.tasks = False
             self.planner = binary
 
+    def openai_tasks_ready(self, *, force: bool = False) -> bool:
+        """Check OpenAI API key availability without exposing or logging the secret."""
+        explicit = getattr(self, "openai_key", None)
+        if isinstance(explicit, str) and explicit.strip():
+            return True
+        now = time.monotonic()
+        if not force and (now - self._openai_ready_checked) < 1.0:
+            return self._openai_ready_cache
+        ready = bool(task_openai.resolve_openai_key(self))
+        self._openai_ready_cache = ready
+        self._openai_ready_checked = now
+        return ready
+
+    def _provider_ready(self, provider: str | None = None, *, force: bool = False) -> bool:
+        chosen = self.task_provider if provider is None else provider
+        if chosen == "openai":
+            return self.openai_tasks_ready(force=force)
+        if chosen == "helium":
+            return bool(self.planner)
+        if chosen == "gemini":
+            return bool(self.decision.enabled)
+        return bool(self.planner or self.decision.enabled)
+
+    def set_task_provider(self, provider: str, model: str | None = None, *, persist: bool = False):
+        provider = str(provider or "").strip().lower()
+        if provider not in config_paths.SUPPORTED_TASK_PROVIDERS:
+            raise ValueError("Choose openai, gemini, helium, or auto.")
+        if model is not None:
+            model = str(model).strip()
+            if model not in config_paths.SUPPORTED_TASK_MODELS:
+                raise ValueError("Choose a supported OpenAI task model.")
+        with self.lock:
+            if self.busy():
+                raise Unavailable("Finish the current request before changing the task engine.")
+            new_model = self.task_model if model is None else model
+            if persist:
+                with config_paths.settings_lock:
+                    old_provider = config_paths.settings.get("task_provider")
+                    old_model = config_paths.settings.get("task_model")
+                    config_paths.settings["task_provider"] = provider
+                    config_paths.settings["task_model"] = new_model
+                    if not config_paths.save_settings():
+                        config_paths.settings["task_provider"] = old_provider
+                        config_paths.settings["task_model"] = old_model
+                        raise Unavailable("Could not save task engine settings.")
+            self.task_provider = provider
+            self.task_model = new_model
+            self._openai_ready_checked = 0.0
+            if self.assistant.tasks and not self._provider_ready(provider, force=True):
+                self.assistant.tasks = False
+
     def snapshot(self):
         with self.lock:
             now = self.clock()
             job = self.request
+            running_task = bool(job and job.task)
+            step = min(len(job.task.history) + 1, TASK_LIMIT) if running_task else 0
             return dict(enabled=self.enabled, actions=self.actions, read=self.read, key=self.key,
                         phase=self.phase, title=self.title, message=self.message,
                         ai=self.decision.public(), helium=bool(self.planner),
+                        taskProvider=self.task_provider, taskModel=self.task_model,
+                        taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
+                        openaiTasksReady=self.openai_tasks_ready(),
+                        step=step, maxSteps=TASK_LIMIT,
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
-                        tasks=self.assistant.tasks, runningTask=bool(job and job.task),
+                        tasks=self.assistant.tasks, runningTask=running_task,
                         numberPage=self.assistant.page+1, numberPages=len(self.assistant.pages),
                         numbers=self.assistant.points(), choices=[h.caption for h in job.choices] if job else [],
                         number=self.serial, busy=self.busy(), history=list(self.history),
@@ -215,7 +277,7 @@ class Commands:
                 return False
             with self.lock:
                 if (not self.enabled or not self.assistant.enabled or self.busy() or
-                        not self.host.client_enabled or not text.strip() or len(text) > 260):
+                        not self.host.client_enabled or not text.strip() or len(text) > 600):
                     return False
                 self.serial += 1
                 job = self.request = Request(self.serial, self.clock(), self.desktop.foreground(), route="Typed")
@@ -518,7 +580,9 @@ class Commands:
 
     def mouse(self, x, y, left):
         with self.lock:
-            if self.request and self.request.delivered and (left or self.request.intent.action == "right click"):
+            if (self.request and self.request.delivered and (
+                    left or self.request.task
+                    or (self.request.intent and self.request.intent.action == "right click"))):
                 a,b = self.request.delivered
                 if abs(a-x) <= 2 and abs(b-y) <= 2:
                     return
