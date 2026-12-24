@@ -120,6 +120,10 @@ class CommandPanel:
         dock_root.selectEngine.connect(self._select_engine)
         dock_root.requestFocus.connect(self._activate_dock_input)
         dock_root.dismissFocus.connect(self._dismiss_dock_input)
+        dock_root.clearConversation.connect(self._clear_conversation)
+        dock_root.copyReply.connect(self._copy_reply)
+        dock_root.overrideListening.connect(self._override_listening_with_text)
+        dock_root.startListeningFromInput.connect(self._start_listening_from_input)
         dock_root.layoutChanged.connect(self._reposition_dock)
         self.dock.activeChanged.connect(self._on_dock_active_changed)
         self.pointer = view("AssistantCursor.qml", True)
@@ -233,10 +237,50 @@ class CommandPanel:
 
     def _dismiss_dock_input(self):
         self._set_dock_focusable(False, restore_prev=True)
-        if self.last and self.last.get("visible"):
+        if self.last and self.last.get("visible") and not self.last.get("persistentCard"):
             cancel = getattr(self.commands, "cancel", None)
             if callable(cancel):
                 cancel()
+
+    def _clear_conversation(self):
+        clearer = getattr(self.commands, "clear_conversation", None)
+        if callable(clearer):
+            clearer()
+        else:
+            cancel = getattr(self.commands, "cancel", None)
+            if callable(cancel):
+                cancel()
+        self.refresh()
+
+    def _copy_reply(self, text):
+        value = str(text or "")
+        if not value:
+            return
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(value)
+
+    def _start_listening_from_input(self):
+        self._set_dock_focusable(False, restore_prev=True)
+        listener = getattr(self.commands, "listen", None)
+        if callable(listener):
+            listener()
+        self.refresh()
+
+    def _override_listening_with_text(self, initial_text=""):
+        cancel = getattr(self.commands, "cancel", None)
+        if callable(cancel):
+            cancel()
+        self.refresh()
+        if self.last and self.last.get("phase") == "listening":
+            self.last = dict(self.last, phase="idle", visible=False, handsFree=False)
+            self.dock.rootObject().setProperty("info", self.last)
+        self._set_dock_focusable(True)
+        text = str(initial_text or "")
+        if text:
+            root = self.dock.rootObject()
+            if hasattr(root, "seedPrompt"):
+                root.seedPrompt(text)
 
     def _on_dock_active_changed(self):
         active = self.dock.isActive()
@@ -281,6 +325,9 @@ class CommandPanel:
         phase = self.last.get("phase", "idle")
         if phase in HIDE_DOCK_PHASES:
             return False
+        if phase == "listening":
+            self._override_listening_with_text("")
+            return True
         if self.dock.isVisible() and self._dock_focusable:
             self._set_dock_focusable(False, restore_prev=True)
             return True
@@ -357,7 +404,26 @@ class CommandPanel:
     def refresh(self):
         info = self.commands.snapshot()
         if info.get("assistant"):
-            # This short-lived line stays in the local dock, outside activity and logging.
+            # Short-lived dock text stays outside snapshot(), activity history, and logs.
+            card_fn = getattr(self.commands, "conversation_card", None)
+            card = card_fn() if callable(card_fn) else None
+            if isinstance(card, dict):
+                info["agentReply"] = str(card.get("reply") or "")
+                if card.get("replyKind") is not None:
+                    info["replyKind"] = str(card.get("replyKind") or "")
+                info["awaitingReply"] = bool(card.get("awaitingReply", info.get("awaitingReply", False)))
+                info["pausedTask"] = bool(card.get("pausedTask", info.get("pausedTask", False)))
+                info["persistentCard"] = bool(card.get("persistentCard", info.get("persistentCard", False)))
+                info["hasConversation"] = bool(card.get("hasConversation", info.get("hasConversation", False)))
+                if "turns" in card:
+                    info["conversationTurns"] = int(card.get("turns") or 0)
+            else:
+                info.setdefault("agentReply", str(getattr(self.commands, "agent_reply", "") or ""))
+                info.setdefault("replyKind", "")
+                info.setdefault("awaitingReply", info["replyKind"] == "question")
+                info.setdefault("pausedTask", info["replyKind"] == "paused")
+                info.setdefault("persistentCard", info["replyKind"] in ("question", "reply", "paused"))
+                info.setdefault("hasConversation", bool(info["persistentCard"]))
             info["heard"] = getattr(self.commands, "task_detail", "") or getattr(self.commands, "heard", "")
             if info["phase"] == "listening" and info["heard"] and info.get("history"):
                 info["message"] = info["history"][0]["result"]

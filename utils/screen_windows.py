@@ -1,6 +1,8 @@
 """Local Windows screen access and pointer input for a foreground-bound voice request."""
 from __future__ import annotations
 
+import atexit
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes as w
 from dataclasses import replace
@@ -9,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 
 from utils.command_desktop import BROWSERS, _ordinary_process
@@ -67,18 +70,168 @@ class ReadFailed(Unavailable):
     """A failed accessibility query can still be resolved by local OCR."""
 
 
+class _ReaderClient:
+    """Persistent stdio worker for ScreenReader.exe serve (auto-restarts on EOF/timeout)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = None
+        self._exe = None
+
+    def close(self):
+        with self._lock:
+            self._kill_locked()
+
+    def _kill_locked(self):
+        proc = self._proc
+        self._proc = None
+        self._exe = None
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def _ensure_locked(self):
+        exe = reader()
+        if self._proc is not None and self._proc.poll() is None and self._exe == exe:
+            return self._proc
+        self._kill_locked()
+        self._proc = subprocess.Popen(
+            [str(exe), "serve"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            cwd=exe.parent,
+            bufsize=65536,
+        )
+        self._exe = exe
+        return self._proc
+
+    def call(self, payload: dict, *, timeout: float = 5.0, retry_eof: bool = True):
+        raw_line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        with self._lock:
+            for attempt in range(2 if retry_eof else 1):
+                proc = self._ensure_locked()
+                try:
+                    proc.stdin.write(raw_line)
+                    proc.stdin.flush()
+                except (OSError, ValueError):
+                    self._kill_locked()
+                    if attempt == 0 and retry_eof:
+                        continue
+                    raise
+                result = []
+                done = threading.Event()
+
+                def _read():
+                    try:
+                        result.append(proc.stdout.readline())
+                    except (OSError, ValueError):
+                        result.append(b"")
+                    finally:
+                        done.set()
+
+                t = threading.Thread(target=_read, daemon=True)
+                t.start()
+                if not done.wait(timeout):
+                    self._kill_locked()
+                    raise subprocess.TimeoutExpired("ScreenReader.exe", timeout)
+                line = result[0] if result else b""
+                if not line:
+                    self._kill_locked()
+                    if attempt == 0 and retry_eof:
+                        continue
+                    raise EOFError("ScreenReader exited")
+                return json.loads(line.decode("utf-8-sig"))
+        raise EOFError("ScreenReader unavailable")
+
+
+_READER_CLIENT = _ReaderClient()
+atexit.register(_READER_CLIENT.close)
+_GLIDE_TLS = threading.local()
+
+
+@contextmanager
+def glide_speed(seconds: float):
+    """Temporarily tune pointer glide duration on the calling thread."""
+    previous = getattr(_GLIDE_TLS, "duration", None)
+    _GLIDE_TLS.duration = float(seconds)
+    try:
+        yield
+    finally:
+        if previous is None:
+            try:
+                delattr(_GLIDE_TLS, "duration")
+            except AttributeError:
+                pass
+        else:
+            _GLIDE_TLS.duration = previous
+
+
 def elements(window, tabs=False):
     protect(window)
     try:
-        p = subprocess.run([str(reader()), str(window.hwnd), str(window.pid), "tabs" if tabs else "all"],
-                           capture_output=True, stdin=subprocess.DEVNULL, timeout=5,
-                           creationflags=subprocess.CREATE_NO_WINDOW, cwd=reader().parent)
-        if p.returncode == 2:
+        reply = _READER_CLIENT.call(
+            {"op": "tabs" if tabs else "all", "hwnd": int(window.hwnd), "pid": int(window.pid)},
+            timeout=5.0,
+            retry_eof=True,
+        )
+        if reply.get("code") == 2:
             raise Unavailable("Leave the protected field and try again.")
-        p.check_returncode()
-        return from_rows(window, json.loads(p.stdout.decode("utf-8-sig")))
-    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+        if not reply.get("ok"):
+            raise ValueError("reader failed")
+        return from_rows(window, reply.get("data") or [])
+    except Unavailable:
+        raise
+    except (ValueError, OSError, KeyError, TypeError, EOFError, subprocess.SubprocessError):
         raise ReadFailed("Windows could not read this app. Try another window.") from None
+
+
+def focused_element(window):
+    """Query the currently focused UIA node via the persistent ScreenReader worker."""
+    protect(window)
+    try:
+        reply = _READER_CLIENT.call(
+            {"op": "focus", "hwnd": int(window.hwnd), "pid": int(window.pid)},
+            timeout=4.0,
+            retry_eof=True,
+        )
+        if not reply.get("ok"):
+            raise ValueError("focus failed")
+        data = reply["data"]
+        return data["id"], data["role"]
+    except Unavailable:
+        raise
+    except (ValueError, OSError, KeyError, TypeError, EOFError, subprocess.SubprocessError):
+        raise Unavailable("Cannot verify the focused field.") from None
+
+
+def probe_point(window, point):
+    """Fast FromPoint UIA lookup for unchanged/_outcome checks (~10 ms)."""
+    if sys.platform != "win32" or not (hasattr(window, "hwnd") and hasattr(window, "pid")):
+        return None
+    protect(window)
+    try:
+        reply = _READER_CLIENT.call(
+            {"op": "probe", "hwnd": int(window.hwnd), "pid": int(window.pid),
+             "x": int(point[0]), "y": int(point[1])},
+            timeout=2.0,
+            retry_eof=True,
+        )
+        if reply.get("ok"):
+            return reply.get("data") or []
+    except (ValueError, OSError, KeyError, TypeError, EOFError, subprocess.SubprocessError):
+        pass
+    return None
 
 
 def _monitor_from_point(x, y):
@@ -306,9 +459,10 @@ def glide(end, valid):
     start = cursor()
     screen = virtual_screen()
     prev = start
+    duration = max(.04, float(getattr(_GLIDE_TLS, "duration", .24)))
     started = time.monotonic()
     while True:
-        t = min(1., (time.monotonic() - started)/.24)
+        t = min(1., (time.monotonic() - started)/duration)
         eased = 1 - (1-t)**3
         pos = tuple(round(a+(b-a)*eased) for a,b in zip(start,end))
         if not _near(prev, cursor(), 5):
@@ -330,8 +484,25 @@ def glide(end, valid):
         time.sleep(.012)
 
 
+def _probe_matches(hit, rows):
+    raw_name = hit.name if hit.raw_name is None else hit.raw_name
+    for row in rows:
+        if (row.get("id") == hit.identity and row.get("role") == hit.role
+                and row.get("name") == raw_name
+                and tuple(row.get("rect") or ()) == hit.rect
+                and row.get("state") == hit.state
+                and row.get("method") == hit.method
+                and row.get("automation") == hit.automation):
+            return True
+    return False
+
+
 def unchanged(hit):
     if hit.source == "Windows":
+        if hasattr(hit.window, "hwnd") and hasattr(hit.window, "pid"):
+            probed = probe_point(hit.window, hit.center)
+            if probed is not None and _probe_matches(hit, probed):
+                return True
         # Hover may reveal a tooltip or change another sibling while gliding.
         # Compare the target's identity, placement and interaction, not the whole tree.
         rows = elements(hit.window, hit.role == "tabitem" and not (hit.parent or hit.owner))
@@ -358,39 +529,58 @@ def numbered(window, valid):
 
 def _activate(hit):
     payload = dict(id=hit.identity, name=hit.name if hit.raw_name is None else hit.raw_name, role=hit.role, state=hit.state,
-                   method=hit.method, parent=hit.raw_parent or hit.parent, rect=hit.rect,
+                   method=hit.method, parent=hit.raw_parent or hit.parent, rect=list(hit.rect),
                    automation=hit.automation, owner=hit.owner)
     try:
-        result = subprocess.run([str(reader()), str(hit.window.hwnd), str(hit.window.pid), "activate"],
-                                input=json.dumps(payload).encode()+b"\n", capture_output=True,
-                                creationflags=subprocess.CREATE_NO_WINDOW, cwd=reader().parent, timeout=5)
-        if result.returncode:
+        # Never retry activate on EOF/timeout: an uncertain invocation must not double-fire.
+        reply = _READER_CLIENT.call(
+            {"op": "activate", "hwnd": int(hit.window.hwnd), "pid": int(hit.window.pid), "request": payload},
+            timeout=5.0,
+            retry_eof=False,
+        )
+        if not reply.get("ok"):
             raise Unavailable("Windows declined activation. Check the current control.")
-    except (subprocess.SubprocessError, OSError):
+    except Unavailable:
+        raise
+    except (subprocess.SubprocessError, OSError, EOFError, ValueError, KeyError, TypeError):
         # Do not fall back to pointer input after an uncertain invocation.
         raise Unavailable("Activation unconfirmed. Check the app before trying again.") from None
 
 
 def _outcome(hit, native):
     if hit.state is not None or hit.role == "tabitem":
-        for delay in (.10, .18):
+        raw_name = hit.name if hit.raw_name is None else hit.raw_name
+        for delay in (.06, .14):
             time.sleep(delay)
-            try:
-                rows = elements(hit.window, hit.role == "tabitem")
-            except Unavailable:
-                break
-            observed = next((h for h in rows if h.identity == hit.identity and h.role == hit.role
-                             and (hit.role == "tabitem" or (h.parent, h.name) == (hit.parent, hit.name))), None)
-            if not observed:
-                break
-            if observed.role == "tabitem" and observed.selected:
+            observed_role = observed_selected = observed_state = None
+            probed = probe_point(hit.window, hit.center) if hasattr(hit.window, "hwnd") else None
+            if probed is not None:
+                match = next((r for r in probed if r.get("id") == hit.identity and r.get("role") == hit.role
+                              and (hit.role == "tabitem" or r.get("name") == raw_name)), None)
+                if match is not None:
+                    observed_role = match["role"]
+                    observed_selected = bool(match.get("selected"))
+                    observed_state = match.get("state")
+            if observed_role is None:
+                try:
+                    rows = elements(hit.window, hit.role == "tabitem")
+                except Unavailable:
+                    break
+                observed = next((h for h in rows if h.identity == hit.identity and h.role == hit.role
+                                 and (hit.role == "tabitem" or (h.parent, h.name) == (hit.parent, hit.name))), None)
+                if not observed:
+                    break
+                observed_role = observed.role
+                observed_selected = observed.selected
+                observed_state = observed.state
+            if observed_role == "tabitem" and observed_selected:
                 return "Verified · Tab selected"
-            if observed.role in ("radiobutton", "listitem") and observed.state is True:
+            if observed_role in ("radiobutton", "listitem") and observed_state is True:
                 return "Verified · Selected"
-            if observed.state is not None and observed.state != hit.state:
-                if observed.role in ("treeitem", "menuitem"):
-                    return "Verified · Expanded" if observed.state else "Verified · Collapsed"
-                return "Verified · On" if observed.state else "Verified · Off"
+            if observed_state is not None and observed_state != hit.state:
+                if observed_role in ("treeitem", "menuitem"):
+                    return "Verified · Expanded" if observed_state else "Verified · Collapsed"
+                return "Verified · On" if observed_state else "Verified · Off"
         return "Activation sent · Check the result"
     return "Click sent · Native button" if native else "Click sent"
 

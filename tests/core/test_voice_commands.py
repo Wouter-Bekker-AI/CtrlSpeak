@@ -719,3 +719,45 @@ def test_commands_task_provider_snapshot_persist_and_600_char_run_text(rig, monk
     c.worker.join(2)
     assert received == [rich_goal]
     assert c.run_text("z" * 601) is False
+
+
+def test_agent_tasks_stt_preserves_126_rule_gateway_cleanup_and_local_overrides(rig, monkeypatch, tmp_path):
+    from utils import config_paths, local_corrections
+
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+    c.assistant.enabled = True
+    c.assistant.tasks = True
+
+    cfg = BackendConfig("api", "https://offline.invalid", None, "active_field_on_enter",
+                        provider_strategy="ubuntu-gpu-only", gpu_cleanup_enabled=True)
+    seen = []
+
+    class Client:
+        def __init__(self, scoped, **kw):
+            seen.append(scoped)
+
+        def transcribe(self, path):
+            return SimpleNamespace(
+                raw_text="open control speak in pie charm",
+                text="Open CtrlSpeak in PyCharm",
+                metadata={"provider_used": "ubuntu-gpu-large-v3-turbo"},
+            )
+
+    monkeypatch.setattr(speech, "get_runtime_backend_config", lambda: cfg)
+    monkeypatch.setattr(speech, "ApiTranscriptionClient", Client)
+    words, provider = speech.recognize(tmp_path / "mock.wav", threading.Event(), rig.cmd.host)
+    assert words == "Open CtrlSpeak in PyCharm" and provider == "Ubuntu GPU"
+    assert seen[0].gpu_cleanup_enabled is True
+    assert seen[0].feedback_capture_method == "disabled"
+
+    # Bundled mode applies read-only exact overrides from LocalCorrectionLibrary when tasks=True
+    lib = local_corrections.LocalCorrectionLibrary(config_paths.get_config_dir() / local_corrections.LOCAL_CORRECTIONS_FILENAME)
+    rec = lib.record_transcription("open control speak")
+    lib.approve_exact_override(rec.transcription_id, confirmed_text="Open CtrlSpeak", capture_method="manual")
+    bundled_cfg = BackendConfig("bundled", "http://127.0.0.1:8765", None, "disabled")
+    rig.cmd.host.settings["mode"] = "client_server"
+    monkeypatch.setattr(speech, "get_runtime_backend_config", lambda: bundled_cfg)
+    monkeypatch.setattr("utils.models.transcribe_local", lambda *a, **kw: "open control speak")
+    local_words, local_provider = speech.recognize(tmp_path / "mock.wav", threading.Event(), rig.cmd.host)
+    assert local_words == "Open CtrlSpeak" and local_provider == "Local Whisper"

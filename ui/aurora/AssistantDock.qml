@@ -10,6 +10,7 @@ Item {
     property real level: 0
     property bool inputActive: false
     property bool pickerOpen: false
+    property bool copiedFeedback: false
 
     signal listen()
     signal stop()
@@ -18,12 +19,31 @@ Item {
     signal selectEngine(string provider, string model)
     signal requestFocus()
     signal dismissFocus()
+    signal clearConversation()
+    signal copyReply(string text)
+    signal overrideListening(string initialText)
+    signal startListeningFromInput()
     signal layoutChanged()
 
     readonly property bool hearing: info.phase === "listening"
     readonly property bool working: !!info.visible && info.phase !== "result" && info.phase !== "idle"
     readonly property bool runningTask: !!info.runningTask
     readonly property string shortcut: (info.key || "f8").toUpperCase()
+    readonly property string replyKind: String(info.replyKind || "")
+    readonly property bool awaitingReply: !!info.awaitingReply || replyKind === "question"
+    readonly property bool pausedTask: !!info.pausedTask || replyKind === "paused"
+    readonly property bool persistentCard: !!info.persistentCard || replyKind === "question" || replyKind === "reply" || replyKind === "paused"
+    readonly property bool hasConversation: !!info.hasConversation || persistentCard
+    readonly property int conversationTurns: Number(info.conversationTurns || 0)
+    readonly property string agentReply: String(info.agentReply || "").trim()
+
+    readonly property string promptPlaceholder: {
+        if (awaitingReply) return "Reply to CtrlSpeak…"
+        if (pausedTask) return "Continue or steer…"
+        if (replyKind === "reply") return "Ask a follow-up…"
+        return "Ask CtrlSpeak to do something…"
+    }
+
     readonly property string taskProvider: {
         var raw = info.taskProvider || ""
         if (raw === "openai" || raw === "gemini" || raw === "helium") return raw
@@ -48,7 +68,8 @@ Item {
                                                 : taskModel
     readonly property bool hasNumbers: !!(info.numbers && info.numbers.length > 0)
     readonly property bool hasResultBanner: !working && (
-        hasNumbers || info.phase === "result" || (!!info.visible && (!!info.message || !!info.heard))
+        hasNumbers || persistentCard || info.phase === "result"
+        || (!!info.visible && (!!info.message || !!info.heard || agentReply.length > 0))
     )
     readonly property string stepReadout: {
         if (hearing) return info.handsFree ? "Listening · Hands-free" : "Listening"
@@ -71,32 +92,53 @@ Item {
                 ? "Page " + info.numberPage + "/" + info.numberPages + " · Say a number or “Next page”"
                 : "Say a number · Esc to hide"
         }
+        if (agentReply.length > 0) return agentReply
         var heard = String(info.heard || "").trim()
         var msg = String(info.message || "").trim()
         return heard || msg
     }
     readonly property string replySecondary: {
         if (hasNumbers) return ""
-        var heard = String(info.heard || "").trim()
         var msg = String(info.message || "").trim()
-        return (heard && msg && heard !== msg) ? msg : ""
+        if (awaitingReply) return msg && msg !== replyPrimary ? msg : "Waiting for your reply · Type above or × to clear"
+        if (pausedTask) return msg && msg !== replyPrimary ? msg : "Paused · Type above to continue or steer, or × to clear"
+        if (replyKind === "reply") {
+            return conversationTurns > 1
+                ? "Screen Q&A · Follow-up ready (" + conversationTurns + " turns)"
+                : "Screen Q&A · Ask a follow-up or copy"
+        }
+        return (replyPrimary && msg && replyPrimary !== msg) ? msg : ""
+    }
+    readonly property string cardBadgeLabel: {
+        if (awaitingReply) return "QUESTION"
+        if (pausedTask) return "PAUSED"
+        if (replyKind === "reply") return "REPLY"
+        return ""
     }
     readonly property bool resultIsSuccess: {
+        if (awaitingReply || pausedTask || replyKind === "reply") return false
         var msg = String(info.message || "")
-        return /Verified|reports completion|All steps checked|Located on screen/i.test(msg)
+        return replyKind === "done" || /Verified|reports completion|All steps checked|Located on screen/i.test(msg)
     }
     readonly property bool resultIsAlert: {
+        if (awaitingReply || pausedTask || replyKind === "reply") return false
         var msg = String(info.message || "")
         return /stopped|failed|cancelled|interrupted|unavailable|could not|expired|rejected|limit/i.test(msg)
     }
 
     readonly property int preferredWidth: 688
-    readonly property int preferredHeight: Math.max(74, Math.min(224, Math.ceil(contentColumn.implicitHeight) + 28))
+    readonly property int preferredHeight: Math.max(74, Math.min(300, Math.ceil(contentColumn.implicitHeight) + 28))
 
     function focusInput() {
         pickerOpen = false
         promptField.forceActiveFocus()
-        promptField.selectAll()
+        if (promptField.text.length > 0) promptField.cursorPosition = promptField.text.length
+    }
+    function seedPrompt(text) {
+        pickerOpen = false
+        promptField.text = String(text || "")
+        promptField.forceActiveFocus()
+        promptField.cursorPosition = promptField.text.length
     }
     function clearFocus() {
         promptField.focus = false
@@ -105,8 +147,15 @@ Item {
         promptField.clear()
     }
     function triggerSubmit() {
+        if (dock.working) return
         var text = promptField.text.trim()
-        if (!text.length || dock.working) return
+        if (!text.length) {
+            if (!dock.info.handsFree) {
+                dock.pickerOpen = false
+                dock.startListeningFromInput()
+            }
+            return
+        }
         dock.pickerOpen = false
         dock.submitPrompt(text)
     }
@@ -114,6 +163,23 @@ Item {
     onWorkingChanged: if (working) pickerOpen = false
     onPreferredHeightChanged: layoutChanged()
     onPickerOpenChanged: layoutChanged()
+    onReplyPrimaryChanged: copiedFeedback = false
+
+    Timer {
+        id: copiedTimer
+        interval: 1600
+        repeat: false
+        onTriggered: dock.copiedFeedback = false
+    }
+
+    Keys.onPressed: function(event) {
+        if (dock.hearing && event.text && event.text.length > 0
+                && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                && event.key !== Qt.Key_Escape && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) {
+            event.accepted = true
+            dock.overrideListening(event.text)
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -183,7 +249,7 @@ Item {
                             Layout.fillWidth: true
                             implicitHeight: 36
                             maximumLength: 600
-                            placeholderText: "Ask CtrlSpeak to do something…"
+                            placeholderText: dock.promptPlaceholder
                             placeholderTextColor: "#63739A"
                             color: Theme.text
                             font.family: Theme.fontFamily
@@ -191,7 +257,7 @@ Item {
                             leftPadding: 12
                             rightPadding: 10
                             selectByMouse: true
-                            Accessible.name: "Ask CtrlSpeak to do something"
+                            Accessible.name: dock.promptPlaceholder
                             background: Rectangle {
                                 radius: 13
                                 color: promptField.activeFocus || dock.inputActive ? "#FFFFFF" : "#F3F7FF"
@@ -209,6 +275,10 @@ Item {
                             }
                             Keys.onEscapePressed: dock.dismissFocus()
                             onAccepted: dock.triggerSubmit()
+                            onTextEdited: {
+                                if (dock.hearing && promptField.text.length > 0)
+                                    dock.overrideListening(promptField.text)
+                            }
                         }
 
                         Button {
@@ -272,9 +342,44 @@ Item {
                             elide: Text.ElideRight
                             visible: text.length > 0
                             text: dock.info.heard ? "“" + dock.info.heard + "”"
-                                  : (dock.hearing ? (dock.info.message || "Say a goal or command · Esc pauses") : "")
+                                  : (dock.hearing ? ((dock.info.message || "Esc pauses") + " · Click Type to type instead") : "")
                         }
                     }
+
+                    MouseArea {
+                        anchors.fill: statusCol
+                        visible: dock.hearing
+                        cursorShape: Qt.IBeamCursor
+                        onClicked: dock.overrideListening("")
+                    }
+                }
+
+                Button {
+                    id: typeOverrideBtn
+                    objectName: "dockTypeOverrideButton"
+                    visible: dock.hearing
+                    implicitHeight: 32
+                    implicitWidth: typeOverrideLabel.implicitWidth + 20
+                    hoverEnabled: true
+                    text: "Type"
+                    Accessible.name: "Stop listening and type instead"
+                    background: Rectangle {
+                        radius: 16
+                        color: typeOverrideBtn.down ? "#DDE9FF" : typeOverrideBtn.hovered ? "#EDF3FF" : "#FFFFFF"
+                        border.width: 1
+                        border.color: "#BFD2FA"
+                    }
+                    contentItem: Text {
+                        id: typeOverrideLabel
+                        text: "Type"
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        color: Theme.text
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: dock.overrideListening("")
                 }
 
                 Button {
@@ -553,66 +658,211 @@ Item {
                 objectName: "dockResultRow"
                 visible: dock.hasResultBanner && dock.replyPrimary.length > 0
                 Layout.fillWidth: true
-                implicitHeight: replyCol.implicitHeight + 14
-                radius: 13
-                color: dock.resultIsSuccess ? "#EBF8F4" : dock.resultIsAlert ? "#FFF2F4" : "#F2F6FF"
+                implicitHeight: replyCardLayout.implicitHeight + 16
+                radius: 14
+                color: dock.pausedTask ? "#FFF8EB"
+                       : dock.awaitingReply ? "#ECF4FF"
+                       : dock.replyKind === "reply" ? "#F0F6FF"
+                       : dock.resultIsSuccess ? "#EBF8F4"
+                       : dock.resultIsAlert ? "#FFF2F4"
+                       : "#F2F6FF"
                 border.width: 1
-                border.color: dock.resultIsSuccess ? "#BCE6D8" : dock.resultIsAlert ? "#F3C3CE" : "#D3DFF9"
+                border.color: dock.pausedTask ? "#E9CA96"
+                              : dock.awaitingReply ? "#9EBFFA"
+                              : dock.replyKind === "reply" ? "#C0D5FA"
+                              : dock.resultIsSuccess ? "#BCE6D8"
+                              : dock.resultIsAlert ? "#F3C3CE"
+                              : "#D3DFF9"
 
-                RowLayout {
+                ColumnLayout {
+                    id: replyCardLayout
                     anchors.fill: parent
                     anchors.leftMargin: 11
-                    anchors.rightMargin: 11
-                    anchors.topMargin: 7
-                    anchors.bottomMargin: 7
-                    spacing: 8
+                    anchors.rightMargin: 10
+                    anchors.topMargin: 8
+                    anchors.bottomMargin: 8
+                    spacing: 5
 
-                    Rectangle {
-                        Layout.preferredWidth: 18
-                        Layout.preferredHeight: 18
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 1
-                        radius: 9
-                        color: dock.resultIsSuccess ? "#CBEFE3" : dock.resultIsAlert ? "#FDD8E0" : "#DCE7FF"
-                        Text {
-                            anchors.centerIn: parent
-                            text: dock.resultIsSuccess ? "✓" : dock.resultIsAlert ? "!" : "·"
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 11
-                            font.bold: true
-                            color: dock.resultIsSuccess ? Theme.success : dock.resultIsAlert ? Theme.error : Theme.accent
-                        }
-                    }
-
-                    ColumnLayout {
-                        id: replyCol
+                    RowLayout {
                         Layout.fillWidth: true
-                        spacing: 2
+                        spacing: 8
 
-                        Label {
-                            objectName: "dockReplyText"
-                            Layout.fillWidth: true
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 13
-                            font.weight: Font.Medium
-                            color: Theme.text
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
-                            maximumLineCount: 3
-                            elide: Text.ElideRight
-                            text: dock.replyPrimary
+                        Rectangle {
+                            Layout.preferredWidth: 19
+                            Layout.preferredHeight: 19
+                            Layout.alignment: Qt.AlignTop
+                            Layout.topMargin: 1
+                            radius: 9.5
+                            color: dock.pausedTask ? "#FBE3B7"
+                                   : dock.awaitingReply ? "#D3E4FF"
+                                   : dock.replyKind === "reply" ? "#D8E7FF"
+                                   : dock.resultIsSuccess ? "#CBEFE3"
+                                   : dock.resultIsAlert ? "#FDD8E0"
+                                   : "#DCE7FF"
+                            Text {
+                                anchors.centerIn: parent
+                                text: dock.pausedTask ? "‖"
+                                      : dock.awaitingReply ? "?"
+                                      : dock.replyKind === "reply" ? "✦"
+                                      : dock.resultIsSuccess ? "✓"
+                                      : dock.resultIsAlert ? "!"
+                                      : "·"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: dock.pausedTask ? Theme.warning
+                                       : dock.awaitingReply || dock.replyKind === "reply" ? Theme.accent
+                                       : dock.resultIsSuccess ? Theme.success
+                                       : dock.resultIsAlert ? Theme.error
+                                       : Theme.accent
+                            }
                         }
 
-                        Label {
-                            objectName: "dockReplyMeta"
-                            visible: dock.replySecondary.length > 0
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 12
-                            color: Theme.muted
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            text: dock.replySecondary
+                            spacing: 4
+
+                            RowLayout {
+                                visible: dock.cardBadgeLabel.length > 0
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Rectangle {
+                                    implicitHeight: 18
+                                    implicitWidth: cardBadgeText.implicitWidth + 12
+                                    radius: 9
+                                    color: dock.pausedTask ? "#F8DFB0"
+                                           : dock.awaitingReply ? "#D3E4FF"
+                                           : "#DBE8FF"
+                                    Text {
+                                        id: cardBadgeText
+                                        anchors.centerIn: parent
+                                        text: dock.cardBadgeLabel
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                        font.letterSpacing: 0.6
+                                        color: dock.pausedTask ? Theme.warning : Theme.accent
+                                    }
+                                }
+
+                                Label {
+                                    objectName: "dockReplyMeta"
+                                    visible: dock.replySecondary.length > 0
+                                    Layout.fillWidth: true
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    color: Theme.muted
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    text: dock.replySecondary
+                                }
+                            }
+
+                            Flickable {
+                                id: replyScroll
+                                objectName: "dockReplyScroll"
+                                Layout.fillWidth: true
+                                implicitHeight: Math.min(132, Math.max(20, Math.ceil(replyText.implicitHeight)))
+                                contentWidth: width
+                                contentHeight: replyText.implicitHeight
+                                clip: true
+                                boundsBehavior: Flickable.StopAtBounds
+                                interactive: contentHeight > height
+                                ScrollBar.vertical: ScrollBar {
+                                    policy: replyScroll.contentHeight > replyScroll.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                                }
+
+                                Label {
+                                    id: replyText
+                                    objectName: "dockReplyText"
+                                    width: Math.max(40, replyScroll.width - 10)
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    color: Theme.text
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    text: dock.replyPrimary
+                                }
+                            }
+
+                            Label {
+                                objectName: "dockReplySubMeta"
+                                visible: dock.cardBadgeLabel.length === 0 && dock.replySecondary.length > 0
+                                Layout.fillWidth: true
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 12
+                                color: Theme.muted
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                text: dock.replySecondary
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.alignment: Qt.AlignTop
+                            spacing: 4
+
+                            Button {
+                                id: copyReplyBtn
+                                objectName: "dockCopyReplyButton"
+                                visible: !dock.hasNumbers && dock.replyPrimary.length > 0
+                                implicitHeight: 24
+                                implicitWidth: copyBtnText.implicitWidth + 16
+                                hoverEnabled: true
+                                text: dock.copiedFeedback ? "Copied ✓" : "Copy"
+                                Accessible.name: "Copy reply text"
+                                background: Rectangle {
+                                    radius: 12
+                                    color: dock.copiedFeedback ? "#D1F3E8"
+                                           : copyReplyBtn.down ? "#DCE7FF"
+                                           : copyReplyBtn.hovered ? "#EEF4FF" : "#FFFFFF"
+                                    border.width: 1
+                                    border.color: dock.copiedFeedback ? "#9ADAC4" : "#C7D7FA"
+                                }
+                                contentItem: Text {
+                                    id: copyBtnText
+                                    text: copyReplyBtn.text
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                    color: dock.copiedFeedback ? Theme.success : Theme.text
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                onClicked: {
+                                    dock.copyReply(dock.replyPrimary)
+                                    dock.copiedFeedback = true
+                                    copiedTimer.restart()
+                                }
+                            }
+
+                            Button {
+                                id: dismissCardBtn
+                                objectName: "dockDismissCardButton"
+                                visible: dock.hasResultBanner
+                                implicitWidth: 24
+                                implicitHeight: 24
+                                hoverEnabled: true
+                                text: "×"
+                                Accessible.name: "Dismiss reply and clear conversation"
+                                background: Rectangle {
+                                    radius: 12
+                                    color: dismissCardBtn.hovered ? "#E8EFFD" : "#FFFFFF"
+                                    border.width: 1
+                                    border.color: "#CEDAF8"
+                                }
+                                contentItem: Text {
+                                    text: "×"
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 14
+                                    color: Theme.muted
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                onClicked: dock.clearConversation()
+                            }
                         }
                     }
                 }

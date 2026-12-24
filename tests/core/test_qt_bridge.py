@@ -755,3 +755,28 @@ def test_run_agent_prompt_auto_arms_and_stop_agent_cancels(google, monkeypatch):
     monkeypatch.setattr(b.system.commands, "cancel", lambda *a: cancelled.append(True) or True)
     b.stopAgent()
     assert cancelled == [True]
+
+
+def test_bridge_continuity_state_and_clear_conversation_slot(google):
+    b, _, _ = google
+    c = b.system.commands
+    c.record_conversation(
+        goal="Which file?",
+        kind="question",
+        reply="Report_Q1.txt or Report_Q2.txt?",
+    )
+    b.poll()
+    state = b.state
+    assert state["awaitingReply"] is True
+    assert state["pausedTask"] is False
+    assert state["replyKind"] == "question"
+    assert state["persistentCard"] is True
+    assert state["hasConversation"] is True
+    assert "Report_Q1.txt" not in repr(state)  # Raw conversation text stays out of public bridge state
+
+    b.clearConversation()
+    state = b.state
+    assert state["awaitingReply"] is False
+    assert state["replyKind"] == ""
+    assert state["persistentCard"] is False
+    assert state["hasConversation"] is False

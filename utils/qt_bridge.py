@@ -147,7 +147,9 @@ class AuroraBridge(QObject):
                            taskModels=list(config_paths.SUPPORTED_TASK_MODELS), openaiTasksReady=False,
                            agentBarHotkey=str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]),
                            agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
-                           assistantAutoEnable=False)
+                           assistantAutoEnable=False,
+                           awaitingReply=False, pausedTask=False, replyKind="",
+                           persistentCard=False, hasConversation=False)
         if not offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "workflows"):
             self._workflows(self.system.commands.workflows.list)
             if self._state["commandsSupported"]:
@@ -293,6 +295,11 @@ class AuroraBridge(QObject):
                 taskProvider=snap.get("taskProvider", self._state["taskProvider"]),
                 taskModel=snap.get("taskModel", self._state["taskModel"]),
                 openaiTasksReady=bool(snap.get("openaiTasksReady") or get_session_openai_api_key()),
+                awaitingReply=bool(snap.get("awaitingReply")),
+                pausedTask=bool(snap.get("pausedTask")),
+                replyKind=str(snap.get("replyKind") or ""),
+                persistentCard=bool(snap.get("persistentCard")),
+                hasConversation=bool(snap.get("hasConversation")),
             )
         status = dict(self.system.get_dictation_status())
         presentation = dictation_presentation(status)
@@ -423,6 +430,12 @@ class AuroraBridge(QObject):
     def stopAgent(self):
         if self._state["commandsSupported"]:
             self.system.commands.cancel()
+            self.poll()
+
+    @Slot()
+    def clearConversation(self):
+        if self._state["commandsSupported"]:
+            self.system.commands.clear_conversation()
             self.poll()
 
     @Slot(str)

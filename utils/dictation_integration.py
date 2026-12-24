@@ -252,6 +252,18 @@ class DesktopDictationController:
                     cmd.start()
             return True
 
+    def _has_persistent_card(self) -> bool:
+        cmd = self.commands
+        if not cmd or cmd.busy():
+            return False
+        card_fn = getattr(cmd, "conversation_card", None)
+        if callable(card_fn):
+            try:
+                return bool((card_fn() or {}).get("persistentCard"))
+            except Exception:
+                return False
+        return False
+
     def press(self, key):
         if self._closed or self.resume_requested.is_set() or self.keyboard_fault:
             return
@@ -266,7 +278,8 @@ class DesktopDictationController:
                     self._await_release.add(name)
                 return
             if self.commands and self.commands.enabled:
-                if name == "esc" or self.commands.busy() or not getattr(self.commands, "dock_input_focused", False):
+                dock_focused = bool(getattr(self.commands, "dock_input_focused", False))
+                if name == "esc" or self.commands.busy() or (not dock_focused and not self._has_persistent_card()):
                     self.commands.cancel()
             self.host._observe_pynput_press(key)
             actions = self.gestures.press(name, mode=self._mode())
@@ -363,7 +376,7 @@ class DesktopDictationController:
             if dock_rect and not self.commands.busy() and getattr(button, "name", "") == "left":
                 a, b, w, h = dock_rect
                 in_dock = a <= x < a + w and b <= y < b + h
-            if not in_dock:
+            if not in_dock and not self._has_persistent_card():
                 self.commands.mouse(x, y, getattr(button, "name", "") == "left")
         if not self._closed and pressed and self.busy():
             self.session.physical_edit()
@@ -371,7 +384,7 @@ class DesktopDictationController:
     def _scroll(self, *args):
         if not self._closed and self.commands and self.commands.enabled:
             job = self.commands.request
-            if not (job and job.delivered and job.intent and job.intent.action.startswith("scroll ")):
+            if not self._has_persistent_card() and not (job and job.delivered and job.intent and job.intent.action.startswith("scroll ")):
                 self.commands.cancel()
         if not self._closed and self.busy():
             self.session.physical_edit()

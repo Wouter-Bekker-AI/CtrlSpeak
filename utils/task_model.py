@@ -97,8 +97,11 @@ def _api(selector, context, frame, valid):
 
 
 def next_turn(commands, goal, history, view, valid):
-    context = json.dumps({"goal": goal, "previous_steps": history, "current_screen": view.prompt},
-                         ensure_ascii=False)
+    payload = {"goal": goal, "previous_steps": history, "current_screen": view.prompt}
+    conv = commands.conversation_context() if hasattr(commands, "conversation_context") else None
+    if conv:
+        payload["conversation"] = conv
+    context = json.dumps(payload, ensure_ascii=False)
     if not valid():
         raise Unavailable("Task interrupted.")
     provider = getattr(commands, "task_provider", "") or ""
@@ -118,7 +121,7 @@ def next_turn(commands, goal, history, view, valid):
         raise Unavailable("Window changed while planning.")
     if (not isinstance(answer, dict) or set(answer) != {"action", "expect", "review"}
             or not isinstance(answer["review"], bool) or not isinstance(answer["action"], str)
-            or not isinstance(answer["expect"], str) or not 0 < len(answer["action"]) <= 2100
+            or not isinstance(answer["expect"], str) or not 0 < len(answer["action"]) <= 2200
             or len(answer["expect"]) > 240 or not answer["action"].isprintable()):
         raise Unavailable("Unexpected action format. Task stopped.")
     return answer

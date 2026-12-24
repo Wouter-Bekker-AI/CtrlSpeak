@@ -121,6 +121,12 @@ if sys.platform.startswith("win"):
     user32.CreateWindowExW.restype = wintypes.HWND
     user32.DestroyWindow.argtypes = (wintypes.HWND,)
     user32.DestroyWindow.restype = wintypes.BOOL
+    user32.GetForegroundWindow.argtypes = ()
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.IsWindow.argtypes = (wintypes.HWND,)
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+    user32.GetAncestor.restype = wintypes.HWND
     kernel32.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
     kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
     kernel32.GlobalLock.argtypes = (wintypes.HGLOBAL,)
@@ -177,7 +183,12 @@ def get_focused_control() -> Optional[int]:
         info.cbSize = ctypes.sizeof(GUITHREADINFO)
         hwnd_focus = None
         if user32.GetGUIThreadInfo(thread_id, ctypes.byref(info)):
-            hwnd_focus = info.hwndFocus or info.hwndCaret or info.hwndActive
+            for candidate in (info.hwndFocus, info.hwndCaret, info.hwndActive):
+                if not candidate or not user32.IsWindow(candidate):
+                    continue
+                if candidate == foreground or user32.GetAncestor(candidate, 2) == foreground:
+                    hwnd_focus = candidate
+                    break
         if attached:
             user32.AttachThreadInput(current_thread_id, thread_id, False)
         return hwnd_focus or foreground

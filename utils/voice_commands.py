@@ -18,6 +18,37 @@ log = get_logger()
 KEYS = ("f8", "f9", "f10")
 TIMEOUT = 15.0
 TASK_LIMIT = 24
+CONVERSATION_TTL = 900.0
+MAX_REPLY_CHARS = 1200
+
+
+@dataclass
+class ConversationState:
+    """In-memory only conversational continuity for say/reply/Pause-and-Steer."""
+    original_goal: str = ""
+    turns: list = field(default_factory=list)
+    pending_question: str = ""
+    paused_goal: str = ""
+    paused_steps: list = field(default_factory=list)
+    last_reply: str = ""
+    reply_kind: str = ""
+    updated_at: float = 0.0
+
+    def active(self) -> bool:
+        return bool(self.turns or self.pending_question or self.paused_goal or self.last_reply)
+
+    def persistent(self) -> bool:
+        return self.reply_kind in ("question", "reply", "paused")
+
+    def clear(self) -> None:
+        self.original_goal = ""
+        self.turns.clear()
+        self.pending_question = ""
+        self.paused_goal = ""
+        self.paused_steps.clear()
+        self.last_reply = ""
+        self.reply_kind = ""
+        self.updated_at = 0.0
 
 
 @dataclass
@@ -65,6 +96,7 @@ class Commands:
         self.assistant = ScreenAssistant(self)
         self.listen_after = self.level = 0.
         self.heard = self.task_detail = ''
+        self.conversation = ConversationState()
         self.planner = ""
         self.task_provider = ""
         self.task_model = task_openai.DEFAULT_OPENAI_TASK_MODEL
@@ -105,6 +137,7 @@ class Commands:
                 self.history.clear()
                 self.decision.configure("", 1, False)
                 self.planner = ""
+                self.conversation.clear()
 
     def set_decision(self, key, cap, labels, *, remember=False):
         with self.lock:
@@ -176,12 +209,91 @@ class Commands:
             if self.assistant.tasks and not self._provider_ready(provider, force=True):
                 self.assistant.tasks = False
 
+    @property
+    def agent_reply(self) -> str:
+        with self.lock:
+            return self.conversation.last_reply
+
+    def clear_conversation(self) -> None:
+        with self.lock:
+            self.conversation.clear()
+            self.task_detail = ""
+            if not self.request:
+                self.heard = ""
+                self.until = 0
+
+    def conversation_card(self) -> dict:
+        """Local dock-only view of the active reply/question/paused card (never logged)."""
+        with self.lock:
+            conv = self.conversation
+            return {
+                "reply": conv.last_reply or self.task_detail,
+                "replyKind": conv.reply_kind,
+                "awaitingReply": conv.reply_kind == "question",
+                "pausedTask": conv.reply_kind == "paused",
+                "persistentCard": conv.persistent(),
+                "hasConversation": conv.active(),
+                "turns": len(conv.turns),
+            }
+
+    def conversation_context(self) -> dict | None:
+        """Return in-memory continuity payload for task_model.next_turn(), or None when empty."""
+        with self.lock:
+            conv = self.conversation
+            if not conv.active():
+                return None
+            if conv.updated_at and (self.clock() - conv.updated_at) > CONVERSATION_TTL:
+                conv.clear()
+                return None
+            ctx = {}
+            if (conv.pending_question or conv.paused_goal) and conv.original_goal:
+                ctx["original_goal"] = conv.original_goal
+            if conv.pending_question:
+                ctx["pending_question"] = conv.pending_question
+            if conv.paused_goal:
+                ctx["paused_goal"] = conv.paused_goal
+            if conv.paused_steps:
+                ctx["paused_steps"] = list(conv.paused_steps[-8:])
+            if conv.turns and (conv.pending_question or conv.paused_goal or conv.reply_kind == "reply"):
+                ctx["turns"] = list(conv.turns[-6:])
+            return ctx or None
+
+    def record_conversation(self, *, goal: str, kind: str, reply: str, steps: list | None = None) -> None:
+        with self.lock:
+            conv = self.conversation
+            clean_goal = " ".join(str(goal or "").split())[:600]
+            clean_reply = str(reply or "").strip()[:MAX_REPLY_CHARS]
+            if not conv.original_goal or kind in ("done", "reply") and not conv.pending_question and not conv.paused_goal:
+                conv.original_goal = clean_goal
+            if clean_goal:
+                conv.turns.append({"role": "user", "kind": "followup" if (conv.pending_question or conv.paused_goal) else "goal", "text": clean_goal})
+            if clean_reply:
+                entry = {"role": "assistant", "kind": kind, "text": clean_reply}
+                if steps:
+                    entry["steps"] = [
+                        {"action": s.get("action", ""), "observed": s.get("observed", "")}
+                        for s in steps[-6:]
+                    ]
+                conv.turns.append(entry)
+            if len(conv.turns) > 6:
+                del conv.turns[:-6]
+            conv.last_reply = clean_reply
+            conv.reply_kind = kind
+            conv.pending_question = clean_reply if kind == "question" else ""
+            conv.paused_goal = clean_goal if kind == "paused" else ""
+            conv.paused_steps = (
+                [{"action": s.get("action", ""), "observed": s.get("observed", "")} for s in (steps or [])[-8:]]
+                if kind == "paused" else []
+            )
+            conv.updated_at = self.clock()
+
     def snapshot(self):
         with self.lock:
             now = self.clock()
             job = self.request
             running_task = bool(job and job.task)
             step = min(len(job.task.history) + 1, TASK_LIMIT) if running_task else 0
+            conv = self.conversation
             return dict(enabled=self.enabled, actions=self.actions, read=self.read, key=self.key,
                         phase=self.phase, title=self.title, message=self.message,
                         ai=self.decision.public(), helium=bool(self.planner),
@@ -189,6 +301,12 @@ class Commands:
                         taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
                         openaiTasksReady=self.openai_tasks_ready(),
                         step=step, maxSteps=TASK_LIMIT,
+                        awaitingReply=conv.reply_kind == "question",
+                        pausedTask=conv.reply_kind == "paused",
+                        replyKind=conv.reply_kind,
+                        persistentCard=conv.persistent(),
+                        hasConversation=conv.active(),
+                        conversationTurns=len(conv.turns),
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
                         tasks=self.assistant.tasks, runningTask=running_task,
                         numberPage=self.assistant.page+1, numberPages=len(self.assistant.pages),
@@ -223,20 +341,41 @@ class Commands:
             if not job.intent or job.intent.label:
                 self.title = job.intent.action.capitalize() if job.intent else "Command"
 
-    def cancel(self, message="Cancelled"):
+    def cancel(self, message="Cancelled", *, preserve_pause=True):
         with self.lock:
-            self.heard = self.task_detail = ""
             self.assistant.live = False
             self.assistant.clear_numbers()
             job = self.request
             if not job:
+                self.heard = self.task_detail = ""
+                self.conversation.clear()
                 self.until = 0
                 self.rect = None
                 return False
+            pause_steer = bool(
+                preserve_pause
+                and self.assistant.enabled
+                and job.task is not None
+                and getattr(job.task, "autonomous", False)
+            )
+            if pause_steer:
+                pause_note = "Task paused · Continue or steer with your next message."
+                self.record_conversation(
+                    goal=job.task.goal,
+                    kind="paused",
+                    reply=pause_note,
+                    steps=job.task.history,
+                )
+                self.task_detail = pause_note
+            else:
+                self.heard = self.task_detail = ""
+                self.conversation.clear()
             job.cancelled.set()
             job.stop.set()
             if self.phase in ("running", "aiming"):
                 message = "Stopped · Check the app before trying again."
+            elif pause_steer and message == "Cancelled":
+                message = "Paused · Continue or steer in the Agent Bar"
             self._finish(job, message)
             return True
 
@@ -561,8 +700,15 @@ class Commands:
                                           not self._same_window(self.assistant.badge_window)):
                 self.assistant.clear_numbers()
             job = self.request
+            if self.conversation.active() and self.conversation.updated_at:
+                if (self.clock() - self.conversation.updated_at) >= CONVERSATION_TTL:
+                    self.conversation.clear()
+                    if not job:
+                        self.task_detail = ""
             if self.clock() >= self.until and (not job or self.phase == "listening"):
-                self.heard = self.task_detail = ""
+                self.heard = ""
+                if not self.conversation.persistent():
+                    self.task_detail = ""
             if not job:
                 if self.rect and (self.clock() >= self.until or
                                   self.desktop.foreground() != self.outline_target):

@@ -438,6 +438,7 @@ def main() -> int:
                 fixture.update(
                     phase="result", visible=True, runningTask=False, step=0,
                     title="Desktop task", message="OpenAI (gpt-6.1-terra) reports completion · 4 actions",
+                    replyKind="done", awaitingReply=False, pausedTask=False, persistentCard=False,
                 )
                 dry.refresh()
                 QTest.qWait(110)
@@ -445,8 +446,55 @@ def main() -> int:
                     assert dry.dock.grabWindow().save(str(output / "assistant-reply.png"))
                     screenshot_names.append("assistant-reply.png")
                 mock_commands.task_detail = ""
+                mock_commands.agent_reply = "Which file should I update with the summary: Report_Q1.txt or Report_Q2.txt?"
+                fixture.update(
+                    phase="idle", visible=False, runningTask=False, step=0,
+                    title="Ready", message="Task paused · More information needed",
+                    replyKind="question", awaitingReply=True, pausedTask=False, persistentCard=True,
+                    hasConversation=True, conversationTurns=1,
+                )
+                dry.refresh()
+                QTest.qWait(110)
+                assert dry.dock.rootObject().property("promptPlaceholder") == "Reply to CtrlSpeak…"
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-question.png"))
+                    screenshot_names.append("assistant-question.png")
+                mock_commands.agent_reply = "Stopped after Step 4 of 24 on Chrome. Your form draft is still open."
+                fixture.update(
+                    replyKind="paused", awaitingReply=False, pausedTask=True, persistentCard=True,
+                    message="Stopped · Check the app before trying again.",
+                )
+                dry.refresh()
+                QTest.qWait(110)
+                assert dry.dock.rootObject().property("promptPlaceholder") == "Continue or steer…"
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-paused.png"))
+                    screenshot_names.append("assistant-paused.png")
+                mock_commands.agent_reply = (
+                    "Cloud Hosting is over budget by $520 ($1,420 spent vs $900 planned).\n"
+                    "• Compute cluster scaled up during the March traffic spike (+$340).\n"
+                    "• Storage snapshots retained past 30 days (+$180).\n"
+                    "• All other categories (Payroll, Design, Analytics, Support) remain under budget.\n"
+                    "• Suggested next step: archive stale snapshots and cap autoscale replicas at 4."
+                )
+                fixture.update(
+                    replyKind="reply", awaitingReply=False, pausedTask=False, persistentCard=True,
+                    hasConversation=True, conversationTurns=2, message="",
+                )
+                dry.refresh()
+                QTest.qWait(110)
+                assert dry.dock.rootObject().property("promptPlaceholder") == "Ask a follow-up…"
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-qa-scroll.png"))
+                    screenshot_names.append("assistant-qa-scroll.png")
+                mock_commands.agent_reply = ""
+                mock_commands.task_detail = ""
                 mock_commands.heard = ""
-                fixture.update(phase="listening", visible=True, handsFree=True, message="Esc pauses")
+                fixture.update(
+                    phase="listening", visible=True, handsFree=True, message="Esc pauses",
+                    replyKind="", awaitingReply=False, pausedTask=False, persistentCard=False,
+                    hasConversation=False, conversationTurns=0,
+                )
                 dry.refresh()
                 QTest.qWait(100)
                 if output:

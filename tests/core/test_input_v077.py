@@ -270,3 +270,45 @@ def test_winio_forwards_cancellation_without_invoking_native_adapter(monkeypatch
     cancel = lambda: False
     winio.insert_text_into_focus("text", preserve_formatting=True, cancel_check=cancel)
     assert forwarded == [("text", {"preserve_formatting": True, "cancel_check": cancel})]
+
+
+def test_get_focused_control_ignores_stale_conhost_hwnd_caret(monkeypatch):
+    if not sys.platform.startswith("win"):
+        pytest.skip("Win32 GUITHREADINFO layout is Windows-only")
+    import utils.windows_input as win
+
+    fg_hwnd = 329600
+    stale_caret = 1966882
+    child_hwnd = 444111
+    state = {"focus": 0, "caret": stale_caret, "active": fg_hwnd}
+
+    def fake_gui_info(tid, ptr):
+        gui = ptr._obj
+        gui.hwndFocus = state["focus"]
+        gui.hwndCaret = state["caret"]
+        gui.hwndActive = state["active"]
+        return 1
+
+    fake_user32 = SimpleNamespace(
+        GetForegroundWindow=lambda: fg_hwnd,
+        GetWindowThreadProcessId=lambda hwnd, pid: 100,
+        AttachThreadInput=lambda a, b, flag: 0,
+        GetGUIThreadInfo=fake_gui_info,
+        IsWindow=lambda h: h in (fg_hwnd, child_hwnd),
+        GetAncestor=lambda h, flags: fg_hwnd if h in (fg_hwnd, child_hwnd) else 0,
+    )
+    fake_kernel32 = SimpleNamespace(GetCurrentThreadId=lambda: 100)
+    monkeypatch.setattr(win, "user32", fake_user32)
+    monkeypatch.setattr(win, "kernel32", fake_kernel32)
+
+    # Stale pseudo hwndCaret (IsWindow == False) is skipped -> returns valid fg_hwnd
+    assert win.get_focused_control() == fg_hwnd
+
+    # Valid child hwndFocus belonging to foreground is returned cleanly
+    state["focus"] = child_hwnd
+    assert win.get_focused_control() == child_hwnd
+
+    # Valid window belonging to a DIFFERENT root is rejected -> falls back to fg_hwnd
+    state["focus"] = 999999
+    fake_user32.IsWindow = lambda h: h in (fg_hwnd, 999999)
+    assert win.get_focused_control() == fg_hwnd

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from utils import command_desktop, screen_vision, screen_windows as win, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
-from utils.freefall.commands import Command, NORM1000, PIXELS, model_space, parse_all
+from utils.freefall.commands import Command, NORM1000, PIXELS, _unquote, model_space, parse_all
 from utils.screen_targets import Hit, Query
 from utils.window_intents import window_command
 
@@ -35,6 +35,12 @@ RECOVERABLE_ERRORS = (
 )
 _SMART_QUOTES = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
 _WINDOW_LINE = re.compile(r'^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?window\s+"([^"\r\n]{1,200})"`?\s*$', re.I)
+_MONITOR_INSPECT = re.compile(
+    r'^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?inspect\s+"?(?:monitor|display|screen)\s*(\d{1,2})"?`?\s*$',
+    re.I,
+)
+_REPLY_LINE = re.compile(r'^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?reply\s*:?\s*(".*")`?\s*$', re.I)
+_FAST_LOCAL_APPS = frozenset({"notepad", "calculator", "file explorer", "settings", "paint"})
 
 
 def requested(text):
@@ -48,7 +54,7 @@ def requested(text):
 def parse_action(answer, view):
     image_size = view.prompt.get("image_size") or (None, None)
     line = answer["action"]
-    if not line.isprintable() or len(line) > 2100:
+    if not line.isprintable() or len(line) > 2200:
         raise Unavailable("Expected one action. Task stopped.")
     cleaned = line.translate(_SMART_QUOTES).strip()
     win_match = _WINDOW_LINE.fullmatch(cleaned)
@@ -58,6 +64,18 @@ def parse_action(answer, view):
         if not task:
             raise Unavailable('Invalid window command. Use e.g. window "Move Notepad to screen 2".')
         return Command("window", {"text": spec, "task": task}, f'window "{spec}"')
+    mon_match = _MONITOR_INSPECT.fullmatch(cleaned)
+    if mon_match:
+        if not image_size[0]:
+            raise Unavailable("A visual point needs a current image.")
+        number = int(mon_match.group(1))
+        return Command("inspect", {"monitor": number}, f'inspect "monitor {number}"')
+    reply_match = _REPLY_LINE.fullmatch(cleaned)
+    if reply_match:
+        text = _unquote(reply_match.group(1)).strip()
+        if not text or len(text) > 1200:
+            raise Unavailable("Reply text is missing or too long (max 1200 characters).")
+        return Command("reply", {"text": text}, cleaned)
     space = NORM1000 if image_size[0] else PIXELS
     parsed = parse_all(line, elements=view.table, width=image_size[0], height=image_size[1], space=space)
     cmd = parsed[0] if len(parsed) == 1 else None
@@ -226,14 +244,22 @@ class Runner:
     def settle(self, cmd, before):
         # Allow the action itself to change focus. Adopt only the new foreground,
         # and never keep the exception active during a model call.
+        app_low = (before.target.app.casefold() if before.target and getattr(before.target, "app", None) else "")
         is_browser = bool(before.target and before.target.app in win.BROWSER_APPS.values())
-        initial_wait = .30 if (self.autonomous and is_browser and cmd.verb in ("click", "double", "press")) else .18
+        if self.autonomous and is_browser and cmd.verb in ("click", "double", "press"):
+            initial_wait = .28
+        elif self.autonomous and app_low in _FAST_LOCAL_APPS and cmd.verb != "open":
+            initial_wait = .08
+        elif self.autonomous and cmd.verb in ("type", "el_type"):
+            initial_wait = .14
+        else:
+            initial_wait = .18
         until = time.monotonic() + (3.5 if cmd.verb == "open" else .65)
         opened_new = False
         while True:
             if self.job.cancelled.wait(initial_wait) or not self.valid():
                 raise Unavailable("Task stopped.")
-            initial_wait = .18
+            initial_wait = .14
             current = self.c.desktop.foreground()
             if current and (cmd.verb != "open" or not desk.same(current, before.target)):
                 opened_new = cmd.verb == "open" and not desk.same(current, before.target)
@@ -245,7 +271,7 @@ class Runner:
         if opened_new:
             # Give newly launched/switched windows (especially UWP XAML apps) time to finish first-paint.
             app_name = (getattr(current, "app", "") or "").casefold()
-            paint_wait = .45 if app_name in ("calculator", "settings") else .35
+            paint_wait = .45 if app_name in ("calculator", "settings") else .32
             if self.job.cancelled.wait(paint_wait) or not self.valid():
                 raise Unavailable("Task stopped.")
             current = self.c.desktop.foreground() or current
@@ -298,6 +324,14 @@ class Runner:
             self.ocr = True
             return "Waited and checked again"
         if cmd.verb == "inspect":
+            if "monitor" in cmd.args:
+                num = cmd.args["monitor"]
+                monitors = view.prompt.get("monitors") or win.display_rects()
+                match = next((m for m in monitors if int(m.get("number", 0)) == num), None)
+                if not match or len(match.get("rect") or ()) != 4:
+                    raise Unavailable(f"Monitor {num} is missing. Choose an available monitor number or inspect X Y W H.")
+                self.zoom_box = tuple(int(v) for v in match["rect"])
+                return f"Zoomed into monitor {num}"
             self.zoom_box = view.desktop_rect(cmd.args["x"], cmd.args["y"], cmd.args["w"], cmd.args["h"])
             return "Zoomed into requested region"
         allow_cross_window = view.scope in ("desktop", "zoom") and cmd.verb in ("click", "double", "drag", "scroll", "window")
@@ -328,7 +362,8 @@ class Runner:
         if cmd.verb == "el_focus" and hit.role not in ("edit", "combobox", "document"):
             raise Unavailable("Choose an editable field to focus.")
         if cmd.verb == "el_type":
-            result = desk.fill(hit, cmd.args["text"], self.valid, self.arrived)
+            with win.glide_speed(.10 if self.autonomous else .24):
+                result = desk.fill(hit, cmd.args["text"], self.valid, self.arrived)
             self.last_field = (hit.identity, hit.role)
             return result
         if cmd.verb == "press":
@@ -372,11 +407,13 @@ class Runner:
                 direction, ticks = ("scroll down" if dy < 0 else "scroll up"), min(abs(dy), 8)
             else:
                 direction, ticks = ("scroll right" if dx > 0 else "scroll left"), min(abs(dx), 8)
-            return win.scroll(target_win, direction, self.valid, self.arrived, point=point, ticks=ticks)
+            with win.glide_speed(.10 if self.autonomous else .24):
+                return win.scroll(target_win, direction, self.valid, self.arrived, point=point, ticks=ticks)
         if cmd.verb == "drag":
             if view.scope == "window" and not win.unchanged(hit):
                 raise win.StaleTarget("The drag target moved.")
-            return desk.drag(view, cmd.args, self.valid)
+            with win.glide_speed(.10 if self.autonomous else .24):
+                return desk.drag(view, cmd.args, self.valid)
         gesture = "click"
         if cmd.verb == "double" or cmd.args.get("count") == 2:
             gesture = "double click"
@@ -384,14 +421,23 @@ class Runner:
             gesture = "right click"
         elif cmd.args.get("button", "left") != "left" or cmd.args.get("count", 1) > 2:
             raise Unavailable("Unsupported pointer gesture.")
-        if allow_cross_window and cmd.verb in ("click", "double"):
-            return win.click_point(hit.center, self.valid, self.arrived, gesture)
-        return win.dispatch(hit, self.valid, self.arrived, gesture)
+        with win.glide_speed(.10 if self.autonomous else .24):
+            if allow_cross_window and cmd.verb in ("click", "double"):
+                return win.click_point(hit.center, self.valid, self.arrived, gesture)
+            return win.dispatch(hit, self.valid, self.arrived, gesture)
 
-    def finish(self, status, detail=""):
+    def finish(self, status, detail="", *, reply_kind=""):
         with self.c.lock:
             if self.c.request is self.job:
-                self.c.task_detail = " ".join(detail.split())[:240]
+                clean = detail.strip()[:1200] if reply_kind in ("reply", "question") else " ".join(detail.split())[:1200]
+                self.c.task_detail = clean
+                if reply_kind and hasattr(self.c, "record_conversation"):
+                    self.c.record_conversation(
+                        goal=self.goal,
+                        kind=reply_kind,
+                        reply=clean,
+                        steps=self.history,
+                    )
                 self.c._finish(self.job, status)
 
     def run(self):
@@ -420,7 +466,9 @@ class Runner:
                                          screen_changed=False))
                 continue
             if cmd.verb == "say":
-                return self.finish("Task paused · More information needed", cmd.args["text"])
+                return self.finish("Task paused · More information needed", cmd.args["text"], reply_kind="question")
+            if cmd.verb == "reply":
+                return self.finish(f"{self.route} replied", cmd.args["text"], reply_kind="reply")
             if cmd.verb == "done":
                 evidence = cmd.args["text"].strip()
                 if ((self.mutations and not self.last_changed)
@@ -442,7 +490,7 @@ class Runner:
                         continue
                     return self.finish("Could not verify the final action. Check the app.")
                 unit = "action" if self.mutations == 1 else "actions"
-                return self.finish(f"{self.route} reports completion · {self.mutations} {unit}", evidence)
+                return self.finish(f"{self.route} reports completion · {self.mutations} {unit}", evidence, reply_kind="done")
             if turn == LIMIT:
                 break
             # Adapt Freefall Brain._repeats and _after_repeat to one action per turn.

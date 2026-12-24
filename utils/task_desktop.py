@@ -1,6 +1,7 @@
 """Local adapters for Freefall actions. Never pass planner text to a shell."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import ctypes
 import json
@@ -186,23 +187,40 @@ class View:
         """Compare each intended contact point with the frame the planner saw."""
         if not self.prompt.get("image_size") or self.image is None:
             raise win.StaleTarget("The visual target changed.")
-        for x, y in points:
-            self.pixel(x, y)
+        phys = [self.pixel(x, y) for x, y in points]
         if self.scope == "window":
             if win.bounds(self.target) != self.bounds:
                 raise win.StaleTarget("The visual target changed.")
             current = downscale(screen_vision.capture(self.bounds), 1440)
-            limit = 4
-        else:
-            current = screen_vision.capture(self.bounds)
             if current.size != self.image.size:
-                current = downscale(current, max(self.image.size))
-            limit = 18
+                raise win.StaleTarget("Window size changed.")
+            for x, y in points:
+                box = (max(0, x-16), max(0, y-16), min(self.image.width, x+16), min(self.image.height, y+16))
+                if diff_score(thumbnail(self.image.crop(box)), thumbnail(current.crop(box))) > 4:
+                    raise win.StaleTarget("The visual target changed.")
+            return
+        # Fast patch-only capture against native raw_image crop (<3 ms vs 183 ms full-desktop).
+        if self.raw_image is not None and len(self.raw_bounds) == 4:
+            dl, dt, dr, db = self.raw_bounds
+            for px, py in phys:
+                pbox = (max(dl, px - 36), max(dt, py - 36), min(dr, px + 36), min(db, py + 36))
+                if pbox[2] - pbox[0] < 4 or pbox[3] - pbox[1] < 4:
+                    continue
+                before = self.raw_image.crop((pbox[0] - dl, pbox[1] - dt, pbox[2] - dl, pbox[3] - dt))
+                after = screen_vision.capture(pbox)
+                if after.size != before.size:
+                    raise win.StaleTarget("Window size changed.")
+                if diff_score(thumbnail(before), thumbnail(after)) > 18:
+                    raise win.StaleTarget("The visual target changed.")
+            return
+        current = screen_vision.capture(self.bounds)
+        if current.size != self.image.size:
+            current = downscale(current, max(self.image.size))
         if current.size != self.image.size:
             raise win.StaleTarget("Window size changed.")
         for x, y in points:
             box = (max(0, x-16), max(0, y-16), min(self.image.width, x+16), min(self.image.height, y+16))
-            if diff_score(thumbnail(self.image.crop(box)), thumbnail(current.crop(box))) > limit:
+            if diff_score(thumbnail(self.image.crop(box)), thumbnail(current.crop(box))) > 18:
                 raise win.StaleTarget("The visual target changed.")
 
     def pixel(self, x, y):
@@ -333,29 +351,41 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
     apps, _ = desktop_windows.inventory(target)
     names = list(dict.fromkeys(row.target.app for row in apps))[:36]
     if full_desktop:
-        raw_image, desktop_box = screen_vision.capture_desktop(apps)
-        lines, hits = [], {}
-        table, _, _ = table_for(sequence, desktop_box, [], goal)
-        active_app = ""
-        target_bounds = ()
-        if target and not BLOCKED.search(target.app):
-            active_app = target.app
+        from PIL import Image
+
+        def _capture_and_scale():
+            raw, dbox = screen_vision.capture_desktop(apps)
+            if zoom_box:
+                is_monitor = (zoom_box[2] - zoom_box[0]) >= 1200 and (zoom_box[3] - zoom_box[1]) >= 700
+                img, vbox = screen_vision.crop_zoom(raw, dbox, zoom_box, max_dim=1920 if is_monitor else 1280)
+                return raw, dbox, img, vbox, "zoom"
+            img = downscale(raw, 2048, resample=Image.Resampling.BICUBIC)
+            return raw, dbox, img, dbox, "desktop"
+
+        def _read_uia():
+            if not target or BLOCKED.search(target.app):
+                return "", (), None
             try:
                 box = win.bounds(target)
-                target_bounds = box
                 rows = [h for h in win.elements(target) if win.visible(target, h.center)]
-                table, hits, lines = table_for(sequence, box, rows, goal)
+                return target.app, box, rows
             except Unavailable:
-                pass
+                return target.app, (), None
+
+        # Hide capture + resize latency behind the active-window UIA scan.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cap_future = pool.submit(_capture_and_scale)
+            uia_future = pool.submit(_read_uia)
+            raw_image, desktop_box, image, view_box, scope = cap_future.result()
+            active_app, target_bounds, uia_rows = uia_future.result()
+
+        lines, hits = [], {}
+        if uia_rows is not None and target_bounds:
+            table, hits, lines = table_for(sequence, target_bounds, uia_rows, goal)
+        else:
+            table, _, _ = table_for(sequence, desktop_box, [], goal)
         if not valid():
             raise Unavailable("Task interrupted.")
-        if zoom_box:
-            image, view_box = screen_vision.crop_zoom(raw_image, desktop_box, zoom_box)
-            scope = "zoom"
-        else:
-            image = downscale(raw_image, 2048)
-            view_box = desktop_box
-            scope = "desktop"
         vl, vt, vr, vb = view_box
         vw, vh = max(1, vr - vl), max(1, vb - vt)
         for item in lines:
@@ -605,15 +635,7 @@ def arrange_window(view, task, valid, begin):
 
 
 def focused(target):
-    win.protect(target)
-    try:
-        proc = subprocess.run([str(win.reader()), str(target.hwnd), str(target.pid), "focus"],
-                              check=True, timeout=4, stdin=subprocess.DEVNULL, capture_output=True,
-                              creationflags=subprocess.CREATE_NO_WINDOW, cwd=win.reader().parent)
-        data = json.loads(proc.stdout.decode("utf-8-sig"))
-        return data["id"], data["role"]
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        raise Unavailable("Cannot verify the focused field.") from None
+    return win.focused_element(target)
 
 
 def _focus_hwnd_for_window(active):
@@ -636,11 +658,46 @@ def _focus_hwnd_for_window(active):
     return active.focus
 
 
+def _vk_keys_for_char(ch: str):
+    """Map an ASCII calculator character to Win32 (modifier?, vk) using the active layout."""
+    fixed = {
+        "=": (13,),
+        ".": (0x6E,),  # VK_DECIMAL: inserts OS locale decimal separator on every locale
+        ",": (0x6E,),
+        "*": (0x6A,),  # VK_MULTIPLY
+        "+": (0x6B,),  # VK_ADD
+        "-": (0x6D,),  # VK_SUBTRACT
+        "/": (0x6F,),  # VK_DIVIDE
+    }
+    if ch in fixed:
+        return fixed[ch]
+    if sys.platform != "win32" or len(ch) != 1 or ord(ch) >= 128:
+        return None
+    try:
+        u = ctypes.windll.user32
+        fg = u.GetForegroundWindow()
+        tid = u.GetWindowThreadProcessId(fg, None) if fg else 0
+        layout = u.GetKeyboardLayout(tid)
+        packed = int(u.VkKeyScanExW(ord(ch), layout))
+        if packed == -1:
+            return None
+        vk = packed & 0xFF
+        shift_state = (packed >> 8) & 0xFF
+        if shift_state & 0x06:  # Ctrl/AltGr combos: fall back to Unicode packet
+            return None
+        return (16, vk) if (shift_state & 0x01) else (vk,)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
 def _deliver_text(text, active, valid):
     from utils.input_errors import InputInsertionError
     from utils.windows_input import get_class_name, send_unicode_input
+    cls = get_class_name(active.hwnd)
     is_browser = (active.app in win.BROWSER_APPS.values()
-                  or any(tok in get_class_name(active.hwnd) for tok in ("chrome", "mozilla")))
+                  or any(tok in cls for tok in ("chrome", "mozilla")))
+    is_calculator = active.app.casefold() == "calculator"
+    is_uwp = is_calculator or cls == "applicationframewindow"
     newline_keys = (16, 13) if is_browser else (13,)
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     target_hwnd = _focus_hwnd_for_window(active)
@@ -648,19 +705,41 @@ def _deliver_text(text, active, valid):
         if not valid():
             raise Unavailable("Task interrupted.")
         if line:
-            try:
-                ok = send_unicode_input(
-                    line,
-                    preserve_formatting=True,
-                    cancel_check=lambda: not valid(),
-                    target_hwnd=target_hwnd,
-                )
-            except InputInsertionError as exc:
-                if exc.events_inserted == 0 and not exc.may_have_inserted:
-                    raise Unavailable("Input focus changed. Nothing typed.") from None
-                raise Unavailable(str(exc)) from None
-            if not ok:
-                raise Unavailable("Windows did not accept the text.")
+            if is_calculator and all(ch in "0123456789+-*/.,()=% " for ch in line):
+                # UWP Calculator drops multi-char VK_PACKET bursts; pace individual VK presses.
+                for ch in line:
+                    if ch == " ":
+                        continue
+                    if not valid() or not same(command_desktop.foreground(), active):
+                        raise Unavailable("Input focus changed.")
+                    vk_seq = _vk_keys_for_char(ch)
+                    if vk_seq:
+                        command_desktop._send(vk_seq, valid)
+                    else:
+                        if not send_unicode_input(ch, preserve_formatting=True, cancel_check=lambda: not valid(),
+                                                  target_hwnd=target_hwnd):
+                            raise Unavailable("Windows did not accept the text.")
+                    time.sleep(.020)
+            else:
+                chunks = [line[i:i + 8] for i in range(0, len(line), 8)] if is_uwp else [line]
+                for chunk in chunks:
+                    if not valid():
+                        raise Unavailable("Task interrupted.")
+                    try:
+                        ok = send_unicode_input(
+                            chunk,
+                            preserve_formatting=True,
+                            cancel_check=lambda: not valid(),
+                            target_hwnd=target_hwnd,
+                        )
+                    except InputInsertionError as exc:
+                        if exc.events_inserted == 0 and not exc.may_have_inserted:
+                            raise Unavailable("Input focus changed. Nothing typed.") from None
+                        raise Unavailable(str(exc)) from None
+                    if not ok:
+                        raise Unavailable("Windows did not accept the text.")
+                    if is_uwp and len(chunks) > 1:
+                        time.sleep(.015)
         if idx + 1 < len(lines):
             if not same(command_desktop.foreground(), active) or not valid():
                 raise Unavailable("Input focus changed.")

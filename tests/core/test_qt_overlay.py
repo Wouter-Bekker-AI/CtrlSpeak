@@ -291,3 +291,184 @@ def test_dedicated_agent_bar_hotkey_toggle_keeps_dictation_separate():
     assert getattr(cmd, "agent_bar_toggle_seq", 0) == 1
     controller.release("ctrl_r")
     assert not controller._await_release and not controller.gestures.keys_down
+
+
+def test_agent_bar_persistent_cards_copy_clear_and_voice_typing_handoff(qt_app):
+    from PySide6.QtCore import QMetaObject
+    from PySide6.QtGui import QGuiApplication
+
+    fixture = dict(
+        number=11, assistant=True, enabled=True, key="f8", rect=None, visible=False,
+        phase="idle", title="Ready", message="", steps=[], seconds=0,
+        taskProvider="openai", taskModel="gpt-6.1-terra",
+        taskModels=["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
+        openaiTasksReady=True, tasks=True, runningTask=False, step=0, maxSteps=24,
+        handsFree=False, numbers=[], choices=[],
+        awaitingReply=False, pausedTask=False, replyKind="", persistentCard=False,
+        hasConversation=False, conversationTurns=0,
+    )
+    card = dict(
+        reply="", replyKind="", awaitingReply=False, pausedTask=False,
+        persistentCard=False, hasConversation=False, turns=0,
+    )
+    events = []
+
+    def clear_conversation():
+        events.append("clear")
+        card.update(reply="", replyKind="", awaitingReply=False, pausedTask=False,
+                    persistentCard=False, hasConversation=False, turns=0)
+        fixture.update(visible=False, phase="idle", message="", awaitingReply=False,
+                       pausedTask=False, replyKind="", persistentCard=False,
+                       hasConversation=False, conversationTurns=0)
+
+    def start_listen():
+        events.append("listen")
+        fixture.update(phase="listening", visible=True, handsFree=True, message="Esc pauses")
+
+    def cancel():
+        events.append("cancel")
+        fixture.update(phase="idle", visible=False, handsFree=False, message="")
+
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture),
+        conversation_card=lambda: dict(card),
+        clear_conversation=clear_conversation,
+        approve=lambda _n: False,
+        cancel=cancel,
+        listen=start_listen,
+        configure=lambda *_a: None,
+        run_text=lambda text: events.append(("run", text)) or True,
+        key="f8",
+        task_detail="",
+        heard="",
+        agent_bar_toggle_seq=0,
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(40)
+        root = panel.dock.rootObject()
+        assert root.property("promptPlaceholder") == "Ask CtrlSpeak to do something…"
+
+        # 1. Persistent QUESTION card stays visible even when visible=False (no 10s auto-wipe).
+        card.update(
+            reply="Should I update Report_Q1.txt or Report_Q2.txt?",
+            replyKind="question", awaitingReply=True, pausedTask=False,
+            persistentCard=True, hasConversation=True, turns=1,
+        )
+        fixture.update(visible=False, phase="idle", awaitingReply=True, replyKind="question",
+                       persistentCard=True, hasConversation=True, conversationTurns=1)
+        panel.refresh()
+        QTest.qWait(40)
+        assert root.property("hasResultBanner") is True
+        assert root.property("promptPlaceholder") == "Reply to CtrlSpeak…"
+        assert root.property("cardBadgeLabel") == "QUESTION"
+
+        # 2. Persistent PAUSED card switches placeholder to "Continue or steer…".
+        card.update(
+            reply="Paused after Step 3 of 24 on Chrome.",
+            replyKind="paused", awaitingReply=False, pausedTask=True,
+            persistentCard=True, hasConversation=True, turns=1,
+        )
+        fixture.update(awaitingReply=False, pausedTask=True, replyKind="paused")
+        panel.refresh()
+        QTest.qWait(40)
+        assert root.property("promptPlaceholder") == "Continue or steer…"
+        assert root.property("cardBadgeLabel") == "PAUSED"
+
+        # 3. Long Screen Q&A REPLY card is scrollable, copies to clipboard, and dismisses via clearConversation().
+        long_reply = "\n".join(f"Line {i}: Cloud Hosting budget detail and breakdown item." for i in range(1, 14))
+        card.update(
+            reply=long_reply, replyKind="reply", awaitingReply=False, pausedTask=False,
+            persistentCard=True, hasConversation=True, turns=2,
+        )
+        fixture.update(pausedTask=False, replyKind="reply", conversationTurns=2)
+        panel.refresh()
+        QTest.qWait(50)
+        assert root.property("promptPlaceholder") == "Ask a follow-up…"
+        scroll = root.findChild(QQuickItem, "dockReplyScroll")
+        assert scroll is not None and scroll.property("contentHeight") > scroll.property("height")
+        assert root.property("preferredHeight") <= 300
+
+        copy_btn = root.findChild(QQuickItem, "dockCopyReplyButton")
+        assert copy_btn is not None and QMetaObject.invokeMethod(copy_btn, "click")
+        QTest.qWait(30)
+        assert QGuiApplication.clipboard().text() == long_reply
+        assert root.property("copiedFeedback") is True
+
+        dismiss_btn = root.findChild(QQuickItem, "dockDismissCardButton")
+        assert dismiss_btn is not None and QMetaObject.invokeMethod(dismiss_btn, "click")
+        QTest.qWait(30)
+        assert "clear" in events
+        assert root.property("hasResultBanner") is False
+        assert root.property("promptPlaceholder") == "Ask CtrlSpeak to do something…"
+
+        # 4. Enter on empty bar starts listening and drops dock focus cleanly.
+        panel._set_dock_focusable(True)
+        QTest.qWait(30)
+        assert not (panel.dock.flags() & Qt.WindowDoesNotAcceptFocus)
+        QMetaObject.invokeMethod(root, "triggerSubmit")
+        QTest.qWait(40)
+        assert "listen" in events
+        assert panel.dock.flags() & Qt.WindowDoesNotAcceptFocus
+        assert root.property("hearing") is True
+
+        # 5. Type-to-override-mic while listening stops mic, focuses bar, and seeds typed text.
+        root.overrideListening.emit("open notepad")
+        QTest.qWait(40)
+        assert "cancel" in events
+        assert not (panel.dock.flags() & Qt.WindowDoesNotAcceptFocus)
+        prompt_field = root.findChild(QQuickItem, "dockPromptInput")
+        assert prompt_field.property("text") == "open notepad"
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+
+
+def test_persistent_card_survives_idle_clicks_and_typing_but_still_cancels_on_esc_or_busy():
+    from utils.dictation_integration import DesktopDictationController
+
+    cancels = []
+    mouse_calls = []
+    state = {"busy": False, "persistent": True}
+    cmd = SimpleNamespace(
+        enabled=True,
+        request=None,
+        busy=lambda: state["busy"],
+        cancel=lambda: cancels.append(True),
+        mouse=lambda x, y, left: mouse_calls.append((x, y, left)),
+        conversation_card=lambda: {"persistentCard": state["persistent"]},
+    )
+    host = SimpleNamespace(
+        settings={"dictation_primary_key": "ctrl_r", "dictation_secondary_key": "ctrl_l"},
+        client_enabled=True,
+        recording=False,
+        _hold_gesture_tentative=False,
+        is_transcription_busy=lambda: False,
+        commands=cmd,
+        _observe_pynput_press=lambda _k: None,
+        _observe_pynput_release=lambda _k: None,
+        logger=SimpleNamespace(warning=lambda *_a: None, exception=lambda *_a: None),
+    )
+    controller = DesktopDictationController(host)
+
+    # Idle + persistent card: ordinary typing, clicking, and scrolling in other apps do NOT auto-wipe it.
+    controller.press("a")
+    controller.release("a")
+    controller._click(100, 100, SimpleNamespace(name="left"), True)
+    controller._scroll(100, 100, 0, -1)
+    assert not cancels and not mouse_calls
+
+    # Esc still cancels/dismisses cleanly.
+    controller.press("esc")
+    controller.release("esc")
+    assert len(cancels) == 1
+
+    # When a task IS busy, any key, click, or scroll cancels immediately.
+    state["busy"] = True
+    controller.press("a")
+    controller.release("a")
+    controller._click(100, 100, SimpleNamespace(name="left"), True)
+    controller._scroll(100, 100, 0, -1)
+    assert len(cancels) == 3 and len(mouse_calls) == 1

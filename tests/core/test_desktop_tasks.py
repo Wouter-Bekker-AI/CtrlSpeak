@@ -870,3 +870,248 @@ def test_autonomous_duplicate_el_type_self_corrects_without_resending(monkeypatc
     assert typed == [("Full Name", "Elena Vance"), ("Email", "elena@example.com")]
     assert "Already performed that step earlier" in live.contexts[2]["previous_steps"][1]["observed"]
     assert "reports completion" in live.cmd.message
+
+
+def test_patch_only_check_pixels_captures_tiny_patch_not_full_desktop(monkeypatch):
+    raw = Image.new("RGB", (4480, 1440), "white")
+    img = desk.downscale(raw, 2048)
+    box = (0, 0, 4480, 1440)
+    table, hits, lines = desk.table_for(1, box, [], "Click target")
+    view = desk.View(
+        TARGET, box, table, hits,
+        dict(app="Chrome", controls=lines, image_size=list(img.size), zoomed=False),
+        img, (), scope="desktop", raw_image=raw, raw_bounds=box,
+    )
+    monkeypatch.setattr(win, "point_on_monitor", lambda x, y: True)
+
+    captured_boxes = []
+
+    def fake_capture(pbox):
+        captured_boxes.append(pbox)
+        return Image.new("RGB", (pbox[2] - pbox[0], pbox[3] - pbox[1]), "white")
+
+    monkeypatch.setattr(desk.screen_vision, "capture", fake_capture)
+    view.check_pixels((500, 300))
+    assert len(captured_boxes) == 1
+    l, t, r, b = captured_boxes[0]
+    assert (r - l) <= 72 and (b - t) <= 72  # Patch-only (<72x72), never 4480x1440!
+
+    # Changed patch pixels still trigger StaleTarget
+    monkeypatch.setattr(desk.screen_vision, "capture",
+                        lambda pbox: Image.new("RGB", (pbox[2] - pbox[0], pbox[3] - pbox[1]), "black"))
+    with pytest.raises(win.StaleTarget, match="visual target changed"):
+        view.check_pixels((500, 300))
+
+
+def test_monitor_inspect_shorthand_and_missing_monitor_recovery(monkeypatch, tmp_path):
+    v1 = _desktop_view(1, color="white", label="Start")
+    v1.prompt["monitors"] = [
+        {"number": 1, "primary": True, "rect": [0, 0, 2560, 1440], "grid": [0, 0, 571, 1000]},
+        {"number": 2, "primary": False, "rect": [2560, 0, 4480, 1080], "grid": [571, 0, 1000, 750]},
+    ]
+    cmd = tasks.parse_action(answer('inspect "monitor 2"'), v1)
+    assert cmd.verb == "inspect" and cmd.args == {"monitor": 2}
+    assert tasks.parse_action(answer("inspect display 1"), v1).args == {"monitor": 1}
+
+    zoom_boxes = []
+    v2 = _desktop_view(2, color="black", label="FoundOnD2")
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, v1, v2],
+        replies=[answer('inspect "monitor 9"'), answer('inspect "monitor 2"'), answer('done "FoundOnD2"')],
+    )
+    orig_observe = desk.observe
+
+    def track_observe(*a, **kw):
+        zoom_boxes.append(kw.get("zoom_box"))
+        return orig_observe(*a, **kw)
+
+    monkeypatch.setattr(desk, "observe", track_observe)
+    live.run("Task: inspect Display 2")
+    assert (2560, 0, 4480, 1080) in zoom_boxes
+    assert "reports completion" in live.cmd.message
+
+
+def test_reply_verb_screen_qa_zero_mutation_and_persistent_card(monkeypatch, tmp_path):
+    v1 = _desktop_view(1, color="white", label="Budget Chart")
+    explanation = "Cloud Hosting is over budget by $520 ($1,420 spent vs $900 limit)."
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1],
+        replies=[answer(f'reply "{explanation}"')],
+    )
+    now = [100.0]
+    live.cmd.clock = lambda: now[0]
+    live.run("Task: where did I go over budget and by how much?")
+
+    assert "replied" in live.cmd.message
+    assert live.cmd.task_detail == explanation
+    snap = live.cmd.snapshot()
+    assert snap["replyKind"] == "reply"
+    assert snap["persistentCard"] is True
+    assert snap["awaitingReply"] is False
+    assert snap["hasConversation"] is True
+    assert "$520" not in repr(snap)  # Privacy invariant: raw reply stays out of snapshot()
+    card = live.cmd.conversation_card()
+    assert card["reply"] == explanation and card["persistentCard"] is True
+
+    # Persistent card survives >10s poll() auto-wipe
+    now[0] += 30.0
+    live.cmd.poll()
+    assert live.cmd.task_detail == explanation and live.cmd.conversation_card()["persistentCard"] is True
+
+    # Expires cleanly after 15-minute TTL
+    now[0] += 905.0
+    live.cmd.poll()
+    assert live.cmd.task_detail == "" and not live.cmd.snapshot()["hasConversation"]
+
+
+def test_say_followup_and_esc_pause_and_steer_continuity(monkeypatch, tmp_path):
+    v1 = _desktop_view(1, color="white", label="Files")
+    v2 = _desktop_view(2, color="black", label="Final Verified")
+
+    # Part A: say -> follow-up carries original_goal & pending_question into next Runner
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, v1, v2],
+        replies=[
+            answer('say "Which file should I update: Report_Q1.txt or Report_Q2.txt?"'),
+            answer('done "Final Verified"'),
+        ],
+    )
+    live.run("Task: update the quarterly report")
+    assert live.cmd.snapshot()["awaitingReply"] is True
+    assert live.cmd.snapshot()["replyKind"] == "question"
+    assert "Report_Q1" not in repr(live.cmd.snapshot())
+    assert "Report_Q1" in live.cmd.conversation_card()["reply"]
+
+    # Follow-up text (even without "Task:" prefix!) routes directly to Runner with conversation context
+    live.screens = [v2]
+    assert live.cmd.run_text("Update Report Q2 with Final Verified")
+    live.cmd.worker.join(4)
+    assert not live.cmd.busy(), live.cmd.message
+    conv = live.contexts[-1].get("conversation")
+    assert conv is not None
+    assert "update the quarterly report" in conv["original_goal"].casefold()
+    assert "Report_Q1.txt" in conv["pending_question"]
+    assert "reports completion" in live.cmd.message
+    assert live.cmd.snapshot()["awaitingReply"] is False
+
+    # Part B: Esc Pause-and-Steer during a running autonomous task preserves goal + history
+    entered = threading.Event()
+    proceed = threading.Event()
+    v3 = _desktop_view(3, color="white", label="Step1")
+    v4 = _desktop_view(4, color="gray", label="SteeredDone")
+
+    live2 = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v3, v4],
+        replies=[],
+    )
+    calls = [0]
+
+    def blocking_next(key, model, context, frame, valid, **kw):
+        live2.contexts.append(json.loads(context))
+        calls[0] += 1
+        if calls[0] == 1:
+            entered.set()
+            proceed.wait(2.0)
+            raise Unavailable("Task interrupted.")
+        return answer('done "SteeredDone"')
+
+    monkeypatch.setattr(task_model.task_openai, "next_action", blocking_next)
+    assert live2.cmd.run_text("Task: organize desktop windows")
+    assert entered.wait(2.0)
+    assert live2.cmd.cancel() is True
+    proceed.set()
+    live2.cmd.worker.join(3)
+    assert live2.cmd.snapshot()["pausedTask"] is True
+    assert live2.cmd.snapshot()["replyKind"] == "paused"
+    assert live2.cmd.snapshot()["persistentCard"] is True
+
+    # Steering reply resumes with paused_goal in conversation context
+    live2.screens = [v4]
+    assert live2.cmd.run_text("Actually finish with SteeredDone")
+    live2.cmd.worker.join(3)
+    assert "organize desktop windows" in live2.contexts[-1]["conversation"]["paused_goal"]
+    assert "reports completion" in live2.cmd.message
+
+    # Explicit clear_conversation() wipes all continuity cleanly
+    live2.cmd.clear_conversation()
+    assert not live2.cmd.snapshot()["hasConversation"]
+    assert live2.cmd.task_detail == ""
+
+
+def test_uwp_calculator_single_char_paced_vk_typing(monkeypatch):
+    import utils.windows_input as windows_input
+
+    # Locale-independent VK_DECIMAL + numpad operators
+    assert desk._vk_keys_for_char(".") == (0x6E,)
+    assert desk._vk_keys_for_char(",") == (0x6E,)
+    assert desk._vk_keys_for_char("*") == (0x6A,)
+    assert desk._vk_keys_for_char("+") == (0x6B,)
+    assert desk._vk_keys_for_char("-") == (0x6D,)
+    assert desk._vk_keys_for_char("/") == (0x6F,)
+    assert desk._vk_keys_for_char("=") == (13,)
+
+    sent_keys = []
+    monkeypatch.setattr(windows_input, "get_class_name", lambda hwnd: "ApplicationFrameWindow")
+    monkeypatch.setattr(windows_input, "get_focused_control", lambda: 77)
+    real_vk = desk._vk_keys_for_char
+    monkeypatch.setattr(desk, "_vk_keys_for_char", lambda ch: real_vk(ch) if ch in ".,*+-/=" else (ord(ch.upper()),))
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: sent_keys.append(keys))
+    monkeypatch.setattr(desk.time, "sleep", lambda _: None)
+    monkeypatch.setattr(win, "protect", lambda *_: None)
+    monkeypatch.setattr(win, "cursor", lambda: (50, 50))
+
+    calc = desktop.Target(77, 88, 77, "Calculator")
+    monkeypatch.setattr(desktop, "foreground", lambda: calc)
+    assert desk.type_focused("145*1.18=", lambda: True, lambda p: None) == "Text sent to focused field"
+    assert len(sent_keys) == 9 and sent_keys[3] == (0x6A,) and sent_keys[5] == (0x6E,) and sent_keys[-1] == (13,)
+
+
+def test_openai_option_fallback_drops_unsupported_reasoning_and_caches(monkeypatch):
+    from utils import task_openai
+
+    task_openai._UNSUPPORTED_OPTIONS.clear()
+    seen_payloads = []
+
+    def poster(key, body):
+        data = json.loads(body.decode("utf-8"))
+        seen_payloads.append(data)
+        if "reasoning" in data:
+            raise task_openai._RejectedOptionError(400, "Unsupported parameter: 'reasoning'")
+        return {
+            "status": "completed",
+            "output_text": json.dumps(answer("wait 200")),
+        }
+
+    out = task_openai.next_action("sk-test", "gpt-6.1-terra", '{"goal":"hi"}', None, lambda: True, poster=poster)
+    assert out == answer("wait 200")
+    assert len(seen_payloads) == 2
+    assert "reasoning" in seen_payloads[0] and seen_payloads[0]["prompt_cache_key"] == task_openai.PROMPT_CACHE_KEY
+    assert "reasoning" not in seen_payloads[1]
+
+    # Subsequent call uses cached skip set directly (1 request, no 400 retry!)
+    out2 = task_openai.next_action("sk-test", "gpt-6.1-terra", '{"goal":"hi"}', None, lambda: True, poster=poster)
+    assert out2 == answer("wait 200") and len(seen_payloads) == 3 and "reasoning" not in seen_payloads[2]
+    task_openai._UNSUPPORTED_OPTIONS.clear()
+
+
+def test_glide_speed_context_and_reader_client_never_retries_activate(monkeypatch):
+    assert getattr(win._GLIDE_TLS, "duration", .24) == .24
+    with win.glide_speed(.10):
+        assert getattr(win._GLIDE_TLS, "duration") == .10
+    assert getattr(win._GLIDE_TLS, "duration", .24) == .24
+
+    calls = []
+
+    def fake_call(payload, *, timeout=5.0, retry_eof=True):
+        calls.append((payload["op"], retry_eof))
+        raise EOFError("pipe closed")
+
+    monkeypatch.setattr(win._READER_CLIENT, "call", fake_call)
+    hit = Hit(TARGET, "button", "OK", (10, 10, 40, 20), "1", method="invoke")
+    with pytest.raises(Unavailable, match="Activation unconfirmed"):
+        win._activate(hit)
+    assert calls == [("activate", False)]

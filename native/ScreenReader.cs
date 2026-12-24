@@ -1,10 +1,12 @@
-// CtrlSpeak Windows UIA bridge. One snapshot or one explicitly selected operation.
+// CtrlSpeak Windows UIA bridge. Supports legacy one-shot CLI and persistent NDJSON `serve` mode.
 // Adapts OpenSky app/controls/windows.js and Freefall clients/windows/src/uia.rs.
 // MIT license and source revisions in packaging/THIRD_PARTY_NOTICES.md.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Automation;
 using System.Web.Script.Serialization;
 
@@ -20,25 +22,24 @@ internal static class ScreenReader {
         ControlType.Menu, ControlType.MenuBar, ControlType.ToolBar, ControlType.Group
     };
 
-  // Ignore UIA defaults. A missing pattern must never look like "off".
-  static bool? State(AutomationElement element, string role) {
-    if (role == "checkbox" || role == "button") {
-      var value = element.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true);
-      if (value is ToggleState) {
-        if ((ToggleState)value == ToggleState.On) return true;
-        if ((ToggleState)value == ToggleState.Off) return false;
-      }
-    } else if (role == "radiobutton" || role == "tabitem" || role == "listitem") {
-      return element.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true) as bool?;
-    } else if (role == "menuitem" || role == "treeitem") {
-      var value = element.GetCurrentPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true);
-      if (value is ExpandCollapseState) {
-        if ((ExpandCollapseState)value == ExpandCollapseState.Expanded) return true;
-        if ((ExpandCollapseState)value == ExpandCollapseState.Collapsed) return false;
-      }
+    static bool? State(AutomationElement element, string role) {
+        if (role == "checkbox" || role == "button") {
+            var value = element.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true);
+            if (value is ToggleState) {
+                if ((ToggleState)value == ToggleState.On) return true;
+                if ((ToggleState)value == ToggleState.Off) return false;
+            }
+        } else if (role == "radiobutton" || role == "tabitem" || role == "listitem") {
+            return element.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true) as bool?;
+        } else if (role == "menuitem" || role == "treeitem") {
+            var value = element.GetCurrentPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true);
+            if (value is ExpandCollapseState) {
+                if ((ExpandCollapseState)value == ExpandCollapseState.Expanded) return true;
+                if ((ExpandCollapseState)value == ExpandCollapseState.Collapsed) return false;
+            }
+        }
+        return null;
     }
-    return null;
-  }
 
     public class Request {
         public string id { get; set; }
@@ -52,8 +53,21 @@ internal static class ScreenReader {
         public string owner { get; set; }
     }
 
+    public class ServeCommand {
+        public string op { get; set; }
+        public long hwnd { get; set; }
+        public int pid { get; set; }
+        public int x { get; set; }
+        public int y { get; set; }
+        public Request request { get; set; }
+    }
+
     static bool Available(AutomationElement el, AutomationProperty prop) {
         return true.Equals(el.GetCachedPropertyValue(prop, true));
+    }
+
+    static bool AvailableCurrent(AutomationElement el, AutomationProperty prop) {
+        return true.Equals(el.GetCurrentPropertyValue(prop, true));
     }
 
     static string Method(AutomationElement el, string role) {
@@ -62,6 +76,16 @@ internal static class ScreenReader {
         if ((role == "radiobutton" || role == "listitem") &&
             Available(el, AutomationElement.IsSelectionItemPatternAvailableProperty)) return "select";
         if (role == "button" && Available(el, AutomationElement.IsInvokePatternAvailableProperty))
+            return "invoke";
+        return "";
+    }
+
+    static string MethodCurrent(AutomationElement el, string role) {
+        if ((role == "checkbox" || role == "button") &&
+            AvailableCurrent(el, AutomationElement.IsTogglePatternAvailableProperty)) return "toggle";
+        if ((role == "radiobutton" || role == "listitem") &&
+            AvailableCurrent(el, AutomationElement.IsSelectionItemPatternAvailableProperty)) return "select";
+        if (role == "button" && AvailableCurrent(el, AutomationElement.IsInvokePatternAvailableProperty))
             return "invoke";
         return "";
     }
@@ -94,7 +118,7 @@ internal static class ScreenReader {
         return null;
     }
 
-    static int[] Box(System.Windows.Rect r) {
+    static int[] Box(Rect r) {
         return new int[] { (int)Math.Round(r.X), (int)Math.Round(r.Y),
                            (int)Math.Round(r.Width), (int)Math.Round(r.Height) };
     }
@@ -107,6 +131,24 @@ internal static class ScreenReader {
         return type.ProgrammaticName.Substring("ControlType.".Length).ToLowerInvariant();
     }
 
+    static CacheRequest BuildCache(bool fullElements) {
+        var cache = new CacheRequest();
+        foreach (var prop in new[] { AutomationElement.NameProperty, AutomationElement.ControlTypeProperty,
+                AutomationElement.AutomationIdProperty, AutomationElement.HelpTextProperty,
+                AutomationElement.IsRangeValuePatternAvailableProperty, AutomationElement.IsScrollPatternAvailableProperty,
+                AutomationElement.IsExpandCollapsePatternAvailableProperty, AutomationElement.IsValuePatternAvailableProperty,
+                WindowPattern.IsModalProperty, AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty,
+                AutomationElement.IsPasswordProperty, AutomationElement.HasKeyboardFocusProperty,
+                AutomationElement.BoundingRectangleProperty,
+                AutomationElement.RuntimeIdProperty, SelectionItemPattern.IsSelectedProperty,
+                AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsSelectionItemPatternAvailableProperty,
+                AutomationElement.IsInvokePatternAvailableProperty, TogglePattern.ToggleStateProperty,
+                ExpandCollapsePattern.ExpandCollapseStateProperty })
+            cache.Add(prop);
+        cache.AutomationElementMode = fullElements ? AutomationElementMode.Full : AutomationElementMode.None;
+        return cache;
+    }
+
     static readonly List<object> rows = new List<object>();
     static AutomationElement target;
     static Request request;
@@ -114,21 +156,30 @@ internal static class ScreenReader {
     static bool truncated;
     static Stopwatch scanBudget;
 
-    static void Visit(AutomationElement element, string parent, int depth, bool flat,
-                      string owner = "", int sibling = 0, string layer = "") {
-        if (++visited > 8000 || depth > 48 || rows.Count >= 2500 ||
-            (scanBudget != null && scanBudget.ElapsedMilliseconds > 1500)) { truncated = true; return; }
+    static void ResetState(Request req) {
+        rows.Clear();
+        target = null;
+        request = req;
+        visited = 0;
+        truncated = false;
+        scanBudget = Stopwatch.StartNew();
+    }
+
+    static void RecordElement(AutomationElement element, string parent, int depth,
+                              string owner, int sibling, string layer,
+                              out string id, out string name, out ControlType type, out bool skipChildren) {
         var c = element.Cached;
-        if (c.IsPassword || !c.IsEnabled) return;
+        id = "";
+        name = "";
+        type = c.ControlType;
+        skipChildren = false;
+        if (c.IsPassword || !c.IsEnabled) { skipChildren = true; return; }
         var r = c.BoundingRectangle;
-        var type = c.ControlType;
-        string name = Name(c.Name), role = Role(type);
+        name = Name(c.Name);
+        string role = Role(type);
         string automation = Name(c.AutomationId), help = Name(c.HelpText);
-        if (type == ControlType.Menu || type == ControlType.MenuBar) layer = "menu";
-        if (type == ControlType.Window && (depth > 0 ||
-            Available(element, WindowPattern.IsModalProperty))) layer = "dialog";
         var runtime = element.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty) as int[];
-        string id = runtime == null ? "" : String.Join(".", runtime);
+        id = runtime == null ? "" : String.Join(".", runtime);
         if (!c.IsOffscreen && !r.IsEmpty && r.Width >= 3 && r.Height >= 3 &&
                 Array.IndexOf(Types, type) >= 0) {
             if (runtime != null) {
@@ -140,24 +191,62 @@ internal static class ScreenReader {
                                automation, help, owner, sibling, depth, layer, actions,
                                focused = c.HasKeyboardFocus });
                 if (request != null && request.id == id && request.role == role && request.name == name &&
-                    request.parent == parent && request.owner == owner && request.automation == automation && request.method == method && request.state == state &&
+                    request.parent == parent && request.owner == owner && request.automation == automation &&
+                    request.method == method && request.state == state &&
                     Array.TrueForAll(new int[]{0,1,2,3}, i => request.rect[i] == rect[i])) {
                     if (target != null) throw new InvalidOperationException();
                     target = element;
                 }
             }
         }
-        if (flat) return;
-        var children = element.CachedChildren;
+    }
+
+    static void VisitFlat(AutomationElement element) {
+        if (++visited > 8000 || rows.Count >= 2500 ||
+            (scanBudget != null && scanBudget.ElapsedMilliseconds > 1500)) { truncated = true; return; }
+        string id, name;
+        ControlType type;
+        bool skip;
+        RecordElement(element, "", 0, "", 0, "", out id, out name, out type, out skip);
+    }
+
+    static void VisitSubtree(AutomationElement element, string parent, int depth,
+                             string owner, int sibling, string layer) {
+        if (++visited > 8000 || depth > 48 || rows.Count >= 2500 ||
+            (scanBudget != null && scanBudget.ElapsedMilliseconds > 1500)) { truncated = true; return; }
+        string id, name;
+        ControlType type;
+        bool skip;
+        try {
+            var c = element.Cached;
+            if (c.ControlType == ControlType.Menu || c.ControlType == ControlType.MenuBar) layer = "menu";
+            if (c.ControlType == ControlType.Window && (depth > 0 ||
+                Available(element, WindowPattern.IsModalProperty))) layer = "dialog";
+            RecordElement(element, parent, depth, owner, sibling, layer, out id, out name, out type, out skip);
+        } catch (ElementNotAvailableException) {
+            return;
+        } catch (COMException) {
+            return;
+        }
+        if (skip) return;
+        AutomationElementCollection children;
+        try {
+            children = element.CachedChildren;
+        } catch (ElementNotAvailableException) {
+            return;
+        } catch (COMException) {
+            return;
+        }
         if (children == null) return;
+        string nextParent = parent;
         if (depth > 0 && name != "" && type != ControlType.Edit && type != ControlType.Text &&
             type != ControlType.Document && type != ControlType.TabItem) {
-            parent = parent == "" ? name : parent + " / " + name;
-            if (parent.Length > 240) parent = parent.Substring(parent.Length-240);
+            nextParent = parent == "" ? name : parent + " / " + name;
+            if (nextParent.Length > 240) nextParent = nextParent.Substring(nextParent.Length - 240);
         }
         int index = 0;
         foreach (AutomationElement child in children) {
-            Visit(child, parent, depth+1, false, id, index++, layer);
+            VisitSubtree(child, nextParent, depth + 1, id, index++, layer);
             if (truncated) break;
         }
     }
@@ -181,23 +270,176 @@ internal static class ScreenReader {
         return false;
     }
 
-    static bool Press(IntPtr hwnd, int pid, AutomationElement root) {
-        if (target == null || truncated || GetForegroundWindow() != hwnd ||
-            !SameWindow(target, root, pid) || target.Current.IsPassword || target.Current.IsOffscreen ||
-            !target.Current.IsEnabled || Name(target.Current.Name) != request.name ||
-            State(target, request.role) != request.state || Role(target.Current.ControlType) != request.role ||
-            String.Join(".", target.GetRuntimeId()) != request.id) return false;
-        var rect = Box(target.Current.BoundingRectangle);
-        for (int i=0; i<4; ++i) if (rect[i] != request.rect[i]) return false;
+    static bool ExactMatchesRequest(AutomationElement el, AutomationElement root, int pid, Request req) {
+        if (el == null || req == null) return false;
+        try {
+            if (!SameWindow(el, root, pid)) return false;
+            var cur = el.Current;
+            if (cur.IsPassword || cur.IsOffscreen || !cur.IsEnabled) return false;
+            string role = Role(cur.ControlType);
+            if (role != req.role || Name(cur.Name) != req.name) return false;
+            if (String.Join(".", el.GetRuntimeId()) != req.id) return false;
+            if (State(el, req.role) != req.state) return false;
+            var rect = Box(cur.BoundingRectangle);
+            for (int i = 0; i < 4; ++i) if (rect[i] != req.rect[i]) return false;
+            return true;
+        } catch (Exception) {
+            return false;
+        }
+    }
+
+    static AutomationElement FindByPoint(AutomationElement root, int pid, Request req) {
+        if (req == null || req.rect == null || req.rect.Length != 4) return null;
+        try {
+            double cx = req.rect[0] + req.rect[2] / 2.0;
+            double cy = req.rect[1] + req.rect[3] / 2.0;
+            var node = AutomationElement.FromPoint(new Point(cx, cy));
+            var walker = TreeWalker.ControlViewWalker;
+            for (int i = 0; i < 8 && node != null; i++) {
+                if (ExactMatchesRequest(node, root, pid, req)) return node;
+                if (Automation.Compare(node, root)) break;
+                node = walker.GetParent(node);
+            }
+        } catch (Exception) {
+        }
+        return null;
+    }
+
+    static List<object> ProbePoint(AutomationElement root, int pid, int x, int y) {
+        var found = new List<object>();
+        try {
+            var node = AutomationElement.FromPoint(new Point(x, y));
+            var walker = TreeWalker.ControlViewWalker;
+            for (int i = 0; i < 8 && node != null; i++) {
+                if (SameWindow(node, root, pid)) {
+                    var cur = node.Current;
+                    if (!cur.IsPassword && cur.IsEnabled && !cur.IsOffscreen) {
+                        var r = cur.BoundingRectangle;
+                        var runtime = node.GetRuntimeId();
+                        if (!r.IsEmpty && runtime != null) {
+                            string role = Role(cur.ControlType);
+                            string id = String.Join(".", runtime);
+                            string name = Name(cur.Name);
+                            string automation = Name(cur.AutomationId);
+                            string help = Name(cur.HelpText);
+                            bool? state = State(node, role);
+                            string method = MethodCurrent(node, role);
+                            found.Add(new {
+                                id, role, name, rect = Box(r), state, method,
+                                selected = state == true, automation, help,
+                                focused = cur.HasKeyboardFocus
+                            });
+                        }
+                    }
+                }
+                if (Automation.Compare(node, root)) break;
+                node = walker.GetParent(node);
+            }
+        } catch (Exception) {
+        }
+        return found;
+    }
+
+    static bool Press(IntPtr hwnd, int pid, AutomationElement root, AutomationElement candidate) {
+        if (candidate == null || GetForegroundWindow() != hwnd ||
+            !ExactMatchesRequest(candidate, root, pid, request)) return false;
         object pattern;
-        if (request.method == "invoke" && target.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
+        if (request.method == "invoke" && candidate.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
             ((InvokePattern)pattern).Invoke();
-        else if (request.method == "toggle" && target.TryGetCurrentPattern(TogglePattern.Pattern, out pattern))
+        else if (request.method == "toggle" && candidate.TryGetCurrentPattern(TogglePattern.Pattern, out pattern))
             ((TogglePattern)pattern).Toggle();
-        else if (request.method == "select" && target.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern))
+        else if (request.method == "select" && candidate.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern))
             ((SelectionItemPattern)pattern).Select();
         else return false;
         return true;
+    }
+
+    static int Execute(string op, IntPtr hwnd, int pid, Request req, int px, int py, out object data) {
+        data = null;
+        var root = AutomationElement.FromHandle(hwnd);
+        if (root == null || root.Current.ProcessId != pid || root.Current.IsPassword) return 2;
+        AutomationElement focus = null;
+        try {
+            focus = AutomationElement.FocusedElement;
+            if (focus != null && focus.Current.IsPassword) return 2;
+        } catch (ElementNotAvailableException) {
+            focus = null;
+        } catch (COMException) {
+            focus = null;
+        }
+        if (op == "focus") {
+            if (focus == null || GetForegroundWindow() != hwnd) return 3;
+            data = new {
+                id = String.Join(".", focus.GetRuntimeId()),
+                role = Role(focus.Current.ControlType)
+            };
+            return 0;
+        }
+        if (op == "probe") {
+            data = ProbePoint(root, pid, px, py);
+            return 0;
+        }
+        ResetState(req);
+        if (op == "activate") {
+            // Fast path: locate exact target via FromPoint (~10 ms vs full tree scan).
+            var direct = FindByPoint(root, pid, req);
+            if (direct != null) return Press(hwnd, pid, root, direct) ? 0 : 4;
+            var cache = BuildCache(true);
+            cache.TreeScope = TreeScope.Subtree;
+            cache.TreeFilter = Automation.ControlViewCondition;
+            VisitSubtree(root.GetUpdatedCache(cache), "", 0, "", 0, "");
+            if (truncated) return 4;
+            return Press(hwnd, pid, root, target) ? 0 : 4;
+        }
+        if (op == "tabs") {
+            var cache = BuildCache(false);
+            using (cache.Activate()) {
+                var tabs = root.FindAll(TreeScope.Descendants, new PropertyCondition(
+                                        AutomationElement.ControlTypeProperty, ControlType.TabItem));
+                foreach (AutomationElement tab in tabs) VisitFlat(tab);
+            }
+            data = rows;
+            return 0;
+        }
+        // Single-COM-call cached subtree fetch (AutomationElementMode.None) avoids
+        // per-node cross-process round-trips on busy Qt/Chrome UI threads.
+        var subtreeCache = BuildCache(false);
+        subtreeCache.TreeScope = TreeScope.Subtree;
+        subtreeCache.TreeFilter = Automation.ControlViewCondition;
+        VisitSubtree(root.GetUpdatedCache(subtreeCache), "", 0, "", 0, "");
+        data = rows;
+        return 0;
+    }
+
+    static int Serve(JavaScriptSerializer json) {
+        const int IdleTimeoutMs = 60000;
+        while (true) {
+            var readTask = Task.Run(() => Console.In.ReadLine());
+            if (!readTask.Wait(IdleTimeoutMs)) return 0;
+            string line = readTask.Result;
+            if (line == null) return 0;
+            line = line.Trim();
+            if (line.Length == 0) continue;
+            try {
+                var cmd = json.Deserialize<ServeCommand>(line);
+                if (cmd == null || String.IsNullOrEmpty(cmd.op)) {
+                    Console.WriteLine(json.Serialize(new { ok = false, code = 3, error = "invalid" }));
+                    Console.Out.Flush();
+                    continue;
+                }
+                if (cmd.op == "quit") return 0;
+                object data;
+                int code = Execute(cmd.op, new IntPtr(cmd.hwnd), cmd.pid, cmd.request, cmd.x, cmd.y, out data);
+                if (code == 0)
+                    Console.WriteLine(json.Serialize(new { ok = true, code = 0, data }));
+                else
+                    Console.WriteLine(json.Serialize(new { ok = false, code, error = "failed" }));
+                Console.Out.Flush();
+            } catch (Exception ex) {
+                Console.WriteLine(json.Serialize(new { ok = false, code = 3, error = ex.GetType().Name }));
+                Console.Out.Flush();
+            }
+        }
     }
 
     [MTAThread]
@@ -206,58 +448,22 @@ internal static class ScreenReader {
             SetProcessDpiAwarenessContext(new IntPtr(-4));
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
             Console.InputEncoding = new System.Text.UTF8Encoding(false);
-            var hwnd = new IntPtr(long.Parse(args[0]));
-            int pid = int.Parse(args[1]);
-            var root = AutomationElement.FromHandle(hwnd);
-            if (root == null || root.Current.ProcessId != pid || root.Current.IsPassword) return 2;
-            AutomationElement focus = null;
-            try {
-                focus = AutomationElement.FocusedElement;
-                if (focus != null && focus.Current.IsPassword) return 2;
-            } catch (ElementNotAvailableException) {
-                focus = null;
-            } catch (COMException) {
-                focus = null;
-            }
             var json = new JavaScriptSerializer();
             json.MaxJsonLength = 8388608;
-            if (args[2] == "focus") {
-                if (focus == null || GetForegroundWindow() != hwnd) return 3;
-                Console.Write(json.Serialize(new {
-                    id = String.Join(".", focus.GetRuntimeId()),
-                    role = Role(focus.Current.ControlType)
-                }));
-                return 0;
+            if (args.Length >= 1 && args[0] == "serve") {
+                return Serve(json);
             }
-            if (args[2] == "activate") request = json.Deserialize<Request>(Console.ReadLine());
-            var cache = new CacheRequest();
-            foreach (var prop in new[] { AutomationElement.NameProperty, AutomationElement.ControlTypeProperty,
-                    AutomationElement.AutomationIdProperty, AutomationElement.HelpTextProperty,
-                    AutomationElement.IsRangeValuePatternAvailableProperty, AutomationElement.IsScrollPatternAvailableProperty,
-                    AutomationElement.IsExpandCollapsePatternAvailableProperty, AutomationElement.IsValuePatternAvailableProperty,
-                    WindowPattern.IsModalProperty, AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty,
-                    AutomationElement.IsPasswordProperty, AutomationElement.HasKeyboardFocusProperty,
-                    AutomationElement.BoundingRectangleProperty,
-                    AutomationElement.RuntimeIdProperty, SelectionItemPattern.IsSelectedProperty,
-                    AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsSelectionItemPatternAvailableProperty,
-                    AutomationElement.IsInvokePatternAvailableProperty, TogglePattern.ToggleStateProperty,
-                    ExpandCollapsePattern.ExpandCollapseStateProperty })
-                cache.Add(prop);
-            if (request == null) cache.AutomationElementMode = AutomationElementMode.None;
-            if (args[2] == "tabs") {
-                using (cache.Activate()) {
-                    var tabs = root.FindAll(TreeScope.Descendants, new PropertyCondition(
-                                            AutomationElement.ControlTypeProperty, ControlType.TabItem));
-                    foreach (AutomationElement tab in tabs) Visit(tab, "", 0, true);
-                }
-            } else {
-                cache.TreeScope = TreeScope.Subtree;
-                cache.TreeFilter = Automation.ControlViewCondition;
-                scanBudget = Stopwatch.StartNew();
-                Visit(root.GetUpdatedCache(cache), "", 0, false);
-            }
-            if (request != null) return Press(hwnd, pid, root) ? 0 : 4;
-            Console.WriteLine(json.Serialize(rows));
+            var hwnd = new IntPtr(long.Parse(args[0]));
+            int pid = int.Parse(args[1]);
+            string op = args[2];
+            Request req = op == "activate" ? json.Deserialize<Request>(Console.ReadLine()) : null;
+            int px = args.Length >= 5 ? int.Parse(args[3]) : 0;
+            int py = args.Length >= 5 ? int.Parse(args[4]) : 0;
+            object data;
+            int code = Execute(op, hwnd, pid, req, px, py, out data);
+            if (code != 0) return code;
+            if (op == "focus") Console.Write(json.Serialize(data));
+            else if (op != "activate") Console.WriteLine(json.Serialize(data));
             return 0;
         } catch (Exception ex) {
             Console.Error.WriteLine(ex.GetType().Name);

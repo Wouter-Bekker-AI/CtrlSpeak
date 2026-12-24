@@ -18,11 +18,11 @@ def fit_size(width: int, height: int, max_edge: int) -> tuple[int, int]:
     return max(1, round(width * s)), max(1, round(height * s))
 
 
-def downscale(img: Image.Image, max_edge: int) -> Image.Image:
+def downscale(img: Image.Image, max_edge: int, *, resample=Image.Resampling.LANCZOS) -> Image.Image:
     size = fit_size(img.width, img.height, max_edge)
     if size == img.size:
         return img
-    return img.resize(size, Image.Resampling.LANCZOS)
+    return img.resize(size, resample)
 
 
 def encode_jpeg(img: Image.Image, quality: int = 70, *, subsampling: int = -1) -> bytes:
