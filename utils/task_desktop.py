@@ -418,6 +418,8 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
 
 
 def _app_exe(app, table=APP_PATHS):
+    if sys.platform != "win32":
+        return None
     import winreg
     name = table.get(app.casefold())
     if not name:
