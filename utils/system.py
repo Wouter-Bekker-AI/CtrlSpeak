@@ -2314,6 +2314,18 @@ def open_tray_flyout(icon, item):
     enqueue_management_task(_show_tray_flyout, icon)
 
 
+def open_agent_bar_from_tray(icon, item):
+    from utils.gui import _open_agent_bar
+
+    enqueue_management_task(_open_agent_bar, icon)
+
+
+def open_commands_from_tray(icon, item):
+    from utils.gui import _open_commands_page
+
+    enqueue_management_task(_open_commands_page, icon)
+
+
 def check_for_updates_from_tray(icon, item):
     from utils.gui import _open_and_check_updates
 
@@ -2363,6 +2375,10 @@ def _build_native_tray_menu(pystray):
     groups = (
         (item(_tray_status_label, None, enabled=False),
          item("Show / hide quick panel", open_tray_flyout, default=True),
+         item("Ask CtrlSpeak", open_agent_bar_from_tray,
+              visible=lambda _m: sys.platform.startswith("win"),
+              enabled=lambda _m: client_enabled),
+         item("Commands", open_commands_from_tray),
          item("Open control centre", open_management_dialog)),
         (item("Start hands-free (3 seconds)", lambda _i, _m: _start_mode_from_tray("hands_free"),
               visible=lambda m: not is_transcription_busy(m), enabled=can_start),

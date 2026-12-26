@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -82,23 +83,29 @@ def clipboard_sequence():
 def _valid_type_text(text):
     return bool(text) and len(text) <= MAX_FILL_CHARS and all(ch.isprintable() or ch in "\n\t" for ch in text)
 KEYS = {("return",): (13,), ("shift", "return"): (16, 13), ("option", "return"): (18, 13),
-        ("tab",): (9,), ("shift", "tab"): (16, 9), ("escape",): (27,), ("space",): (32,),
+        ("tab",): (9,), ("shift", "tab"): (16, 9), ("option", "tab"): (18, 9),
+        ("escape",): (27,), ("control", "escape"): (17, 27), ("cmd",): (91,), ("space",): (32,),
         ("delete",): (8,), ("forwarddelete",): (46,), ("f2",): (113,), ("f5",): (116,), ("f6",): (117,),
         ("up",): (38,), ("down",): (40,), ("left",): (37,), ("right",): (39,),
         ("pageup",): (33,), ("pagedown",): (34,), ("home",): (36,), ("end",): (35,),
         ("shift", "home"): (16, 36), ("shift", "end"): (16, 35),
         ("control", "home"): (17, 36), ("control", "end"): (17, 35),
-        ("control", "a"): (17, 65), ("control", "c"): (17, 67), ("control", "v"): (17, 86),
-        ("control", "shift", "v"): (17, 16, 86), ("control", "x"): (17, 88), ("control", "z"): (17, 90),
-        ("control", "y"): (17, 89), ("control", "shift", "z"): (17, 16, 90), ("control", "f"): (17, 70),
-        ("control", "h"): (17, 72), ("control", "l"): (17, 76), ("control", "t"): (17, 84),
-        ("control", "w"): (17, 87), ("control", "shift", "t"): (17, 16, 84), ("control", "s"): (17, 83),
-        ("control", "shift", "s"): (17, 16, 83), ("control", "n"): (17, 78),
+        ("control", "a"): (17, 65), ("control", "c"): (17, 67), ("control", "shift", "c"): (17, 16, 67),
+        ("control", "v"): (17, 86), ("control", "shift", "v"): (17, 16, 86), ("control", "x"): (17, 88),
+        ("control", "z"): (17, 90), ("control", "y"): (17, 89), ("control", "shift", "z"): (17, 16, 90),
+        ("control", "f"): (17, 70), ("control", "h"): (17, 72), ("control", "l"): (17, 76),
+        ("control", "p"): (17, 80), ("control", "shift", "p"): (17, 16, 80),
+        ("control", "t"): (17, 84), ("control", "w"): (17, 87), ("control", "shift", "t"): (17, 16, 84),
+        ("control", "s"): (17, 83), ("control", "shift", "s"): (17, 16, 83), ("control", "n"): (17, 78),
         ("control", "shift", "n"): (17, 16, 78), ("control", "tab"): (17, 9),
         ("control", "shift", "tab"): (17, 16, 9), ("control", "+"): (17, 187),
         ("control", "="): (17, 187), ("control", "-"): (17, 189), ("control", "0"): (17, 48),
-        ("option", "d"): (18, 68), ("option", "left"): (18, 37), ("option", "right"): (18, 39),
+        ("option", "d"): (18, 68), ("option", "n"): (18, 78), ("option", "s"): (18, 83),
+        ("option", "left"): (18, 37), ("option", "right"): (18, 39),
         ("k",): (75,), ("/",): (191,)}
+_FAST_PASTE_APPS = frozenset({"Notepad", "Visual Studio Code", "Word", "Chrome", "Edge", "Firefox", "Brave"})
+_START_APPS_LOCK = threading.Lock()
+_START_APPS_CACHE: list[dict] | None = None
 
 
 def same(a, b):
@@ -153,7 +160,7 @@ class View:
     def corroborates(self, evidence, *, verified_outcomes=()):
         """Require a quotation in the last observation before reporting a result."""
         def words(text):
-            return " ".join(re.findall(r"\w+", text.casefold()))
+            return " ".join(re.findall(r"[^\W_]+", text.casefold()))
         needle = words(evidence)
         if not needle:
             return False
@@ -167,17 +174,20 @@ class View:
             return " " + needle + " " in " " + words(label) + " "
         if any(map(contains, labels)):
             return True
-        if self.image is not None and self.prompt.get("image_size") and "local_ocr" not in self.prompt:
+        if self.prompt.get("local_ocr") and contains(" ".join(self.prompt["local_ocr"])):
+            return True
+        if self.image is not None and self.prompt.get("image_size"):
             ocr_targets = []
             if self.scope == "desktop":
                 native = _crop_native(self.raw_image, self.raw_bounds, self.target_bounds)
                 if native is not None:
                     ocr_targets.append(native)
-            ocr_targets.append(self.image)
+            if "local_ocr" not in self.prompt or not ocr_targets:
+                ocr_targets.append(self.image)
             for candidate in ocr_targets:
                 try:
-                    if any(contains(" ".join(w["text"] for w in line))
-                           for line in screen_vision.read_text(candidate)):
+                    ocr_lines = [" ".join(w["text"] for w in line) for line in screen_vision.read_text(candidate)]
+                    if any(map(contains, ocr_lines)) or contains(" ".join(ocr_lines)):
                         return True
                 except Unavailable:
                     pass
@@ -409,7 +419,9 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
             ocr_img = _crop_native(raw_image, desktop_box, target_bounds) if scope == "desktop" else None
             try:
                 text = screen_vision.read_text(ocr_img or image)
-                prompt["local_ocr"] = [" ".join(w["text"] for w in line)[:128] for line in text[:36]]
+                # Keep the most recent lines when output exceeds 64 lines (e.g. PowerShell bottom output).
+                tail = text[-64:] if len(text) > 64 else text
+                prompt["local_ocr"] = [" ".join(w["text"] for w in line)[:128] for line in tail]
             except Unavailable:
                 pass
         return View(target, view_box, table, hits, prompt, image, tuple(apps),
@@ -469,8 +481,11 @@ def _browser_exe(app):
     return _app_exe(app, BROWSERS)
 
 
-def _installed(name, valid):
-    """Resolve an exact Windows Start menu display name to its OS-provided app ID."""
+def _start_apps_list():
+    global _START_APPS_CACHE
+    with _START_APPS_LOCK:
+        if _START_APPS_CACHE is not None:
+            return _START_APPS_CACHE
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     script = ("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
               "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress")
@@ -482,9 +497,42 @@ def _installed(name, valid):
         raise Unavailable("Windows could not read the Start menu.") from None
     if isinstance(rows, dict):
         rows = [rows]
-    aliases = {"chrome": "google chrome", "edge": "microsoft edge", "firefox": "mozilla firefox"}
-    matches = {r["AppID"] for r in rows
-               if isinstance(r, dict) and (r.get("Name") or "").casefold() in {name, aliases.get(name, name)}}
+    clean = [
+        {"Name": str(r.get("Name") or ""), "AppID": str(r.get("AppID") or "")}
+        for r in rows if isinstance(r, dict) and r.get("Name") and r.get("AppID")
+    ]
+    with _START_APPS_LOCK:
+        _START_APPS_CACHE = clean
+    return clean
+
+
+def _installed(name, valid):
+    """Resolve a Windows Start menu app name (exact, then unambiguous prefix/token) to its AppID."""
+    rows = _start_apps_list()
+    aliases = {
+        "chrome": "google chrome",
+        "edge": "microsoft edge",
+        "firefox": "mozilla firefox",
+        "vscode": "visual studio code",
+        "vs code": "visual studio code",
+        "code": "visual studio code",
+    }
+    wanted = {name, aliases.get(name, name)}
+    matches = {r["AppID"] for r in rows if r["Name"].casefold() in wanted}
+    if not matches:
+        # Unambiguous prefix fallback (e.g. "WordPad" or "Visual Studio Code")
+        matches = {
+            r["AppID"] for r in rows
+            if any(r["Name"].casefold().startswith(w + " ") or r["Name"].casefold().startswith(w) for w in wanted)
+        }
+    if not matches:
+        # Unambiguous whole-word token fallback
+        query_tokens = set(re.findall(r"\w+", name))
+        if query_tokens:
+            matches = {
+                r["AppID"] for r in rows
+                if query_tokens <= set(re.findall(r"\w+", r["Name"].casefold()))
+            }
     if len(matches) != 1 or not valid():
         raise Unavailable("No unique installed app. Use its Windows Start menu name.")
     return matches.pop()
@@ -690,17 +738,75 @@ def _vk_keys_for_char(ch: str):
         return None
 
 
+def _send_spaces(count: int, valid) -> None:
+    for _ in range(count):
+        if not valid():
+            raise Unavailable("Task interrupted.")
+        command_desktop._send((32,), valid)
+
+
+def _send_unicode_segment(segment: str, target_hwnd, valid, *, is_uwp: bool) -> None:
+    from utils.input_errors import InputInsertionError
+    from utils.windows_input import send_unicode_input
+    # Preserve leading and trailing spaces that prepare_dictation_text() strips for dictation.
+    lead = len(segment) - len(segment.lstrip(" "))
+    if lead == len(segment):
+        _send_spaces(lead, valid)
+        return
+    trimmed_left = segment[lead:]
+    trail = len(trimmed_left) - len(trimmed_left.rstrip(" "))
+    core = trimmed_left[:len(trimmed_left) - trail] if trail else trimmed_left
+    if lead:
+        _send_spaces(lead, valid)
+    if core:
+        chunks = [core[i:i + 8] for i in range(0, len(core), 8)] if is_uwp else [core]
+        for chunk in chunks:
+            if not valid():
+                raise Unavailable("Task interrupted.")
+            try:
+                ok = send_unicode_input(
+                    chunk,
+                    preserve_formatting=True,
+                    cancel_check=lambda: not valid(),
+                    target_hwnd=target_hwnd,
+                )
+            except InputInsertionError as exc:
+                if exc.events_inserted == 0 and not exc.may_have_inserted:
+                    raise Unavailable("Input focus changed. Nothing typed.") from None
+                raise Unavailable(str(exc)) from None
+            if not ok:
+                raise Unavailable("Windows did not accept the text.")
+            if is_uwp and len(chunks) > 1:
+                time.sleep(.015)
+    if trail:
+        _send_spaces(trail, valid)
+
+
 def _deliver_text(text, active, valid):
     from utils.input_errors import InputInsertionError
-    from utils.windows_input import get_class_name, send_unicode_input
+    from utils.windows_input import get_class_name, is_console_window, send_unicode_input, try_sendinput_paste
     cls = get_class_name(active.hwnd)
     is_browser = (active.app in win.BROWSER_APPS.values()
                   or any(tok in cls for tok in ("chrome", "mozilla")))
     is_calculator = active.app.casefold() == "calculator"
     is_uwp = is_calculator or cls == "applicationframewindow"
     newline_keys = (16, 13) if is_browser else (13,)
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    normalized_text = text.replace("\r\n", "\n").replace("\r", "\n")
     target_hwnd = _focus_hwnd_for_window(active)
+
+    # Fast clipboard-preserving paste (~40 ms vs ~1.5 s) for long text blocks into ordinary editors.
+    if (len(normalized_text) > 120 and active.app in _FAST_PASTE_APPS
+            and not is_calculator and not is_console_window(active.hwnd)):
+        paste_text = normalized_text.replace("\n", "\r\n") if active.app == "Notepad" else normalized_text
+        try:
+            if try_sendinput_paste(paste_text, cancel_check=lambda: not valid(), target_hwnd=target_hwnd):
+                return
+        except InputInsertionError as exc:
+            if exc.events_inserted == 0 and not exc.may_have_inserted:
+                raise Unavailable("Input focus changed. Nothing typed.") from None
+            raise Unavailable(str(exc)) from None
+
+    lines = normalized_text.split("\n")
     for idx, line in enumerate(lines):
         if not valid():
             raise Unavailable("Task interrupted.")
@@ -721,25 +827,14 @@ def _deliver_text(text, active, valid):
                             raise Unavailable("Windows did not accept the text.")
                     time.sleep(.020)
             else:
-                chunks = [line[i:i + 8] for i in range(0, len(line), 8)] if is_uwp else [line]
-                for chunk in chunks:
-                    if not valid():
-                        raise Unavailable("Task interrupted.")
-                    try:
-                        ok = send_unicode_input(
-                            chunk,
-                            preserve_formatting=True,
-                            cancel_check=lambda: not valid(),
-                            target_hwnd=target_hwnd,
-                        )
-                    except InputInsertionError as exc:
-                        if exc.events_inserted == 0 and not exc.may_have_inserted:
-                            raise Unavailable("Input focus changed. Nothing typed.") from None
-                        raise Unavailable(str(exc)) from None
-                    if not ok:
-                        raise Unavailable("Windows did not accept the text.")
-                    if is_uwp and len(chunks) > 1:
-                        time.sleep(.015)
+                tab_parts = line.split("\t")
+                for t_idx, segment in enumerate(tab_parts):
+                    if segment:
+                        _send_unicode_segment(segment, target_hwnd, valid, is_uwp=is_uwp)
+                    if t_idx + 1 < len(tab_parts):
+                        if not same(command_desktop.foreground(), active) or not valid():
+                            raise Unavailable("Input focus changed.")
+                        command_desktop._send((9,), valid)
         if idx + 1 < len(lines):
             if not same(command_desktop.foreground(), active) or not valid():
                 raise Unavailable("Input focus changed.")
@@ -763,6 +858,13 @@ def fill(hit, text, valid, arrived):
     active = command_desktop.foreground()
     if not same(active, hit.window) or not valid():
         raise Unavailable("Input focus changed.")
+    from utils.windows_input import get_class_name
+    label_low = (hit.name or "").casefold()
+    if (hit.layer == "dialog" or "file name" in label_low or "filename" in label_low
+            or get_class_name(active.hwnd) == "#32770"):
+        # Replace default Win32 Save As / Open placeholders (e.g. "*.txt") cleanly.
+        command_desktop._send((17, 65), valid)
+        time.sleep(.03)
     _deliver_text(text, active, valid)
     return "Text sent to selected field"
 

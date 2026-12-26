@@ -23,6 +23,10 @@ Item {
     signal copyReply(string text)
     signal overrideListening(string initialText)
     signal startListeningFromInput()
+    signal dragStarted()
+    signal dragMoved()
+    signal dragEnded()
+    signal resetAnchor()
     signal layoutChanged()
 
     readonly property bool hearing: info.phase === "listening"
@@ -45,6 +49,8 @@ Item {
     }
 
     readonly property string taskProvider: {
+        var eff = info.effectiveTaskProvider || ""
+        if (eff === "openai" || eff === "gemini" || eff === "helium") return eff
         var raw = info.taskProvider || ""
         if (raw === "openai" || raw === "gemini" || raw === "helium") return raw
         if (info.openaiTasksReady) return "openai"
@@ -211,18 +217,67 @@ Item {
             border.color: "#E8FFFFFF"
         }
 
+        MouseArea {
+            id: shellDragArea
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            cursorShape: pressed ? Qt.ClosedHandCursor : Qt.ArrowCursor
+            onPressed: dock.dragStarted()
+            onPositionChanged: if (pressed) dock.dragMoved()
+            onReleased: dock.dragEnded()
+            onCanceled: dock.dragEnded()
+        }
+
         ColumnLayout {
             id: contentColumn
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: 10
+            anchors.leftMargin: 8
             anchors.rightMargin: 12
             spacing: 8
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
+
+                Item {
+                    id: dragGrip
+                    objectName: "dockDragHandle"
+                    Layout.preferredWidth: 14
+                    Layout.preferredHeight: 32
+                    Accessible.role: Accessible.Grip
+                    Accessible.name: "Drag to move Agent Bar. Double-click to reset position."
+
+                    Grid {
+                        anchors.centerIn: parent
+                        columns: 2
+                        rowSpacing: 4
+                        columnSpacing: 3
+                        Repeater {
+                            model: 6
+                            Rectangle {
+                                width: 3
+                                height: 3
+                                radius: 1.5
+                                color: gripArea.pressed ? Theme.accent : gripArea.containsMouse ? "#6E84B8" : "#9BAAD0"
+                            }
+                        }
+                    }
+
+                    MouseArea {
+                        id: gripArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton
+                        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                        onPressed: dock.dragStarted()
+                        onPositionChanged: if (pressed) dock.dragMoved()
+                        onReleased: dock.dragEnded()
+                        onCanceled: dock.dragEnded()
+                        onDoubleClicked: dock.resetAnchor()
+                    }
+                }
 
                 AssistantOrb {
                     Layout.preferredWidth: 38

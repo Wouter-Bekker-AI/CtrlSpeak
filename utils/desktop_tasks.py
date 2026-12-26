@@ -13,7 +13,9 @@ from utils.freefall.commands import Command, NORM1000, PIXELS, _unquote, model_s
 from utils.screen_targets import Hit, Query
 from utils.window_intents import window_command
 
-LIMIT = 24
+LIMIT = 30
+MAX_NOTES = 12
+MAX_NOTE_CHARS = 400
 RISK = re.compile(r"\b(send|post|share|commit|submit|upload|download|remove|delete|erase|pay|buy|"
                   r"publish|order|book|email|approve|cancel|log ?in|sign ?in|sign ?out|install|"
                   r"allow|accept|save|close|discard|run|apply|reset|transfer|subscribe)\b", re.I)
@@ -81,10 +83,15 @@ def parse_action(answer, view):
     cmd = parsed[0] if len(parsed) == 1 else None
     allowed = {
         "open", "el_press", "el_focus", "el_type", "press", "click", "double", "point",
-        "scroll", "wait", "drag", "say", "done", "inspect", "type",
+        "scroll", "wait", "drag", "say", "done", "inspect", "type", "note",
     }
     if not isinstance(cmd, Command) or cmd.verb not in allowed:
         raise Unavailable("No usable action on this screen. Task stopped.")
+    if cmd.verb == "note":
+        note_text = str(cmd.args.get("text") or "").strip()
+        if not note_text or len(note_text) > MAX_NOTE_CHARS:
+            raise Unavailable("Note text is missing or too long (max 400 characters).")
+        cmd.args["text"] = note_text
     if cmd.verb in ("click", "double", "drag", "inspect", "type") and not image_size[0]:
         raise Unavailable("A visual point needs a current image.")
     return cmd
@@ -142,6 +149,7 @@ class Runner:
         self.c, self.job, self.goal = commands, job, goal
         self.approved = threading.Event()
         self.history = []
+        self.notes = []
         self.recent = Counter()
         self.attempts = Counter()
         self.recent_points = []
@@ -155,7 +163,10 @@ class Runner:
         self.recoveries = 0
         self.ocr = False
         self.zoom_box = None
-        provider = getattr(commands, "task_provider", "") or ""
+        provider = (commands.effective_task_provider() if hasattr(commands, "effective_task_provider")
+                    else (getattr(commands, "task_provider", "") or ""))
+        if not provider:
+            provider = getattr(commands, "task_provider", "") or ""
         if provider == "openai":
             model = getattr(commands, "task_model", "gpt-6.1-terra") or "gpt-6.1-terra"
             self.route = f"OpenAI ({model})"
@@ -321,7 +332,8 @@ class Runner:
         if cmd.verb == "wait":
             if self.job.cancelled.wait(min(cmd.args["ms"], 2500)/1000):
                 raise Unavailable("Task stopped.")
-            self.ocr = True
+            if not self.full_desktop:
+                self.ocr = True
             return "Waited and checked again"
         if cmd.verb == "inspect":
             if "monitor" in cmd.args:
@@ -403,11 +415,14 @@ class Runner:
                 owner = win.window_at(point)
                 if owner:
                     target_win = command_desktop.Target(owner[0], owner[1], 0, owner[2])
+            max_ticks = 24 if self.autonomous else 8
             if dy:
-                direction, ticks = ("scroll down" if dy < 0 else "scroll up"), min(abs(dy), 8)
+                direction, ticks = ("scroll down" if dy < 0 else "scroll up"), min(abs(dy), max_ticks)
             else:
-                direction, ticks = ("scroll right" if dx > 0 else "scroll left"), min(abs(dx), 8)
+                direction, ticks = ("scroll right" if dx > 0 else "scroll left"), min(abs(dx), max_ticks)
             with win.glide_speed(.10 if self.autonomous else .24):
+                if self.autonomous:
+                    return win.scroll(target_win, direction, self.valid, self.arrived, point=point, ticks=ticks, verify=False)
                 return win.scroll(target_win, direction, self.valid, self.arrived, point=point, ticks=ticks)
         if cmd.verb == "drag":
             if view.scope == "window" and not win.unchanged(hit):
@@ -452,7 +467,10 @@ class Runner:
         current = self.observe()
         for turn in range(LIMIT+1):
             self.stage("checking", self.route + " · Deciding the next step…")
-            answer = task_model.next_turn(self.c, self.goal, self.history, current, self.valid)
+            if self.notes:
+                answer = task_model.next_turn(self.c, self.goal, self.history, current, self.valid, notes=self.notes)
+            else:
+                answer = task_model.next_turn(self.c, self.goal, self.history, current, self.valid)
             try:
                 cmd = parse_action(answer, current)
             except Unavailable as exc:
@@ -469,6 +487,15 @@ class Runner:
                 return self.finish("Task paused · More information needed", cmd.args["text"], reply_kind="question")
             if cmd.verb == "reply":
                 return self.finish(f"{self.route} replied", cmd.args["text"], reply_kind="reply")
+            if cmd.verb == "note":
+                if len(self.notes) < MAX_NOTES:
+                    self.notes.append(cmd.args["text"])
+                    obs = f"Saved note ({len(self.notes)}/{MAX_NOTES})"
+                else:
+                    obs = f"Scratchpad full ({MAX_NOTES}/{MAX_NOTES}); use your saved notes to act."
+                self.history.append(dict(action=cmd.as_written, expected=answer["expect"],
+                                         observed=obs, screen_changed=False))
+                continue
             if cmd.verb == "done":
                 evidence = cmd.args["text"].strip()
                 if ((self.mutations and not self.last_changed)
@@ -583,7 +610,8 @@ class Runner:
             after = self.settle(cmd, current)
             changed = current.changed(after)
             if (self.autonomous and not changed and not result.startswith("Verified · ")
-                    and cmd.verb not in ("wait", "inspect") and self.valid()):
+                    and not result.startswith("Shortcut sent · Clipboard")
+                    and cmd.verb not in ("wait", "inspect", "note") and self.valid()):
                 # One bounded late-settle re-observe for async page/app rendering.
                 if not self.job.cancelled.wait(.30) and self.valid():
                     after = self.observe()

@@ -780,3 +780,48 @@ def test_bridge_continuity_state_and_clear_conversation_slot(google):
     assert state["replyKind"] == ""
     assert state["persistentCard"] is False
     assert state["hasConversation"] is False
+
+
+def test_v01513_post_update_zero_click_boot_auto_arms_openai_and_tray_actions(bridge, monkeypatch):
+    from utils import credential_store as store
+    from utils.voice_commands import Commands
+
+    values = {store.OPENAI_CREDENTIAL_TARGET: "sk-synthetic-post-update-key"}
+    vault = SimpleNamespace(read=values.get, write=values.__setitem__, delete=lambda k: values.pop(k, None))
+    monkeypatch.setattr(store, "_get_backend", lambda: vault)
+    monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
+    monkeypatch.setattr(module.sys, "platform", "win32")
+
+    # Seed legacy v0.15.13 settings: task_provider="" (Auto) + assistant_auto_enable=True
+    with config_paths.settings_lock:
+        config_paths.settings["task_provider"] = ""
+        config_paths.settings["assistant_auto_enable"] = True
+        config_paths.save_settings()
+
+    sysmod = bridge.system
+    sysmod.client_enabled = True
+    sysmod.settings = config_paths.settings
+    sysmod._transcription_state_lock = threading.RLock()
+    sysmod.commands = Commands(sysmod, SimpleNamespace(foreground=lambda: None))
+
+    booted = module.AuroraBridge(system_module=sysmod, coordinator=Coordinator(), start_timer=False)
+    try:
+        assert booted.state["assistantAutoEnable"] is True
+        assert booted.state["commands"]["assistant"] is True
+        assert booted.state["commands"]["tasks"] is True
+        assert booted.state["effectiveTaskProvider"] == "openai"
+        assert booted.state["commands"]["effectiveTaskProvider"] == "openai"
+        assert "sk-synthetic-post-update-key" not in repr(booted.state)
+
+        # Stopping assistant and calling openAgentBar / openCommands works seamlessly
+        booted.setAssistant(False)
+        assert booted.state["commands"]["assistant"] is False
+        emitted = []
+        booted.requestAction.connect(emitted.append)
+        booted.action("openCommands")
+        booted.action("openAgentBar")
+        assert emitted == ["openCommands", "openAgentBar"]
+        assert booted.state["commands"]["assistant"] is True
+        assert booted.state["commands"]["tasks"] is True
+    finally:
+        booted.close()

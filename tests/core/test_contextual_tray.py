@@ -1,6 +1,11 @@
 """The native menu must tell the truth even when no CtrlSpeak window is open."""
+import os
 from types import SimpleNamespace
 import sys
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
 import pytest
 
@@ -39,6 +44,8 @@ def test_native_menu_changes_with_session_not_with_window_visibility(monkeypatch
     idle = menu.current()
     assert idle[f"CtrlSpeak {system.APP_VERSION} · Ready"] == (False, False)
     assert idle["Show / hide quick panel"] == (True, True)
+    assert idle["Commands"] == (True, False)
+    assert ("Ask CtrlSpeak" in idle) == sys.platform.startswith("win")
     assert idle["Submit correction…"] == idle["Check for updates"] == (True, False)
     assert idle["Copy last transcript"] == (False, False)
     assert "Start hands-free (3 seconds)" in idle
@@ -169,3 +176,57 @@ def test_denied_new_live_request_does_not_revive_previous_start(delayed_start):
     assert len(delayed_start.timers) == 1
     delayed_start.timers[0][1]()
     assert delayed_start.started == []
+
+
+def test_tray_panel_and_qt_gui_expose_ask_ctrlspeak_and_commands_actions(monkeypatch):
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject
+    from PySide6.QtQuick import QQuickItem
+    from PySide6.QtQuickControls2 import QQuickStyle
+    from PySide6.QtWidgets import QApplication
+    from utils import qt_bridge, qt_gui
+
+    QQuickStyle.setStyle("Basic")
+    app = QApplication.instance() or QApplication(["tray-panel-test"])
+    app.setQuitOnLastWindowClosed(False)
+    bridge = qt_bridge.AuroraBridge(offline=True, start_timer=False)
+    bridge._publish(
+        commandsSupported=True,
+        clientEnabled=True,
+        agentBarHotkey="ctrl+space",
+        commands={"enabled": False, "assistant": False, "busy": False},
+    )
+    actions = []
+    bridge.requestAction.connect(actions.append)
+
+    flyout = qt_gui.QtTrayFlyout(bridge=bridge)
+    try:
+        root = flyout.window.rootObject()
+        ask_btn = root.findChild(QQuickItem, "askCtrlSpeakButton")
+        cmd_btn = root.findChild(QQuickItem, "openCommandsButton")
+        assert ask_btn is not None and ask_btn.isEnabled()
+        assert cmd_btn is not None and cmd_btn.isEnabled()
+        assert root.findChild(QQuickItem, "openCaptureButton") is not None
+        assert root.findChild(QQuickItem, "openRoutingButton") is not None
+        assert root.findChild(QQuickItem, "openCorrectionsButton") is not None
+        assert root.findChild(QQuickItem, "openUpdatesButton") is not None
+        assert QMetaObject.invokeMethod(cmd_btn, "click")
+        assert "openCommands" in actions
+    finally:
+        flyout.dispose()
+        bridge.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+
+    # Verify qt_gui._open_agent_bar and _open_commands_page route cleanly.
+    opened_pages = []
+    monkeypatch.setattr(qt_gui, "_show_management_page", lambda icon, page: opened_pages.append((icon, page)))
+    qt_gui._open_commands_page("tray-icon")
+    assert opened_pages == [("tray-icon", "Commands")]
+
+    activated = []
+    fake_flyout = SimpleNamespace(close=lambda: activated.append("closed_flyout"))
+    monkeypatch.setattr(qt_gui, "tray_flyout", fake_flyout)
+    monkeypatch.setattr(qt_gui, "management_window", None)
+    monkeypatch.setattr(qt_gui, "_activate_agent_bar", lambda br: activated.append(("activate", br)) or True)
+    assert qt_gui._open_agent_bar("tray-icon") is True
+    assert activated == ["closed_flyout", ("activate", None)]

@@ -535,6 +535,8 @@ def test_multiline_typing_browser_vs_notepad_and_chrome_inner_focus(monkeypatch)
     sent_keys = []
     monkeypatch.setattr(windows_input, "send_unicode_input",
                         lambda text, **kw: sent_chunks.append((text, kw)) or True)
+    monkeypatch.setattr(windows_input, "try_sendinput_paste", lambda *a, **kw: False)
+    monkeypatch.setattr(windows_input, "is_console_window", lambda hwnd: False)
     monkeypatch.setattr(windows_input, "get_class_name", lambda hwnd: "Chrome_WidgetWin_1" if hwnd == 1 else "Notepad")
     monkeypatch.setattr(windows_input, "get_focused_control", lambda: 555)
     monkeypatch.setattr(desktop, "_send", lambda keys, valid: sent_keys.append(keys))
@@ -1115,3 +1117,159 @@ def test_glide_speed_context_and_reader_client_never_retries_activate(monkeypatc
     with pytest.raises(Unavailable, match="Activation unconfirmed"):
         win._activate(hit)
     assert calls == [("activate", False)]
+
+
+def test_whitespace_tab_preservation_and_fast_long_text_paste(monkeypatch):
+    import utils.windows_input as windows_input
+
+    pasted = []
+    sent_chunks = []
+    sent_keys = []
+    monkeypatch.setattr(windows_input, "get_class_name", lambda hwnd: "Notepad")
+    monkeypatch.setattr(windows_input, "is_console_window", lambda hwnd: False)
+    monkeypatch.setattr(windows_input, "get_focused_control", lambda: 21)
+    monkeypatch.setattr(windows_input, "send_unicode_input", lambda text, **kw: sent_chunks.append(text) or True)
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: sent_keys.append(keys))
+    monkeypatch.setattr(win, "protect", lambda *_: None)
+    monkeypatch.setattr(win, "cursor", lambda: (100, 100))
+
+    notepad = desktop.Target(2, 20, 21, "Notepad")
+    monkeypatch.setattr(desktop, "foreground", lambda: notepad)
+
+    # Short indented code + tab preserves exact leading/trailing spaces and Tab
+    monkeypatch.setattr(windows_input, "try_sendinput_paste", lambda text, **kw: pasted.append(text) or True)
+    assert desk.type_focused("  return a + b\t# ok ", lambda: True, lambda p: None) == "Text sent to focused field"
+    assert not pasted  # <= 120 chars stays on Unicode/key path
+    assert sent_chunks == ["return a + b", "# ok"]
+    assert sent_keys == [(32,), (32,), (9,), (32,)]
+
+    # Long text (> 120 chars) uses fast clipboard-preserving paste (~40ms) with CRLF for Notepad
+    long_block = "Line one " + ("x" * 130) + "\n    indented line two"
+    assert desk.type_focused(long_block, lambda: True, lambda p: None) == "Text sent to focused field"
+    assert len(pasted) == 1 and "\r\n    indented line two" in pasted[0]
+
+    # When clipboard holds non-text data (try_sendinput_paste returns False), cleanly falls back
+    sent_chunks.clear()
+    sent_keys.clear()
+    monkeypatch.setattr(windows_input, "try_sendinput_paste", lambda text, **kw: False)
+    assert desk.type_focused("a" * 130 + "\n  b", lambda: True, lambda p: None) == "Text sent to focused field"
+    assert sent_chunks == ["a" * 130, "b"] and sent_keys == [(13,), (32,), (32,)]
+
+
+@pytest.mark.parametrize("shortcut,expected_vks", [
+    ("alt+n", (18, 78)),
+    ("alt+s", (18, 83)),
+    ("alt+tab", (18, 9)),
+    ("ctrl+shift+p", (17, 16, 80)),
+    ("ctrl+p", (17, 80)),
+    ("ctrl+shift+c", (17, 16, 67)),
+    ("ctrl+escape", (17, 27)),
+    ("win", (91,)),
+])
+def test_save_as_and_developer_shortcuts_parse_and_map(shortcut, expected_vks):
+    view = screen(1, "Editor")
+    cmd = tasks.parse_action(answer(f"press {shortcut}"), view)
+    assert desk.KEYS[tuple(cmd.args["keys"])] == expected_vks
+
+
+def test_cached_start_apps_and_prefix_token_fallback(monkeypatch):
+    calls = [0]
+    apps_json = json.dumps([
+        {"Name": "WordPad", "AppID": "WordPad.AppID"},
+        {"Name": "Visual Studio Code", "AppID": "VSCode.AppID"},
+        {"Name": "Ubuntu 22.04 LTS", "AppID": "Ubuntu.AppID"},
+    ]).encode("utf-8")
+
+    def fake_run(*a, **kw):
+        calls[0] += 1
+        return SimpleNamespace(stdout=apps_json)
+
+    monkeypatch.setattr(desk, "_START_APPS_CACHE", None)
+    monkeypatch.setattr(desk.subprocess, "run", fake_run)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+
+    assert desk._installed("wordpad", lambda: True) == "WordPad.AppID"
+    assert desk._installed("code", lambda: True) == "VSCode.AppID"
+    assert desk._installed("ubuntu", lambda: True) == "Ubuntu.AppID"  # Prefix fallback
+    assert desk._installed("lts", lambda: True) == "Ubuntu.AppID"     # Token fallback
+    assert calls[0] == 1  # Cached per session (single Get-StartApps invocation!)
+
+
+def test_note_scratchpad_24_tick_scroll_and_auto_openai_resolution(monkeypatch, tmp_path):
+    assert tasks.LIMIT == 30
+    scroll_calls = []
+
+    def fake_scroll(target, action, valid, arrived, *, point=None, ticks=3, verify=True):
+        scroll_calls.append((action, ticks, verify))
+        return "Scroll sent"
+
+    monkeypatch.setattr(win, "scroll", fake_scroll)
+    v1 = _desktop_view(1, color="white", label="Ledger")
+    v2 = _desktop_view(2, color="black", label="Row 108")
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, v2],
+        replies=[
+            answer('note "Row 12 = $40.00"'),
+            answer("scroll 500 500 0 -100"),
+            answer('note "Row 108 = $60.00"'),
+            answer('done "Row 108"'),
+        ],
+    )
+    # Also verify task_provider="" (Auto) resolves cleanly to OpenAI when no Helium/Gemini is configured!
+    live.cmd.task_provider = ""
+    live.run("Task: reconcile rows 12 and 108")
+    assert "OpenAI (gpt-6.1-terra) reports completion · 1 action" in live.cmd.message
+    assert scroll_calls == [("scroll down", 24, False)]  # Clamped to 24 ticks, verify=False!
+    assert live.contexts[1]["notes"] == ["Row 12 = $40.00"]
+    assert live.contexts[3]["notes"] == ["Row 12 = $40.00", "Row 108 = $60.00"]
+    assert "Row 12 = $40.00" not in repr(live.cmd.snapshot())  # Privacy: notes stay out of snapshot()
+
+
+def test_save_as_dialog_fill_replaces_placeholder_with_ctrl_a(monkeypatch):
+    import utils.windows_input as windows_input
+
+    sent_keys = []
+    typed = []
+    dialog_win = desktop.Target(55, 66, 77, "Notepad")
+    hit = Hit(dialog_win, "edit", "File name:", (100, 200, 300, 24), "1148", raw_name="File name:", layer="dialog")
+    monkeypatch.setattr(win, "dispatch", lambda *a: "Click sent")
+    monkeypatch.setattr(desk, "focused", lambda target: ("1148", "edit"))
+    monkeypatch.setattr(desktop, "foreground", lambda: dialog_win)
+    monkeypatch.setattr(windows_input, "get_class_name", lambda hwnd: "#32770")
+    monkeypatch.setattr(windows_input, "is_console_window", lambda hwnd: False)
+    monkeypatch.setattr(windows_input, "get_focused_control", lambda: 77)
+    monkeypatch.setattr(windows_input, "try_sendinput_paste", lambda *a, **kw: False)
+    monkeypatch.setattr(windows_input, "send_unicode_input", lambda text, **kw: typed.append(text) or True)
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: sent_keys.append(keys))
+
+    assert desk.fill(hit, r"C:\temp\yt_full_notes.txt", lambda: True, lambda p: None) == "Text sent to selected field"
+    assert sent_keys == [(17, 65)]  # Ctrl+A clears "*.txt" before typing path
+    assert typed == [r"C:\temp\yt_full_notes.txt"]
+
+
+def test_corroborates_matches_underscores_and_native_d2_console_ocr(monkeypatch):
+    raw = Image.new("RGB", (4480, 1440), "black")
+    img = desk.downscale(raw, 2048)
+    box = (0, 0, 4480, 1440)
+    d2_console = (2600, 40, 4400, 1000)
+    ps = desktop.Target(88, 99, 88, "powershell")
+    table, hits, lines = desk.table_for(1, box, [], "Run tests")
+    # Simulate stale/partial local_ocr on prompt + native D2 OCR reading underscores as spaces
+    view = desk.View(
+        ps, box, table, hits,
+        dict(app="powershell", controls=lines, image_size=list(img.size), local_ocr=["PS C:\\> python test.py"]),
+        img, (), scope="desktop", raw_image=raw, raw_bounds=box, target_bounds=d2_console,
+    )
+    ocr_sizes = []
+
+    def fake_ocr(candidate):
+        ocr_sizes.append(candidate.size)
+        return [
+            [{"text": "ALL", "rect": [10, 10, 30, 16]}, {"text": "TESTS", "rect": [45, 10, 50, 16]},
+             {"text": "PASS:", "rect": [100, 10, 45, 16]}, {"text": "42", "rect": [150, 10, 20, 16]}],
+        ]
+
+    monkeypatch.setattr(desk.screen_vision, "read_text", fake_ocr)
+    assert view.corroborates("ALL_TESTS_PASS: 42") is True
+    assert ocr_sizes == [(1800, 960)]  # Native 1:1 Display 2 crop!

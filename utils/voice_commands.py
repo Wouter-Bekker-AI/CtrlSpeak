@@ -17,7 +17,7 @@ from utils.command_workflows import Workflows, phrase, local_steps
 log = get_logger()
 KEYS = ("f8", "f9", "f10")
 TIMEOUT = 15.0
-TASK_LIMIT = 24
+TASK_LIMIT = 30
 CONVERSATION_TTL = 900.0
 MAX_REPLY_CHARS = 1200
 
@@ -171,6 +171,23 @@ class Commands:
         self._openai_ready_checked = now
         return ready
 
+    def effective_task_provider(self, *, force: bool = False) -> str:
+        """Resolve configured provider; Auto ('') prefers explicit Helium/Gemini, then OpenAI."""
+        chosen = self.task_provider or ""
+        if chosen == "openai":
+            return "openai" if self.openai_tasks_ready(force=force) else ""
+        if chosen == "helium":
+            return "helium" if self.planner else ""
+        if chosen == "gemini":
+            return "gemini" if self.decision.enabled else ""
+        if self.planner:
+            return "helium"
+        if self.decision.enabled:
+            return "gemini"
+        if self.openai_tasks_ready(force=force):
+            return "openai"
+        return ""
+
     def _provider_ready(self, provider: str | None = None, *, force: bool = False) -> bool:
         chosen = self.task_provider if provider is None else provider
         if chosen == "openai":
@@ -179,7 +196,7 @@ class Commands:
             return bool(self.planner)
         if chosen == "gemini":
             return bool(self.decision.enabled)
-        return bool(self.planner or self.decision.enabled)
+        return bool(self.planner or self.decision.enabled or self.openai_tasks_ready(force=force))
 
     def set_task_provider(self, provider: str, model: str | None = None, *, persist: bool = False):
         provider = str(provider or "").strip().lower()
@@ -297,7 +314,9 @@ class Commands:
             return dict(enabled=self.enabled, actions=self.actions, read=self.read, key=self.key,
                         phase=self.phase, title=self.title, message=self.message,
                         ai=self.decision.public(), helium=bool(self.planner),
-                        taskProvider=self.task_provider, taskModel=self.task_model,
+                        taskProvider=self.task_provider,
+                        effectiveTaskProvider=self.effective_task_provider(),
+                        taskModel=self.task_model,
                         taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
                         openaiTasksReady=self.openai_tasks_ready(),
                         step=step, maxSteps=TASK_LIMIT,
@@ -464,7 +483,7 @@ class Commands:
             try:
                 if self.assistant.enabled:
                     from utils.freefall.vad import EnergyVAD
-                    vad = EnergyVAD(rate=self.host.RATE, max_utterance_s=12)
+                    vad = EnergyVAD(rate=self.host.RATE, max_utterance_s=25)
 
                     def endpoint(chunk):
                         from utils.freefall.vad import rms_dbfs
@@ -475,7 +494,7 @@ class Commands:
                                     with self.lock:
                                         if self._current(job):
                                             job.released = self.clock()
-                                            self.phase, self.title, self.message = "recognizing", "Understanding", "Esc pauses"
+                                            self.phase, self.title, self.message = "recognizing", "Transcribing…", "Esc pauses"
                                             return event.pcm
                         return None
 

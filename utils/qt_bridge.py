@@ -143,19 +143,23 @@ class AuroraBridge(QObject):
                            cliPath=executable() if not offline else "", googleBusy=False,
                            googleStatus="", googleReady=False, decisionStatus="",
                            decisionSaved=False, decisionVaultError=False, decisionCap=1,
-                           taskProvider="", taskModel=str(config_paths.DEFAULT_SETTINGS["task_model"]),
+                           taskProvider="", effectiveTaskProvider="",
+                           taskModel=str(config_paths.DEFAULT_SETTINGS["task_model"]),
                            taskModels=list(config_paths.SUPPORTED_TASK_MODELS), openaiTasksReady=False,
                            agentBarHotkey=str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]),
                            agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
                            assistantAutoEnable=False,
                            awaitingReply=False, pausedTask=False, replyKind="",
                            persistentCard=False, hasConversation=False)
+        self._pending_auto_enable = False
         if not offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "workflows"):
             self._workflows(self.system.commands.workflows.list)
             if self._state["commandsSupported"]:
                 self._read_decision(activate=False)
         self._read_preferences()
         self._read_backend()
+        self._pending_auto_enable = bool(not offline and self._state["commandsSupported"] and self._state["assistantAutoEnable"])
+        self._maybe_auto_enable_assistant()
         self._apply_update(self._coordinator.snapshot())
         self.selectGuide("hold")
         self.poll()
@@ -197,6 +201,34 @@ class AuroraBridge(QObject):
         except credential_store.CredentialStorageError:
             return False
 
+    def _effective_task_provider(self, *, force=False):
+        if self._offline:
+            return ""
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and hasattr(commands, "effective_task_provider"):
+            resolved = commands.effective_task_provider(force=force)
+            if resolved:
+                return resolved
+        provider = self._state.get("taskProvider", "") or ""
+        if provider == "openai":
+            return "openai" if self._openai_tasks_ready(force=force) else ""
+        if provider == "" and self._openai_tasks_ready(force=force):
+            return "openai"
+        return ""
+
+    def _maybe_auto_enable_assistant(self):
+        if (self._closed or self._offline or not self._pending_auto_enable
+                or not self._state.get("commandsSupported")):
+            return
+        commands = getattr(self.system, "commands", None)
+        if commands is None or not bool(getattr(self.system, "client_enabled", False)):
+            return
+        if commands.busy():
+            return
+        self._pending_auto_enable = False
+        if not commands.assistant.enabled:
+            self.setAssistant(True)
+
     def _read_preferences(self):
         with config_paths.settings_lock:
             saved = dict(config_paths.DEFAULT_SETTINGS if self._offline else config_paths.settings)
@@ -232,6 +264,7 @@ class AuroraBridge(QObject):
             showWhatsNew=saved.get("show_whats_new_on_update", True) is True,
             updateLastCheck=str(saved.get("last_update_check_at") or "Not yet checked"),
             taskProvider=provider,
+            effectiveTaskProvider=self._effective_task_provider(),
             taskModel=model,
             taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
             openaiTasksReady=self._openai_tasks_ready(),
@@ -287,14 +320,18 @@ class AuroraBridge(QObject):
             return
         snapshot = self.system.transcription_ui_session.snapshot()
         if not self._offline and hasattr(self.system, "commands"):
+            self._maybe_auto_enable_assistant()
             if self._resume_planner and not self.system.commands.busy():
                 self._resume_helium()
             snap = self.system.commands.snapshot()
+            openai_ready = bool(snap.get("openaiTasksReady") or get_session_openai_api_key())
+            effective = snap.get("effectiveTaskProvider") or self._effective_task_provider()
             self._publish(
                 commands=snap,
                 taskProvider=snap.get("taskProvider", self._state["taskProvider"]),
+                effectiveTaskProvider=effective,
                 taskModel=snap.get("taskModel", self._state["taskModel"]),
-                openaiTasksReady=bool(snap.get("openaiTasksReady") or get_session_openai_api_key()),
+                openaiTasksReady=openai_ready,
                 awaitingReply=bool(snap.get("awaitingReply")),
                 pausedTask=bool(snap.get("pausedTask")),
                 replyKind=str(snap.get("replyKind") or ""),
@@ -438,6 +475,16 @@ class AuroraBridge(QObject):
             self.system.commands.clear_conversation()
             self.poll()
 
+    @Slot()
+    def openAgentBar(self):
+        if self._closed:
+            return
+        if not self._offline and self._state["commandsSupported"] and hasattr(self.system, "commands"):
+            c = self.system.commands
+            if not c.assistant.enabled and bool(getattr(self.system, "client_enabled", False)) and not c.busy():
+                self.setAssistant(True)
+        self.requestAction.emit("openAgentBar")
+
     @Slot(str)
     def setTaskProvider(self, provider):
         if self._offline:
@@ -509,6 +556,7 @@ class AuroraBridge(QObject):
             return
         try:
             self._persist({"assistant_auto_enable": enabled})
+            self._pending_auto_enable = False
             self._publish(assistantAutoEnable=enabled)
             self._status("Assistant startup preference saved.")
         except ValueError as error:
@@ -519,6 +567,8 @@ class AuroraBridge(QObject):
         if not self._state["commandsSupported"]:
             return
         c = self.system.commands
+        if not enabled:
+            self._pending_auto_enable = False
         if enabled and (c.busy() or not self.system.client_enabled):
             self._publish(commandError="Start the client and finish the current request first.")
             return
@@ -526,7 +576,10 @@ class AuroraBridge(QObject):
         if not self._state["commandError"]:
             with c.lock:
                 c.assistant.enabled = bool(enabled and c.enabled)
-            self.poll()
+            if enabled and c.assistant.enabled:
+                self.setDesktopTasks(True)
+            else:
+                self.poll()
 
     @Slot(bool)
     def setDesktopTasks(self, enabled):
@@ -545,7 +598,9 @@ class AuroraBridge(QObject):
             elif provider == "gemini":
                 provider_ok = bool(c.decision.enabled)
             else:
-                provider_ok = (not restoring) and bool(c.planner or c.decision.enabled)
+                provider_ok = (not restoring) and bool(
+                    c.planner or c.decision.enabled or self._openai_tasks_ready(force=True)
+                )
             c.assistant.tasks = bool(enabled and c.assistant.enabled and c.actions
                                      and not c.busy() and provider_ok)
         self.poll()
@@ -882,7 +937,7 @@ class AuroraBridge(QObject):
     def action(self, action):
         if self._closed:
             return
-        navigation = {"hide", "quit", "openCapture", "openRouting", "openCorrections", "openUpdates", "openSystem", "openTranscription"}
+        navigation = {"hide", "quit", "openCapture", "openRouting", "openCorrections", "openUpdates", "openSystem", "openTranscription", "openCommands"}
         if self._offline and action not in navigation and not action.startswith("guide:"):
             return
         if self._update_handoff_pending and action in {
@@ -902,6 +957,8 @@ class AuroraBridge(QObject):
             self.selectGuide(action.partition(":")[2])
         elif action in navigation | {"startHandsFree", "startLive", "openLogs", "startClient", "stopClient", "refreshServers"}:
             self.requestAction.emit(action)
+        elif action == "openAgentBar":
+            self.openAgentBar()
         elif action == "refreshMicrophones":
             self.refreshMicrophones()
         elif action == "refreshCapabilities":

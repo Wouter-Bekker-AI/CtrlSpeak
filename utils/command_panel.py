@@ -61,6 +61,21 @@ def dock_rectangle(left, top, width, height, preferred_width=688, preferred_heig
     return x, y, w, h
 
 
+def anchored_dock_rectangle(left, top, width, height, preferred_width, preferred_height,
+                            anchor_x, anchor_y, *, anchor_bottom=False):
+    """Clamp a user-dragged Agent Bar anchor strictly inside a monitor's available workarea."""
+    width = max(1, int(width))
+    height = max(1, int(height))
+    margin_x = 8 if width > 360 else 0
+    margin_y = 8 if height > 200 else 0
+    w = max(1, min(int(preferred_width), width - margin_x * 2))
+    h = max(1, min(int(preferred_height), height - margin_y * 2))
+    y_raw = int(anchor_y) - h if anchor_bottom else int(anchor_y)
+    x = max(int(left), min(int(anchor_x), int(left) + width - w))
+    y = max(int(top), min(y_raw, int(top) + height - h))
+    return x, y, w, h
+
+
 def _dock_flags(*, focusable=False):
     flags = Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
     if not focusable:
@@ -82,10 +97,18 @@ def _restore_foreground_hwnd(hwnd):
     if sys.platform != "win32" or not hwnd:
         return False
     try:
+        from ctypes import wintypes as w
+        from utils.desktop_windows import _force_foreground
         user32 = ctypes.windll.user32
-        if not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd):
+        target = w.HWND(int(hwnd))
+        if not user32.IsWindow(target) or not user32.IsWindowVisible(target):
             return False
-        return bool(user32.SetForegroundWindow(hwnd))
+        if int(user32.GetForegroundWindow() or 0) == int(hwnd):
+            return True
+        if user32.SetForegroundWindow(target) and int(user32.GetForegroundWindow() or 0) == int(hwnd):
+            return True
+        _force_foreground(user32, target)
+        return int(user32.GetForegroundWindow() or 0) == int(hwnd)
     except Exception:
         return False
 
@@ -124,6 +147,10 @@ class CommandPanel:
         dock_root.copyReply.connect(self._copy_reply)
         dock_root.overrideListening.connect(self._override_listening_with_text)
         dock_root.startListeningFromInput.connect(self._start_listening_from_input)
+        dock_root.dragStarted.connect(self._start_dock_drag)
+        dock_root.dragMoved.connect(self._move_dock_drag)
+        dock_root.dragEnded.connect(self._end_dock_drag)
+        dock_root.resetAnchor.connect(self._reset_dock_anchor)
         dock_root.layoutChanged.connect(self._reposition_dock)
         self.dock.activeChanged.connect(self._on_dock_active_changed)
         self.pointer = view("AssistantCursor.qml", True)
@@ -138,6 +165,9 @@ class CommandPanel:
         self.last = None
         self.screen = None
         self._dock_screen = None
+        self._dock_anchor = None  # (screen, anchor_x, anchor_y, anchor_bottom)
+        self._dragging_dock = False
+        self._drag_offset = (0, 0)
         self._dock_focusable = False
         self._dock_was_active = False
         self._prev_hwnd = 0
@@ -157,6 +187,9 @@ class CommandPanel:
 
     def _active_dock_screen(self, *, prefer_cursor=False):
         screens = QGuiApplication.screens()
+        if self._dock_anchor is not None and self._dock_anchor[0] in screens:
+            self._dock_screen = self._dock_anchor[0]
+            return self._dock_screen
         pinned = self._dock_focusable or bool(
             self.last and (self.last.get("runningTask") or self.last.get("phase") in WORKING_PHASES)
         )
@@ -165,6 +198,67 @@ class CommandPanel:
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         self._dock_screen = screen
         return screen
+
+    def _start_dock_drag(self):
+        cursor = QCursor.pos()
+        pos = self.dock.position()
+        self._drag_offset = (cursor.x() - pos.x(), cursor.y() - pos.y())
+        self._dragging_dock = True
+
+    def _move_dock_drag(self):
+        if not self._dragging_dock:
+            return
+        cursor = QCursor.pos()
+        self.drag_dock_to(cursor.x() - self._drag_offset[0], cursor.y() - self._drag_offset[1], cursor_pos=cursor)
+
+    def _end_dock_drag(self):
+        self._dragging_dock = False
+
+    def _reset_dock_anchor(self):
+        self._dock_anchor = None
+        self._reposition_dock(prefer_cursor=True)
+
+    def drag_dock_to(self, raw_x, raw_y, *, cursor_pos=None):
+        """Move and persist the Agent Bar session anchor, clamped inside the target monitor workarea."""
+        screens = QGuiApplication.screens()
+        screen = None
+        if cursor_pos is not None:
+            screen = QGuiApplication.screenAt(cursor_pos)
+        if screen is None:
+            for candidate in screens:
+                area = candidate.geometry()
+                if area.left() <= raw_x < area.left() + area.width() and area.top() <= raw_y < area.top() + area.height():
+                    screen = candidate
+                    break
+        if screen is None:
+            screen = self._dock_screen if self._dock_screen in screens else QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        root = self.dock.rootObject()
+        pref_w = int(root.property("preferredWidth") or 688)
+        pref_h = int(root.property("preferredHeight") or 76)
+        x, y, w, h = anchored_dock_rectangle(
+            area.x(), area.y(), area.width(), area.height(), pref_w, pref_h, raw_x, raw_y, anchor_bottom=False,
+        )
+        # Anchor to bottom edge when placed in the lower half so expanding reply
+        # cards grow upward instead of overflowing behind the taskbar.
+        anchor_bottom = (y + h / 2) >= (area.y() + area.height() / 2)
+        anchor_y = y + h if anchor_bottom else y
+        self._dock_screen = screen
+        self._dock_anchor = (screen, x, anchor_y, anchor_bottom)
+        if self.dock.screen() is not screen:
+            self.dock.setScreen(screen)
+        self.dock.setGeometry(x, y, w, h)
+        if self.dock.isVisible():
+            origin = screen.geometry().topLeft()
+            scale = screen.devicePixelRatio()
+            self._set_commands_attr("dock_rect", (
+                origin.x() + round((x - origin.x()) * scale),
+                origin.y() + round((y - origin.y()) * scale),
+                round(w * scale),
+                round(h * scale),
+            ))
 
     def _reposition_dock(self, *, prefer_cursor=False):
         if not self.last or not self.last.get("assistant"):
@@ -176,7 +270,14 @@ class CommandPanel:
         pref_w = int(root.property("preferredWidth") or 688)
         pref_h = int(root.property("preferredHeight") or 76)
         area = screen.availableGeometry()
-        x, y, w, h = dock_rectangle(area.x(), area.y(), area.width(), area.height(), pref_w, pref_h)
+        if self._dock_anchor is not None and self._dock_anchor[0] is screen:
+            _, anchor_x, anchor_y, anchor_bottom = self._dock_anchor
+            x, y, w, h = anchored_dock_rectangle(
+                area.x(), area.y(), area.width(), area.height(), pref_w, pref_h,
+                anchor_x, anchor_y, anchor_bottom=anchor_bottom,
+            )
+        else:
+            x, y, w, h = dock_rectangle(area.x(), area.y(), area.width(), area.height(), pref_w, pref_h)
         if self.dock.screen() is not screen:
             self.dock.setScreen(screen)
         self.dock.setGeometry(x, y, w, h)

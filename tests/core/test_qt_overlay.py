@@ -15,7 +15,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from utils.command_panel import CommandPanel, dock_rectangle
+from utils.command_panel import CommandPanel, anchored_dock_rectangle, dock_rectangle, _restore_foreground_hwnd
 from utils.qt_overlay import QtOverlay, overlay_rectangle, overlay_state, waveform_bar_levels
 from utils.ui_state import TranscriptionUiSession, UiPhase
 
@@ -472,3 +472,101 @@ def test_persistent_card_survives_idle_clicks_and_typing_but_still_cancels_on_es
     controller._click(100, 100, SimpleNamespace(name="left"), True)
     controller._scroll(100, 100, 0, -1)
     assert len(cancels) == 3 and len(mouse_calls) == 1
+
+
+@pytest.mark.parametrize("bounds,anchor,bottom", [
+    ((0, 0, 2560, 1400), (-100, -50), False),         # Clamped to Display 1 top-left
+    ((0, 0, 2560, 1400), (2400, 1500), True),          # Clamped to Display 1 bottom-right
+    ((2560, 0, 1920, 1040), (2500, 1200), False),      # Clamped inside Display 2 (never into dead zone y>=1080)
+    ((2560, 0, 1920, 1040), (4300, 960), True),        # Clamped to Display 2 lower-right
+])
+def test_anchored_dock_rectangle_clamps_drag_positions_inside_dual_monitors(bounds, anchor, bottom):
+    left, top, width, height = bounds
+    x, y, w, h = anchored_dock_rectangle(
+        left, top, width, height, 688, 120, anchor[0], anchor[1], anchor_bottom=bottom,
+    )
+    assert left <= x <= x + w <= left + width
+    assert top <= y <= y + h <= top + height
+
+
+def test_agent_bar_drag_anchor_persists_across_refresh_and_resets(qt_app):
+    fixture = dict(
+        number=15, assistant=True, enabled=True, key="f8", rect=None, visible=False,
+        phase="idle", title="Ready", message="", steps=[], seconds=0,
+        taskProvider="openai", taskModel="gpt-6.1-terra",
+        taskModels=["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
+        openaiTasksReady=True, tasks=True, runningTask=False, step=0, maxSteps=30,
+        handsFree=False, numbers=[], choices=[],
+    )
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture), approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None, key="f8", task_detail="", heard="",
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(40)
+        root = panel.dock.rootObject()
+        assert root.findChild(QQuickItem, "dockDragHandle") is not None
+        default_pos = (panel.dock.x(), panel.dock.y())
+
+        # Drag to a custom top-left anchor and verify it persists across refresh & hide/show.
+        panel.drag_dock_to(40, 28)
+        assert panel._dock_anchor is not None
+        dragged_pos = (panel.dock.x(), panel.dock.y())
+        assert dragged_pos[1] < default_pos[1] or dragged_pos[0] != default_pos[0]
+
+        fixture.update(phase="aiming", visible=True)
+        panel.refresh()
+        assert not panel.dock.isVisible()
+        fixture.update(phase="idle", visible=False)
+        panel.refresh()
+        assert panel.dock.isVisible()
+        assert (panel.dock.x(), panel.dock.y()) == dragged_pos
+
+        # Double-clicking the drag handle emits resetAnchor and restores default placement.
+        root.resetAnchor.emit()
+        QTest.qWait(30)
+        assert panel._dock_anchor is None
+        assert (panel.dock.x(), panel.dock.y()) == default_pos
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+
+
+def test_restore_foreground_hwnd_falls_back_to_force_foreground(monkeypatch):
+    import utils.command_panel as panel_mod
+    import utils.desktop_windows as dw_mod
+
+    if panel_mod.sys.platform != "win32":
+        monkeypatch.setattr(panel_mod.sys, "platform", "win32")
+
+    state = {"fg": 111, "forced": []}
+
+    class FakeUser32:
+        def IsWindow(self, hwnd):
+            return int(hwnd.value if hasattr(hwnd, "value") else hwnd) == 222
+
+        def IsWindowVisible(self, hwnd):
+            return True
+
+        def GetForegroundWindow(self):
+            return state["fg"]
+
+        def SetForegroundWindow(self, hwnd):
+            return False  # Simulate Windows 10 foreground lock blocking bare SetForegroundWindow
+
+    fake_user32 = FakeUser32()
+    monkeypatch.setattr(panel_mod.ctypes, "windll", SimpleNamespace(user32=fake_user32), raising=False)
+
+    def fake_force(u, hwnd):
+        assert u is fake_user32
+        val = int(hwnd.value if hasattr(hwnd, "value") else hwnd)
+        state["forced"].append(val)
+        state["fg"] = val
+
+    monkeypatch.setattr(dw_mod, "_force_foreground", fake_force)
+    assert _restore_foreground_hwnd(222) is True
+    assert state["forced"] == [222]
+    assert _restore_foreground_hwnd(999) is False

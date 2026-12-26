@@ -6,9 +6,21 @@ import "components"
 FocusScope {
     id: panel
     width: 408
-    height: Math.min(700, content.implicitHeight + 100)
+    height: Math.min(720, content.implicitHeight + 100)
     required property var backend
     property var s: backend ? backend.state : ({})
+    readonly property var cmd: s.commands || ({})
+    readonly property string agentHotkeyLabel: {
+        var id = s.agentBarHotkey !== undefined ? String(s.agentBarHotkey) : "ctrl+space"
+        var choices = s.agentBarHotkeyChoices || []
+        for (var i = 0; i < choices.length; ++i) {
+            if (choices[i].id === id) return choices[i].label
+        }
+        if (id === "ctrl+space") return "Ctrl + Space"
+        if (id === "alt+space") return "Alt + Space"
+        return id ? id.toUpperCase() : ""
+    }
+    readonly property bool agentAvailable: !!s.commandsSupported && !!s.clientEnabled && !cmd.busy
     focus: true
     Keys.onEscapePressed: backend.action("hide")
     Accessible.name: "CtrlSpeak quick panel"
@@ -32,7 +44,7 @@ FocusScope {
         ColumnLayout {
             spacing: 1
             Text { text: "CtrlSpeak"; font.family: Theme.fontFamily; font.pixelSize: 20; font.weight: Font.Bold; color: Theme.text }
-            Text { text: "AURORA GLASS  /  " + (panel.s.version || "0.15.15"); font.family: Theme.fontFamily; font.pixelSize: 9; color: Theme.muted }
+            Text { text: "AURORA GLASS  /  " + (panel.s.version || "0.15.16"); font.family: Theme.fontFamily; font.pixelSize: 9; color: Theme.muted }
         }
         Item { Layout.fillWidth: true }
         GlassButton {
@@ -43,17 +55,17 @@ FocusScope {
         }
     }
     ScrollView {
-        anchors.top: header.bottom; anchors.topMargin: 20
+        anchors.top: header.bottom; anchors.topMargin: 14
         anchors.left: parent.left; anchors.leftMargin: 22
         anchors.right: parent.right; anchors.rightMargin: 22
-        anchors.bottom: parent.bottom; anchors.bottomMargin: 18
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 16
         clip: true
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         contentWidth: availableWidth
         ColumnLayout {
             id: content
             width: parent.width
-            spacing: 12
+            spacing: 10
             GlassCard {
                 Layout.fillWidth: true
                 implicitHeight: statusColumn.implicitHeight + 30
@@ -88,6 +100,54 @@ FocusScope {
                             text: panel.s.sessionMuted ? "MUTED" : Math.round(panel.s.micLevel || 0) + " / 100"
                             font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold
                             color: panel.s.sessionMuted ? Theme.warning : Theme.text
+                        }
+                    }
+                }
+            }
+            GlassCard {
+                Layout.fillWidth: true
+                tint: "#E8F1FF"
+                implicitHeight: agentColumn.implicitHeight + 22
+                ColumnLayout {
+                    id: agentColumn
+                    x: 14; y: 11; width: parent.width - 28; spacing: 7
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            text: "Desktop Agent"
+                            color: Theme.text
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
+                        Item { Layout.fillWidth: true }
+                        Keycap {
+                            visible: panel.agentHotkeyLabel.length > 0 && panel.agentHotkeyLabel !== "Off"
+                            text: panel.agentHotkeyLabel
+                            fontSize: 10
+                            implicitHeight: 22
+                            horizontalPadding: 7
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        GlassButton {
+                            objectName: "askCtrlSpeakButton"
+                            text: "Ask CtrlSpeak"
+                            Accessible.name: "Ask CtrlSpeak floating Agent Bar"
+                            primary: true
+                            enabled: panel.agentAvailable
+                            Layout.fillWidth: true
+                            onClicked: backend.action("openAgentBar")
+                        }
+                        GlassButton {
+                            objectName: "openCommandsButton"
+                            text: "Commands"
+                            Accessible.name: "Open Commands and desktop agent settings"
+                            implicitWidth: 108
+                            onClicked: backend.action("openCommands")
                         }
                     }
                 }

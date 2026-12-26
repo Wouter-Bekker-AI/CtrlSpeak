@@ -14,6 +14,8 @@ ScrollView {
     readonly property bool armed: c.enabled === true
     readonly property var keys: ["F8", "F9", "F10"]
     readonly property string selectedProvider: {
+        var eff = c.effectiveTaskProvider || s.effectiveTaskProvider || ""
+        if (eff === "openai" || eff === "gemini" || eff === "helium") return eff
         var raw = c.taskProvider || s.taskProvider || ""
         if (raw === "openai" || raw === "gemini" || raw === "helium") return raw
         if (openaiReady) return "openai"

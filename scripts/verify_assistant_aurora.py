@@ -126,6 +126,10 @@ def verify():
             commands.set_decision("AIza" + "x"*35, 1, False)
             QTest.qWait(350)
             refresh()
+            if commands.assistant.tasks:
+                # Zero-click auto-arm may already have enabled tasks when saved credentials exist.
+                click(window, "desktopTasks")
+                assert not commands.assistant.tasks
             click(window, "desktopTasks")
             assert commands.assistant.tasks
             field = window.findChild(QQuickItem, "assistantText")

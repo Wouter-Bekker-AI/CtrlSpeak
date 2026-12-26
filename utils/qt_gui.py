@@ -353,7 +353,11 @@ class ManagementWindow:
                 tray_flyout.close()
         elif action in {"startHandsFree", "startLive"}:
             system._start_mode_from_tray("live" if action == "startLive" else "hands_free")
-        elif action.startswith("open") and action[4:] in {"Capture", "Guide", "Transcription", "Routing", "Corrections", "Updates", "System"}:
+        elif action == "openAgentBar":
+            if tray_flyout is not None:
+                tray_flyout.close()
+            _activate_agent_bar(self.bridge)
+        elif action.startswith("open") and action[4:] in {"Capture", "Guide", "Commands", "Transcription", "Routing", "Corrections", "Updates", "System"}:
             if tray_flyout is not None:
                 tray_flyout.close()
             self.window.setProperty("currentPage", action[4:])
@@ -405,7 +409,7 @@ class QtTrayFlyout:
         self.window.setSource(QUrl.fromLocalFile(str(get_app_base_dir() / "ui/aurora/TrayPanel.qml")))
         if self.window.status() == QQuickView.Error:
             raise RuntimeError("Aurora quick panel could not load")
-        self.window.resize(408, 660)
+        self.window.resize(408, 720)
         self._disposed = False
 
     def is_open(self):
@@ -418,7 +422,7 @@ class QtTrayFlyout:
         from PySide6.QtGui import QCursor
         screen = application.screenAt(QCursor.pos()) or application.primaryScreen()
         rect = screen.availableGeometry()
-        self.window.resize(min(408, max(1, rect.width() - 32)), min(660, max(1, rect.height() - 32)))
+        self.window.resize(min(408, max(1, rect.width() - 32)), min(720, max(1, rect.height() - 32)))
         self.window.setPosition(max(rect.left(), rect.right() - self.window.width() - 16), max(rect.top(), rect.bottom() - self.window.height() - 16))
         self.window.show()
         self.window.raise_()
@@ -470,6 +474,43 @@ def _open_and_check_updates(icon=None):
 
 def _show_correction_submission_dialog(icon=None):
     _show_management_page(icon, "Corrections")
+
+
+def _open_commands_page(icon=None):
+    _show_management_page(icon, "Commands")
+
+
+def _activate_agent_bar(bridge=None):
+    global _command_panel
+    from utils import system
+    commands = getattr(system, "commands", None)
+    if not commands:
+        return False
+    if bridge is not None and not commands.assistant.enabled and hasattr(bridge, "setAssistant"):
+        bridge.setAssistant(True)
+    elif not commands.assistant.enabled and system.client_enabled and not commands.busy():
+        if not commands.enabled:
+            commands.configure(True, True, True, commands.key)
+        with commands.lock:
+            commands.assistant.enabled = bool(commands.enabled)
+            effective = getattr(commands, "effective_task_provider", None)
+            if callable(effective) and effective(force=True):
+                commands.assistant.tasks = True
+    if not commands.assistant.enabled:
+        return False
+    if _command_panel is None:
+        from utils.command_panel import CommandPanel
+        _command_panel = CommandPanel(commands)
+    _command_panel.refresh()
+    _command_panel.toggle_agent_bar()
+    return True
+
+
+def _open_agent_bar(icon=None):
+    if tray_flyout is not None:
+        tray_flyout.close()
+    bridge = management_window.bridge if (management_window is not None and not management_window._disposed) else None
+    return _activate_agent_bar(bridge)
 
 
 def describe_server_status():

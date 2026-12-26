@@ -700,7 +700,8 @@ def test_commands_task_provider_snapshot_persist_and_600_char_run_text(rig, monk
     assert snap["taskModel"] == "gpt-6.3-astra"
     assert snap["taskModels"] == ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
     assert snap["openaiTasksReady"] is True
-    assert snap["step"] == 0 and snap["maxSteps"] == 24
+    assert snap["effectiveTaskProvider"] == "openai"
+    assert snap["step"] == 0 and snap["maxSteps"] == 30
     assert "sk-synthetic-cmd-key" not in repr(snap)
     assert config_paths.load_settings()["task_provider"] == "openai"
     assert config_paths.load_settings()["task_model"] == "gpt-6.3-astra"
@@ -761,3 +762,37 @@ def test_agent_tasks_stt_preserves_126_rule_gateway_cleanup_and_local_overrides(
     monkeypatch.setattr("utils.models.transcribe_local", lambda *a, **kw: "open control speak")
     local_words, local_provider = speech.recognize(tmp_path / "mock.wav", threading.Event(), rig.cmd.host)
     assert local_words == "Open CtrlSpeak" and local_provider == "Local Whisper"
+
+
+def test_effective_task_provider_auto_precedence_and_native_tray_callbacks(rig, monkeypatch):
+    from utils import credential_store, system
+
+    c = rig.cmd
+    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: "sk-auto-key")
+    monkeypatch.setattr("utils.transcription_backend.get_session_openai_api_key", lambda: None)
+    c.configure(True, True, True, "f8")
+    c.task_provider = ""
+    # Auto ("") selects OpenAI when neither Helium nor Gemini is active
+    assert c.effective_task_provider(force=True) == "openai"
+    # When Gemini is explicitly enabled, Auto keeps Gemini precedence
+    c.set_decision("synthetic-gemini-key", 1, False)
+    assert c.effective_task_provider(force=True) == "gemini"
+    # When Helium is enabled, Auto keeps Helium precedence
+    c.planner = "agy"
+    assert c.effective_task_provider(force=True) == "helium"
+    # Explicit "openai" always resolves to OpenAI
+    c.set_task_provider("openai")
+    assert c.effective_task_provider(force=True) == "openai"
+
+    # Native tray callbacks enqueue utils.gui._open_agent_bar / _open_commands_page
+    queued = []
+    icon, fn_bar, fn_cmd = object(), object(), object()
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "utils.gui",
+        SimpleNamespace(_open_agent_bar=fn_bar, _open_commands_page=fn_cmd),
+    )
+    monkeypatch.setattr(system, "enqueue_management_task", lambda *args: queued.append(args))
+    system.open_agent_bar_from_tray(icon, None)
+    system.open_commands_from_tray(icon, None)
+    assert queued == [(fn_bar, icon), (fn_cmd, icon)]

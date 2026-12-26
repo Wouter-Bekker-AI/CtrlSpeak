@@ -96,24 +96,39 @@ def _api(selector, context, frame, valid):
         raise Unavailable("No complete desktop action from Gemini. Check the task or API access.") from None
 
 
-def next_turn(commands, goal, history, view, valid):
+def _resolve_provider(commands) -> str:
+    if hasattr(commands, "effective_task_provider"):
+        resolved = commands.effective_task_provider()
+        if resolved:
+            return resolved
+    provider = getattr(commands, "task_provider", "") or ""
+    if provider:
+        return provider
+    if getattr(commands, "planner", ""):
+        return "helium"
+    if getattr(getattr(commands, "decision", None), "enabled", False):
+        return "gemini"
+    if task_openai.resolve_openai_key(commands):
+        return "openai"
+    return "gemini"
+
+
+def next_turn(commands, goal, history, view, valid, *, notes=()):
     payload = {"goal": goal, "previous_steps": history, "current_screen": view.prompt}
+    if notes:
+        payload["notes"] = list(notes)
     conv = commands.conversation_context() if hasattr(commands, "conversation_context") else None
     if conv:
         payload["conversation"] = conv
     context = json.dumps(payload, ensure_ascii=False)
     if not valid():
         raise Unavailable("Task interrupted.")
-    provider = getattr(commands, "task_provider", "") or ""
+    provider = _resolve_provider(commands)
     if provider == "openai":
         key = task_openai.resolve_openai_key(commands)
         model = getattr(commands, "task_model", task_openai.DEFAULT_OPENAI_TASK_MODEL)
         answer = task_openai.next_action(key, model, context, view.image, valid)
     elif provider == "helium":
-        answer = _subscription(commands.planner, context, valid)
-    elif provider == "gemini":
-        answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
-    elif commands.planner:
         answer = _subscription(commands.planner, context, valid)
     else:
         answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)

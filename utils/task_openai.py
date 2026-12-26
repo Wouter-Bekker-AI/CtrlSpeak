@@ -128,9 +128,14 @@ PRACTICAL WINDOWS & BROWSER WORKFLOWS:
 - In Chrome/Edge, prefer press alt+d or ctrl+l followed by type "https://..." and press enter to
   navigate inside the CURRENT browser window/profile instead of launching a separate browser window.
 - On YouTube, press / focuses search, press k toggles play/pause, and scroll down reveals the
-  description ("...more") and transcript controls.
+  description ("...more") and transcript controls. Use note "..." to jot down lines across scrolls
+  before pasting/typing everything into Notepad in one shot.
+- In native Windows Save As / Open dialogs, press alt+n focuses the File name box and press alt+s
+  (or enter) saves cleanly.
 - In File Explorer, press alt+d focuses the address bar, ctrl+shift+n creates a new folder, and
   f2 renames the selected item.
+- In VS Code / editors, ctrl+p opens Quick Open, ctrl+shift+p opens Command Palette, and type
+  preserves leading indentation spaces and \\t tabs.
 - Use window "..." to move, snap, maximize, minimize, or restore windows cleanly across Display 1
   and Display 2 instead of dragging titlebars across monitor edges.
 - If `conversation` is provided, use its `original_goal`, `pending_question`, `paused_goal`,
@@ -146,21 +151,24 @@ ACTIONS (return exactly ONE single-line action, straight double quotes around st
                               window "Restore Notepad".
 - click #N                    Click control #N in the active window.
 - focus #N                    Focus editable control #N.
-- type #N "text"              Click and type into control #N (use \\n for newlines).
-- type "text"                 Type into the currently focused field (after click X Y, ctrl+l, or alt+d).
+- type #N "text"              Click and type into control #N (use \\n for newlines, \\t for tabs).
+- type "text"                 Type into the currently focused field (after click X Y, ctrl+l, alt+d, alt+n).
 - click X Y                   Left-click visual point (0-1000 grid on current image).
 - double X Y                  Double-click visual point.
 - rightclick X Y              Right-click visual point.
 - drag X1 Y1 X2 Y2            Drag from X1 Y1 to X2 Y2.
-- scroll X Y 0 -4             Scroll down at X Y (+4 scrolls up; use 0 0 0 -4 for active window).
+- scroll X Y 0 -12            Scroll down at X Y up to 24 ticks (+12 scrolls up; 0 0 0 -12 for active window).
 - inspect "monitor 2"         Zoom into full crisp view of Monitor 1 or Monitor 2.
 - inspect X Y W H             Zoom into a 1:1 native-pixel close-up of box (X, Y, W, H).
-- press KEY                   Press key or chord: enter, shift+enter, alt+enter, tab, shift+tab,
-                              escape, space, backspace, del, f2, f5, f6, up, down, left, right,
-                              pageup, pagedown, home, end, shift+home, shift+end, ctrl+home, ctrl+end,
-                              alt+d, alt+left, alt+right, ctrl+a, ctrl+c, ctrl+v, ctrl+shift+v, ctrl+x,
-                              ctrl+z, ctrl+y, ctrl+shift+z, ctrl+f, ctrl+h, ctrl+l, ctrl+t, ctrl+w,
-                              ctrl+shift+t, ctrl+s, ctrl+shift+s, ctrl+n, ctrl+shift+n,
+- note "text"                 Zero-mutation working-memory scratchpad (max 12 notes, 400 chars each)
+                              kept across turns in `notes` for multi-scroll transcripts or multi-tab data.
+- press KEY                   Press key or chord: enter, shift+enter, alt+enter, tab, shift+tab, alt+tab,
+                              escape, ctrl+escape, win, space, backspace, del, f2, f5, f6, up, down,
+                              left, right, pageup, pagedown, home, end, shift+home, shift+end,
+                              ctrl+home, ctrl+end, alt+d, alt+n, alt+s, alt+left, alt+right, ctrl+a,
+                              ctrl+c, ctrl+shift+c, ctrl+v, ctrl+shift+v, ctrl+x, ctrl+z, ctrl+y,
+                              ctrl+shift+z, ctrl+f, ctrl+h, ctrl+l, ctrl+p, ctrl+shift+p, ctrl+t,
+                              ctrl+w, ctrl+shift+t, ctrl+s, ctrl+shift+s, ctrl+n, ctrl+shift+n,
                               ctrl+tab, ctrl+shift+tab, ctrl+plus, ctrl+minus, ctrl+0, k, /.
 - wait 500                    Wait MS milliseconds (up to 2500) for a page or app to settle.
 - say "question"              Pause and ask the user if genuinely blocked or ambiguous (preserves context).

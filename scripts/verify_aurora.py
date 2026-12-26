@@ -513,6 +513,21 @@ def main() -> int:
                     screenshot_names.append("assistant-pointer.png")
             finally:
                 dry.dispose()
+            from utils.qt_gui import QtTrayFlyout
+            flyout = QtTrayFlyout(bridge=owner.bridge)
+            try:
+                flyout.toggle()
+                QTest.qWait(110)
+                assert flyout.is_open()
+                assert flyout.window.rootObject().findChild(QObject, "askCtrlSpeakButton") is not None
+                assert flyout.window.rootObject().findChild(QObject, "openCommandsButton") is not None
+                if output:
+                    tray_frame = flyout.window.grabWindow()
+                    assert not tray_frame.isNull()
+                    assert tray_frame.save(str(output / "tray-panel.png"))
+                    screenshot_names.append("tray-panel.png")
+            finally:
+                flyout.dispose()
             if sys.platform == "win32" and not offscreen:
                 verify_local_accessibility()
             window.setProperty("currentPage", "Capture")

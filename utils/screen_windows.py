@@ -647,11 +647,11 @@ def click_point(point, valid, arrived, gesture="click"):
     return gesture.capitalize() + " sent"
 
 
-def scroll(window, action, valid, arrived, *, point=None, ticks=3):
+def scroll(window, action, valid, arrived, *, point=None, ticks=3, verify=True):
     from utils.windows_input import INPUT, MOUSEINPUT, _send_input
     left, top, right, bottom = bounds(window)
     dest = point or ((left+right)//2, (top+bottom)//2)
-    if not 1 <= ticks <= 8 or not visible(window, dest) or not valid():
+    if not 1 <= ticks <= 24 or not visible(window, dest) or not valid():
         raise Unavailable("Window is covered.")
     glide(dest, valid)
     if sys.platform == "win32":
@@ -665,22 +665,28 @@ def scroll(window, action, valid, arrived, *, point=None, ticks=3):
     box = (max(left, dest[0]-420), max(top, dest[1]-420),
            min(right, dest[0]+420), min(bottom, dest[1]+420))
     vertical = action in ("scroll up", "scroll down")
-    try:
-        before = capture(box) if vertical else None
-    except OSError:
-        before = None
-    event = INPUT()
-    event.type = 0
-    if vertical:
-        delta = ticks * (120 if action == "scroll up" else -120)
-        flag = 0x0800
-    else:
-        delta = ticks * (120 if action == "scroll right" else -120)
-        flag = 0x01000
-    event.union.mi = MOUSEINPUT(0, 0, delta, flag, 0, 0)
+    before = None
+    if verify and vertical:
+        try:
+            before = capture(box)
+        except OSError:
+            before = None
+    sign = (120 if action == "scroll up" else -120) if vertical else (120 if action == "scroll right" else -120)
+    flag = 0x0800 if vertical else 0x01000
     arrived(dest)
-    if not valid() or _send_input(1, ctypes.byref(event), ctypes.sizeof(INPUT)) != 1:
-        raise Unavailable("Scroll interrupted.")
+    remaining = int(ticks)
+    while remaining > 0:
+        if not valid():
+            raise Unavailable("Scroll interrupted.")
+        step = min(remaining, 8)
+        event = INPUT()
+        event.type = 0
+        event.union.mi = MOUSEINPUT(0, 0, step * sign, flag, 0, 0)
+        if _send_input(1, ctypes.byref(event), ctypes.sizeof(INPUT)) != 1:
+            raise Unavailable("Scroll interrupted.")
+        remaining -= step
+        if remaining > 0:
+            time.sleep(.025)
     if before is not None:
         time.sleep(.24)
         try:

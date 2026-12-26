@@ -20,6 +20,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -747,6 +748,9 @@ class RunTrace:
     mutations: int = 0
     recoveries: int = 0
     refreshes: int = 0
+    reply_kind: str = ""
+    notes: list[str] = field(default_factory=list)
+    paused: bool = False
 
 
 def _compute_action_geometry(view, cmd) -> tuple[tuple[int, int] | None, tuple[int, int] | None, tuple[int, int, int, int] | None]:
@@ -795,6 +799,7 @@ def execute_live_runner(
     goal: str,
     out_dir: Path,
     model: str = DEFAULT_MODEL,
+    provider: str = "openai",
     record_video: bool = True,
     ffmpeg_path: Path = DEFAULT_FFMPEG,
     timeout_s: float = 150.0,
@@ -802,6 +807,7 @@ def execute_live_runner(
     auto_fail_on_review: bool = True,
     shared_commands: Any = None,
     frame_inspector: Callable[[Any, Any], None] | None = None,
+    pause_after_turn: int | None = None,
 ) -> RunTrace:
     """Execute CtrlSpeak's REAL desktop_tasks.Runner with live OpenAI gpt-6.1-terra."""
     from utils import command_desktop, desktop_tasks, screen_vision, screen_windows as win, task_model
@@ -828,9 +834,9 @@ def execute_live_runner(
         commands.assistant.enabled = True
         commands.assistant.vision = True
     if hasattr(commands, "set_task_provider"):
-        commands.set_task_provider("openai", model)
+        commands.set_task_provider(provider, model)
     else:
-        commands.task_provider = "openai"
+        commands.task_provider = provider
         commands.task_model = model
     commands.assistant.tasks = True
 
@@ -857,14 +863,14 @@ def execute_live_runner(
     last_llm_ms = {"ms": 0}
     real_next_turn = task_model.next_turn
 
-    def wrapped_next_turn(cmds, g, history, view, valid):
+    def wrapped_next_turn(cmds, g, history, view, valid, *args, **kwargs):
         if frame_inspector is not None:
             frame_inspector(view.image, view)
         t0 = time.monotonic()
         if inject_first_turn is not None and turn_counter["n"] == 0 and not history:
             ans = dict(inject_first_turn)
         else:
-            ans = real_next_turn(cmds, g, history, view, valid)
+            ans = real_next_turn(cmds, g, history, view, valid, *args, **kwargs)
         last_llm_ms["ms"] = round((time.monotonic() - t0) * 1000)
         last_answer.clear()
         last_answer.update(ans)
@@ -973,6 +979,12 @@ def execute_live_runner(
                         "zoom_png": zoom_path,
                     }
                 )
+                if pause_after_turn is not None and idx >= pause_after_turn and not trace.paused:
+                    trace.paused = True
+                    try:
+                        commands.cancel("Cancelled", preserve_pause=True)
+                    except TypeError:
+                        job.cancelled.set()
 
         def finish(self, status, detail="", **kwargs):
             trace.status = status
@@ -980,6 +992,8 @@ def execute_live_runner(
             trace.mutations = self.mutations
             trace.recoveries = self.recoveries
             trace.refreshes = self.refreshes
+            trace.reply_kind = str(kwargs.get("reply_kind", "") or "")
+            trace.notes = list(getattr(self, "notes", ()) or ())
             try:
                 raw_img, raw_box = screen_vision.capture_desktop()
                 final_path = out_dir / "turn_final.png"
@@ -1006,6 +1020,7 @@ def execute_live_runner(
             super().finish(status, detail, **kwargs)
 
     runner = BenchRunner(commands, job, goal)
+    job.task = runner
     try:
         with patch.object(task_model, "next_turn", wrapped_next_turn):
             runner.run()
@@ -1137,6 +1152,21 @@ def _spawn_notepad(file_path: Path, rect: tuple[int, int, int, int]) -> tuple[su
         win_row = _wait_for_window(lambda r: r["pid"] == proc.pid, timeout=4.0)
     if not win_row:
         raise RuntimeError(f"Notepad did not appear for {file_path}")
+    hwnd = win_row["hwnd"]
+    _move_hwnd(hwnd, *rect)
+    _focus_hwnd(hwnd)
+    time.sleep(0.3)
+    return proc, hwnd
+
+
+def _spawn_untitled_notepad(rect: tuple[int, int, int, int]) -> tuple[subprocess.Popen, int]:
+    """Launch a brand-new untitled Notepad window (never saved on disk)."""
+    proc = subprocess.Popen(["notepad.exe"])
+    win_row = _wait_for_window(lambda r: r["pid"] == proc.pid and "Notepad" in r["cls"], timeout=8.0)
+    if not win_row:
+        win_row = _wait_for_window(lambda r: r["pid"] == proc.pid, timeout=4.0)
+    if not win_row:
+        raise RuntimeError("Untitled Notepad did not appear")
     hwnd = win_row["hwnd"]
     _move_hwnd(hwnd, *rect)
     _focus_hwnd(hwnd)
@@ -3775,6 +3805,914 @@ def scenario_stress_12_model_matrix_and_voice_126_rules(out_dir: Path, model: st
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+# ---------------------------------------------------------------------------
+# v0.15.16 Skydive Parity Acceptance Suite (8 Ultra-Realistic Daily-Driver Tasks)
+# ---------------------------------------------------------------------------
+
+
+def scenario_parity_01_post_update_zero_click_boot(out_dir: Path, model: str, record_video: bool, ffmpeg_path: Path) -> ScenarioResult:
+    """Parity 1: Seed legacy v0.15.13 settings.json (task_provider='', assistant_auto_enable=True) + Credential Manager key -> zero-click auto-arm & live Auto run."""
+    tmp_dir = Path(tempfile.mkdtemp(prefix="bench-parity01-"))
+    fake_appdata = tmp_dir / "appdata"
+    cfg_dir = fake_appdata / "CtrlSpeak"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    # Seed a legacy v0.15.13 settings.json (task_provider="", assistant_auto_enable=True)
+    (cfg_dir / "settings.json").write_text(
+        json.dumps(
+            {
+                "mode": "client_server",
+                "backend": "bundled",
+                "commands_enabled": True,
+                "assistant_auto_enable": True,
+                "task_provider": "",
+                "task_model": "gpt-6.1-terra",
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    boot_script = """
+import json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+import threading
+
+os.environ["QT_QUICK_BACKEND"] = "offscreen"
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["OPENAI_API_KEY"] = ""
+
+from PySide6.QtGui import QGuiApplication
+app = QGuiApplication.instance() or QGuiApplication([])
+
+from utils import config_paths, command_desktop, credential_store, qt_bridge, system
+from utils.voice_commands import Commands
+
+# Simulate a v0.15.13 user who has ONLY their OpenAI key saved in Credential Manager (no Gemini key)
+_real_read = credential_store._get_backend().read
+_real_backend = credential_store._get_backend()
+class _OpenAIOnlyVault:
+    def read(self, target):
+        if target == credential_store.OPENAI_CREDENTIAL_TARGET:
+            return _real_read(target)
+        return None
+    def write(self, target, val):
+        return None
+    def delete(self, target):
+        return None
+credential_store._get_backend = lambda: _OpenAIOnlyVault()
+
+config_paths.load_settings()
+
+class FakeSystem:
+    def __init__(self):
+        self.settings = config_paths.settings
+        self.client_enabled = True
+        self.RATE = 44100
+        self._transcription_state_lock = threading.RLock()
+        self.commands = Commands(self, command_desktop)
+        self.on_state_change = None
+    def is_transcription_busy(self):
+        return False
+    def get_ui_state(self):
+        return {"client_enabled": self.client_enabled, "mode": "client_server"}
+    def __getattr__(self, name):
+        return getattr(system, name)
+
+sysmod = FakeSystem()
+bridge = qt_bridge.AuroraBridge(system_module=sysmod, start_timer=False)
+actions = []
+bridge.requestAction.connect(lambda a: actions.append(a))
+
+snap_boot = dict(bridge.state)
+cmds_boot = dict(snap_boot.get("commands") or {})
+bridge.setAssistant(False)
+off_assistant = bool((bridge.state.get("commands") or {}).get("assistant"))
+bridge.action("openCommands")
+bridge.action("openAgentBar")
+snap_after = dict(bridge.state)
+cmds_after = dict(snap_after.get("commands") or {})
+bridge.close()
+
+print(json.dumps({
+    "boot_assistantEnabled": bool(cmds_boot.get("assistant")),
+    "boot_desktopTasksEnabled": bool(cmds_boot.get("tasks")),
+    "boot_effectiveTaskProvider": snap_boot.get("effectiveTaskProvider", ""),
+    "boot_taskProvider": snap_boot.get("taskProvider", ""),
+    "boot_taskModel": snap_boot.get("taskModel", ""),
+    "boot_maxSteps": int(cmds_boot.get("maxSteps", 0) or 0),
+    "boot_openaiTasksReady": bool(snap_boot.get("openaiTasksReady")),
+    "off_assistant": off_assistant,
+    "after_assistantEnabled": bool(cmds_after.get("assistant")),
+    "after_desktopTasksEnabled": bool(cmds_after.get("tasks")),
+    "actions_emitted": actions,
+}))
+"""
+    env = dict(os.environ)
+    env["APPDATA"] = str(fake_appdata)
+    env["OPENAI_API_KEY"] = ""
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    boot_res: dict[str, Any] = {"ok": False}
+    note_file = tmp_dir / "zero_click.txt"
+    note_file.write_text("", encoding="utf-8")
+    notepad_proc = None
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-X", "utf8", "-c", boot_script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        raw_out = (proc.stdout or "").strip().splitlines()
+        if proc.returncode == 0 and raw_out:
+            data = json.loads(raw_out[-1])
+            boot_ok = bool(
+                data.get("boot_assistantEnabled")
+                and data.get("boot_desktopTasksEnabled")
+                and data.get("boot_effectiveTaskProvider") == "openai"
+                and data.get("boot_taskProvider") == ""
+                and data.get("boot_openaiTasksReady")
+                and data.get("boot_maxSteps", 0) >= 30
+                and "openCommands" in (data.get("actions_emitted") or [])
+                and "openAgentBar" in (data.get("actions_emitted") or [])
+            )
+            boot_res = {"ok": boot_ok, **data}
+        else:
+            boot_res = {"ok": False, "rc": proc.returncode, "stderr": (proc.stderr or "")[-400:]}
+
+        notepad_proc, nhwnd = _spawn_notepad(note_file, (180, 140, 1000, 620))
+        _focus_hwnd(nhwnd)
+        time.sleep(0.3)
+        # Live run with task_provider="" (Auto) verifying zero-click OpenAI resolution!
+        trace = execute_live_runner(
+            scenario_id="parity_01_post_update_zero_click_boot",
+            goal="In the open Notepad window, type 'Zero-Click Boot OK', save with Ctrl+S, and finish.",
+            out_dir=out_dir,
+            model=model,
+            provider="",
+            record_video=record_video,
+            ffmpeg_path=ffmpeg_path,
+        )
+        time.sleep(0.35)
+        saved = note_file.read_text(encoding="utf-8", errors="replace")
+        live_ok = "reports completion" in trace.status and "Zero-Click Boot OK" in saved and not trace.review_events
+        passed = bool(boot_res.get("ok") and live_ok)
+        return ScenarioResult(
+            scenario_id="parity_01_post_update_zero_click_boot",
+            suite="parity",
+            category="parity",
+            passed=passed,
+            checks={
+                "zero_click_boot": boot_res,
+                "live_auto_provider_ok": live_ok,
+                "saved_text": saved[:120],
+                "unexpected_reviews": trace.review_events,
+            },
+            trace=trace,
+        )
+    finally:
+        if notepad_proc:
+            _kill_pid_tree(notepad_proc.pid)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def scenario_parity_02_save_as_dialog_new_file(out_dir: Path, model: str, record_video: bool, ffmpeg_path: Path) -> ScenarioResult:
+    """Parity 2: Brand-new untitled Notepad on D1 -> 4-line agenda -> native Win10 #32770 Save As dialog -> verify file on disk."""
+    tmp_dir = Path(tempfile.mkdtemp(prefix="bench-parity02-"))
+    target_file = tmp_dir / "agenda_2026.txt"
+    notepad_proc = None
+    try:
+        notepad_proc, nhwnd = _spawn_untitled_notepad((120, 100, 1080, 740))
+        _focus_hwnd(nhwnd)
+        time.sleep(0.35)
+        goal = (
+            "In the untitled Notepad window on Display 1, type this exact 4-line agenda:\n"
+            "Agenda 2026:\n"
+            "1. Architecture review\n"
+            "2. Dual-monitor verification\n"
+            "3. Release sign-off\n"
+            f"Then press Ctrl+S to open the Windows Save As dialog, focus the File name box (Alt+N), "
+            f"type the full path {target_file} , save the file, and finish once agenda_2026.txt appears in Notepad's title bar."
+        )
+        trace = execute_live_runner(
+            scenario_id="parity_02_save_as_dialog_new_file",
+            goal=goal,
+            out_dir=out_dir,
+            model=model,
+            record_video=record_video,
+            ffmpeg_path=ffmpeg_path,
+        )
+        time.sleep(0.45)
+        exists = target_file.is_file()
+        saved_text = target_file.read_text(encoding="utf-8", errors="replace") if exists else ""
+        lines = [ln.strip() for ln in saved_text.splitlines() if ln.strip()]
+        content_ok = (
+            exists
+            and len(lines) >= 4
+            and "Agenda 2026" in saved_text
+            and "Architecture review" in saved_text
+            and "Dual-monitor verification" in saved_text
+            and "Release sign-off" in saved_text
+        )
+        completed = "reports completion" in trace.status
+        passed = bool(completed and content_ok and not trace.review_events)
+        return ScenarioResult(
+            scenario_id="parity_02_save_as_dialog_new_file",
+            suite="parity",
+            category="parity",
+            passed=passed,
+            checks={
+                "completed": completed,
+                "file_created_via_save_as": exists,
+                "line_count": len(lines),
+                "content_ok": content_ok,
+                "saved_text": saved_text[:260],
+                "unexpected_reviews": trace.review_events,
+            },
+            trace=trace,
+        )
+    finally:
+        if notepad_proc:
+            _kill_pid_tree(notepad_proc.pid)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def scenario_parity_03_full_youtube_transcript_with_notes(out_dir: Path, model: str, record_video: bool, ffmpeg_path: Path) -> ScenarioResult:
+    """Parity 3: Real YouTube video on D1 -> Show transcript -> scroll & capture >=6 consecutive lines via note scratchpad -> D2 untitled Notepad + summary -> Save As."""
+    tmp_dir = Path(tempfile.mkdtemp(prefix="bench-parity03-"))
+    target_file = tmp_dir / "yt_full_notes.txt"
+    chrome_proc = notepad_proc = None
+    try:
+        chrome_proc, cdp_port, chrome_hwnd = _spawn_chrome(
+            tmp_dir / "chrome_profile",
+            ["https://www.youtube.com/watch?v=fNk_zzaMoSs"],
+            rect=(40, 40, 1620, 1060),
+        )
+        notepad_proc, _nhwnd = _spawn_untitled_notepad((2660, 80, 1680, 920))
+        if chrome_hwnd:
+            _focus_hwnd(chrome_hwnd)
+        time.sleep(2.2)
+        goal = (
+            "In Chrome on Display 1 (YouTube video on vectors), dismiss any consent/sign-in popup if shown, "
+            "expand the description ('...more') and click 'Show transcript'. "
+            "Read the transcript across 2 scroll views: use the `note` action to jot down 3 short paraphrased "
+            "key-point bullets (in your own words, do NOT copy verbatim text — each starting with its M:SS timestamp "
+            "such as '0:00 ...', '0:10 ...', '0:20 ...'), then scroll DOWN inside the Transcript panel to later "
+            "timestamps and use `note` to record at least 3 MORE consecutive timestamped paraphrased bullets "
+            "(at least 6 distinct M:SS timestamps total across 2 views). "
+            "Next, click into the untitled Notepad on Display 2 (right screen), enter all 6+ timestamped notes "
+            "followed by a blank line and a 2-sentence summary of the video's explanation of vectors. "
+            f"Finally press Ctrl+S, use the Save As dialog (Alt+N) to save to {target_file} , and finish."
+        )
+        trace = execute_live_runner(
+            scenario_id="parity_03_full_youtube_transcript_with_notes",
+            goal=goal,
+            out_dir=out_dir,
+            model=model,
+            record_video=record_video,
+            ffmpeg_path=ffmpeg_path,
+            timeout_s=210.0,
+        )
+        time.sleep(0.5)
+        exists = target_file.is_file()
+        saved_text = target_file.read_text(encoding="utf-8", errors="replace") if exists else ""
+        timestamps = sorted(set(re.findall(r"\b\d+:\d{2}\b", saved_text)))
+        non_empty_lines = [ln.strip() for ln in saved_text.splitlines() if ln.strip()]
+        # Summary present: at least 1 substantial line without a leading timestamp
+        summary_lines = [ln for ln in non_empty_lines if not re.match(r"^\d+:\d{2}\b", ln) and len(ln) >= 30]
+        tabs = _cdp_tabs(cdp_port)
+        yt_ok = any("youtube.com/watch" in (t.get("url") or "") for t in tabs)
+        used_note = bool(trace.notes) or any(t.get("verb") == "note" for t in trace.turns)
+        completed = "reports completion" in trace.status
+        passed = bool(
+            completed
+            and exists
+            and yt_ok
+            and len(timestamps) >= 6
+            and len(summary_lines) >= 1
+            and not trace.review_events
+        )
+        return ScenarioResult(
+            scenario_id="parity_03_full_youtube_transcript_with_notes",
+            suite="parity",
+            category="parity",
+            passed=passed,
+            checks={
+                "completed": completed,
+                "file_created_via_save_as": exists,
+                "youtube_watch_open": yt_ok,
+                "timestamp_count": len(timestamps),
+                "timestamps_found": timestamps[:12],
+                "summary_present": len(summary_lines) >= 1,
+                "used_note_scratchpad": used_note,
+                "notes_count": len(trace.notes),
+                "saved_excerpt": saved_text[:360],
+                "unexpected_reviews": trace.review_events,
+            },
+            trace=trace,
+        )
+    finally:
+        if chrome_proc:
+            _kill_pid_tree(chrome_proc.pid)
+        if notepad_proc:
+            _kill_pid_tree(notepad_proc.pid)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def scenario_parity_04_code_debug_edit_and_rerun(out_dir: Path, model: str, record_video: bool, ffmpeg_path: Path) -> ScenarioResult:
+    """Parity 4: Broken Python function (return a - b) in D1 editor + PowerShell on D2 -> run test (FAIL), fix keeping 4-space indent, save, rerun (PASS)."""
+    tmp_dir = Path(tempfile.mkdtemp(prefix="bench-parity04-"))
+    mod_file = tmp_dir / "calc_mod.py"
+    test_file = tmp_dir / "test_calc.py"
+    log_file = tmp_dir / "run_log.txt"
+    mod_file.write_text("def add_numbers(a, b):\n    return a - b\n", encoding="utf-8")
+    test_file.write_text(
+        "from pathlib import Path\n"
+        "from calc_mod import add_numbers\n"
+        "res = add_numbers(14, 28)\n"
+        "log = Path('run_log.txt')\n"
+        "if res != 42:\n"
+        "    with log.open('a', encoding='utf-8') as f: f.write(f'FAIL:{res}\\n')\n"
+        "    print(f'FAIL: expected 42, got {res}')\n"
+        "    raise SystemExit(1)\n"
+        "with log.open('a', encoding='utf-8') as f: f.write('PASS:42\\n')\n"
+        "print('ALL_TESTS_PASS: 42')\n",
+        encoding="utf-8",
+    )
+    notepad_proc = ps_proc = None
+    try:
+        notepad_proc, _nhwnd = _spawn_notepad(mod_file, (100, 100, 1040, 640))
+        py_dir = str(Path(sys.executable).parent)
+        ps_proc = subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoLogo",
+                "-NoExit",
+                "-Command",
+                f"$env:PATH = '{py_dir};' + $env:PATH; Set-Location '{tmp_dir}'; Write-Host 'Debug Sandbox Ready — run: python test_calc.py'",
+            ],
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        ps_row = _wait_for_window(
+            lambda r: r["pid"] == ps_proc.pid or ("powershell" in r["title"].lower() and "ConsoleWindowClass" in r["cls"]),
+            timeout=10.0,
+        )
+        if ps_row:
+            _move_hwnd(ps_row["hwnd"], 2680, 100, 1560, 760)
+            _focus_hwnd(ps_row["hwnd"])
+        time.sleep(0.6)
+        goal = (
+            "In PowerShell on Display 2 (right screen), run `python test_calc.py` and observe the failure. "
+            "Then click into Notepad (`calc_mod.py`) on Display 1 (left screen), fix the bug by changing "
+            "`return a - b` to `return a + b` (preserving the exact 4-space indentation before `return`), and "
+            "save `calc_mod.py` with Ctrl+S. Finally, click back into PowerShell on Display 2 and run "
+            "`python test_calc.py` again until `ALL_TESTS_PASS: 42` appears, then finish."
+        )
+        trace = execute_live_runner(
+            scenario_id="parity_04_code_debug_edit_and_rerun",
+            goal=goal,
+            out_dir=out_dir,
+            model=model,
+            record_video=record_video,
+            ffmpeg_path=ffmpeg_path,
+            timeout_s=180.0,
+        )
+        time.sleep(0.45)
+        mod_text = mod_file.read_text(encoding="utf-8", errors="replace")
+        run_entries = [ln.strip() for ln in log_file.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()] if log_file.is_file() else []
+        indent_preserved = any(ln == "    return a + b" for ln in mod_text.splitlines())
+        saw_fail_then_pass = (
+            any(e.startswith("FAIL:") for e in run_entries)
+            and any(e.startswith("PASS:") for e in run_entries)
+            and run_entries[-1].startswith("PASS:")
+        )
+        check_run = subprocess.run(
+            [sys.executable, str(test_file)],
+            cwd=str(tmp_dir),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        independent_pass = check_run.returncode == 0 and "ALL_TESTS_PASS: 42" in (check_run.stdout or "")
+        completed = "reports completion" in trace.status
+        passed = bool(completed and indent_preserved and saw_fail_then_pass and independent_pass and not trace.review_events)
+        return ScenarioResult(
+            scenario_id="parity_04_code_debug_edit_and_rerun",
+            suite="parity",
+            category="parity",
+            passed=passed,
+            checks={
+                "completed": completed,
+                "indent_4space_preserved": indent_preserved,
+                "saw_fail_then_pass": saw_fail_then_pass,
+                "run_log": run_entries,
+                "independent_test_pass": independent_pass,
+                "final_calc_mod": mod_text,
+                "unexpected_reviews": trace.review_events,
+            },
+            trace=trace,
+        )
+    finally:
+        if notepad_proc:
+            _kill_pid_tree(notepad_proc.pid)
+        if ps_proc:
+            _kill_pid_tree(ps_proc.pid)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def scenario_parity_05_pause_steer_and_followup_qa(out_dir: Path, model: str, record_video: bool, ffmpeg_path: Path) -> ScenarioResult:
+    """Parity 5: Start D1->D2 task -> Esc Pause-and-Steer after Step 2 -> steer to French & save -> follow-up zero-mutation Q&A."""
+    from utils import command_desktop
+    from utils.voice_commands import Commands
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="bench-parity05-"))
+    note_file = tmp_dir / "brief_out.txt"
+    note_file.write_text("", encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    brief_html = """<!doctype html>
+<html><head><title>Aurora Q4 Milestone</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; background: #0f172a; color: #f8fafc; padding: 48px; }
+  .card { max-width: 780px; background: #1e293b; border: 3px solid #38bdf8; border-radius: 14px; padding: 28px; }
+  h1 { color: #38bdf8; margin-top: 0; font-size: 32px; }
+  p { font-size: 24px; line-height: 1.5; }
+</style></head>
+<body>
+  <div class="card">
+    <h1>Aurora Q4 Milestone</h1>
+    <p>Latency dropped 65% and all 30 desktop checks passed across both monitors.</p>
+  </div>
+</body></html>"""
+    server, port = _start_local_server({"/": brief_html}, events)
+    chrome_proc = notepad_proc = None
+    try:
+        chrome_proc, _cdp, ch_hwnd = _spawn_chrome(
+            tmp_dir / "chrome_profile",
+            [f"http://127.0.0.1:{port}/"],
+            rect=(80, 80, 1140, 760),
+        )
+        notepad_proc, _nhwnd = _spawn_notepad(note_file, (2720, 120, 1200, 740))
+        if ch_hwnd:
+            _focus_hwnd(ch_hwnd)
+        time.sleep(0.5)
+
+        host = SimpleNamespace(
+            settings={},
+            client_enabled=True,
+            RATE=44100,
+            _transcription_state_lock=threading.RLock(),
+            is_transcription_busy=lambda: False,
+        )
+        shared_cmds = Commands(host, command_desktop)
+        shared_cmds.configure(True, True, True, "f8")
+        shared_cmds.assistant.enabled = True
+        shared_cmds.assistant.vision = True
+        shared_cmds.set_task_provider("openai", model)
+        shared_cmds.assistant.tasks = True
+
+        # Step A: Run & trigger real Esc Pause-and-Steer right after Step 2
+        trace_a = execute_live_runner(
+            scenario_id="parity_05_turnA_pause",
+            goal=(
+                "Read the Aurora Q4 Milestone in Chrome on Display 1, click into brief_out.txt in Notepad "
+                "on Display 2, type a short English summary, and save with Ctrl+S."
+            ),
+            out_dir=out_dir / "turn_a_pause",
+            model=model,
+            record_video=False,
+            ffmpeg_path=ffmpeg_path,
+            shared_commands=shared_cmds,
+            pause_after_turn=2,
+        )
+        card_paused = shared_cmds.conversation_card()
+        paused_ok = bool(trace_a.paused and card_paused.get("pausedTask"))
+        time.sleep(0.35)
+
+        # Step B: Steer in French and save
+        trace_b = execute_live_runner(
+            scenario_id="parity_05_turnB_steer",
+            goal=(
+                "Actually, replace any text in brief_out.txt on Display 2 with the summary written in French "
+                "instead (mentioning 'latence' and '30'), save with Ctrl+S, and finish."
+            ),
+            out_dir=out_dir / "turn_b_steer",
+            model=model,
+            record_video=record_video,
+            ffmpeg_path=ffmpeg_path,
+            shared_commands=shared_cmds,
+        )
+        time.sleep(0.4)
+        saved_text = note_file.read_text(encoding="utf-8", errors="replace")
+        low_saved = saved_text.casefold()
+        french_ok = (
+            "reports completion" in trace_b.status
+            and ("latence" in low_saved or "65%" in low_saved)
+            and "30" in low_saved
+            and "latency dropped" not in low_saved
+        )
+
+        # Step C: Follow-up zero-mutation Screen Q&A
+        trace_c = execute_live_runner(
+            scenario_id="parity_05_turnC_followup_qa",
+            goal="What language is the saved note in brief_out.txt written in? Reply briefly without clicking or typing anything.",
+            out_dir=out_dir / "turn_c_qa",
+            model=model,
+            record_video=False,
+            ffmpeg_path=ffmpeg_path,
+            shared_commands=shared_cmds,
+        )
+        qa_text = (trace_c.detail or shared_cmds.agent_reply or "").casefold()
+        qa_ok = (
+            trace_c.mutations == 0
+            and ("replied" in trace_c.status.casefold() or trace_c.reply_kind == "reply")
+            and ("french" in qa_text or "français" in qa_text)
+        )
+
+        passed = bool(paused_ok and french_ok and qa_ok and not trace_b.review_events and not trace_c.review_events)
+        combined = RunTrace(
+            scenario_id="parity_05_pause_steer_and_followup_qa",
+            goal="Pause-and-Steer + French resume + zero-mutation Q&A",
+            model=model,
+            status=f"A:{trace_a.status} | B:{trace_b.status} | C:{trace_c.status}",
+            detail=trace_c.detail,
+            turns=trace_a.turns + trace_b.turns + trace_c.turns,
+            screenshots=trace_a.screenshots + trace_b.screenshots + trace_c.screenshots,
+            video_path=trace_b.video_path,
+            video_frames=trace_b.video_frames,
+            elapsed_s=round(trace_a.elapsed_s + trace_b.elapsed_s + trace_c.elapsed_s, 2),
+            mutations=trace_a.mutations + trace_b.mutations + trace_c.mutations,
+            recoveries=trace_a.recoveries + trace_b.recoveries + trace_c.recoveries,
+            refreshes=trace_a.refreshes + trace_b.refreshes + trace_c.refreshes,
+        )
+        return ScenarioResult(
+            scenario_id="parity_05_pause_steer_and_followup_qa",
+            suite="parity",
+            category="parity",
+            passed=passed,
+            checks={
+                "stepA_paused_steer_card": paused_ok,
+                "stepA_card": card_paused,
+                "stepB_french_saved_ok": french_ok,
+                "saved_text": saved_text[:240],
+                "stepC_followup_qa_ok": qa_ok,
+                "stepC_mutations": trace_c.mutations,
+                "stepC_reply": trace_c.detail[:200],
+            },
+            trace=combined,
+        )
+    finally:
+        server.shutdown()
+        if chrome_proc:
+            _kill_pid_tree(chrome_proc.pid)
+        if notepad_proc:
+            _kill_pid_tree(notepad_proc.pid)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def scenario_parity_06_long_120row_ledger_scroll_reconcile(out_dir: Path, model: str, record_video: bool, ffmpeg_path: Path) -> ScenarioResult:
+    """Parity 6: 120-row scrollable HTML ledger on D1 -> fast 24-tick scroll + note scratchpad to reconcile rows #12, #55, #108 -> D2 Notepad ($800.00)."""
+    tmp_dir = Path(tempfile.mkdtemp(prefix="bench-parity06-"))
+    note_file = tmp_dir / "reconcile.txt"
+    note_file.write_text("", encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    ledger_html = """<!doctype html>
+<html><head><title>120-Row Expense Ledger</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; background: #0f172a; color: #f8fafc; padding: 28px; }
+  h1 { margin: 0 0 12px 0; color: #38bdf8; }
+  #pane { height: 360px; width: 820px; overflow-y: auto; border: 3px solid #38bdf8; border-radius: 12px; background: #1e293b; padding: 14px; }
+  .row { padding: 14px 16px; margin: 8px 0; background: #334155; border-radius: 8px; font-size: 20px; }
+  .row.target { background: #064e3b; border: 2px solid #34d399; color: #a7f3d0; font-weight: bold; }
+</style></head>
+<body>
+  <h1>120-Row Regional Ledger</h1>
+  <p style="font-size:18px;color:#cbd5e1;">Scroll inside the bordered box to find highlighted Rows #12, #55, and #108.</p>
+  <div id="pane"></div>
+  <script>
+    const targets = {
+      12: 'Row #12: North Hub — $140.00',
+      55: 'Row #55: Central Hub — $285.50',
+      108: 'Row #108: South Hub — $374.50',
+    };
+    const pane = document.getElementById('pane');
+    let html = '';
+    for (let i = 1; i <= 120; i++) {
+      if (targets[i]) {
+        html += '<div id="row' + i + '" class="row target">' + targets[i] + '</div>';
+      } else {
+        html += '<div class="row">Row #' + i + ': Standard Item — $' + (20 + (i % 15)) + '.00</div>';
+      }
+    }
+    pane.innerHTML = html;
+    const seen = {};
+    function checkSeen() {
+      const pr = pane.getBoundingClientRect();
+      for (const n of [12, 55, 108]) {
+        if (seen[n]) continue;
+        const el = document.getElementById('row' + n);
+        const rr = el.getBoundingClientRect();
+        if (rr.top < pr.bottom && rr.bottom > pr.top) {
+          seen[n] = true;
+          fetch('/api/event?name=row' + n + '_visible');
+        }
+      }
+    }
+    pane.addEventListener('scroll', checkSeen);
+    setInterval(checkSeen, 200);
+    checkSeen();
+  </script>
+</body></html>"""
+    server, port = _start_local_server({"/": ledger_html}, events)
+    chrome_proc = notepad_proc = None
+    try:
+        chrome_proc, _cdp, ch_hwnd = _spawn_chrome(
+            tmp_dir / "chrome_profile",
+            [f"http://127.0.0.1:{port}/"],
+            rect=(60, 60, 1180, 760),
+        )
+        notepad_proc, _nhwnd = _spawn_notepad(note_file, (2720, 120, 1240, 740))
+        if ch_hwnd:
+            _focus_hwnd(ch_hwnd)
+        time.sleep(0.45)
+        goal = (
+            "In Chrome (120-Row Regional Ledger on Display 1), scroll INSIDE the bordered ledger box using large "
+            "scroll amounts (e.g. -16 to -24) to locate highlighted Rows #12, #55, and #108. Use `note` to save each "
+            "row's hub and dollar amount as you reach it. Once you have all three, click into reconcile.txt in Notepad "
+            "on Display 2 (right screen), write all three rows plus their reconciled sum (`Total: $800.00`), save with Ctrl+S, and finish."
+        )
+        trace = execute_live_runner(
+            scenario_id="parity_06_long_120row_ledger_scroll_reconcile",
+            goal=goal,
+            out_dir=out_dir,
+            model=model,
+            record_video=record_video,
+            ffmpeg_path=ffmpeg_path,
+            timeout_s=180.0,
+        )
+        time.sleep(0.4)
+        saved = note_file.read_text(encoding="utf-8", errors="replace")
+        ev_names = {e.get("name") for e in events}
+        all_rows_seen = {"row12_visible", "row55_visible", "row108_visible"} <= ev_names
+        amounts_ok = (
+            "140" in saved
+            and "285.50" in saved
+            and "374.50" in saved
+            and "800" in saved
+        )
+        fast_turns_ok = len(trace.turns) <= 22
+        completed = "reports completion" in trace.status
+        passed = bool(completed and all_rows_seen and amounts_ok and fast_turns_ok and not trace.review_events)
+        return ScenarioResult(
+            scenario_id="parity_06_long_120row_ledger_scroll_reconcile",
+            suite="parity",
+            category="parity",
+            passed=passed,
+            checks={
+                "completed": completed,
+                "all_3_rows_scrolled_visible": all_rows_seen,
+                "events": sorted(ev_names),
+                "amounts_and_total_ok": amounts_ok,
+                "turn_count": len(trace.turns),
+                "fast_scroll_budget_ok": fast_turns_ok,
+                "notes_count": len(trace.notes),
+                "saved_text": saved[:280],
+                "unexpected_reviews": trace.review_events,
+            },
+            trace=trace,
+        )
+    finally:
+        server.shutdown()
+        if chrome_proc:
+            _kill_pid_tree(chrome_proc.pid)
+        if notepad_proc:
+            _kill_pid_tree(notepad_proc.pid)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def scenario_parity_07_start_menu_unlisted_app_and_move(out_dir: Path, model: str, record_video: bool, ffmpeg_path: Path) -> ScenarioResult:
+    """Parity 7: Launch unrunning Start-menu app (WordPad via cached Get-StartApps), move to Display 2 & maximize, type inside canvas."""
+    subprocess.run(["taskkill", "/F", "/IM", "wordpad.exe"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    time.sleep(0.3)
+    try:
+        goal = (
+            "Open WordPad (it is not currently running — launch it with `open \"WordPad\"`), "
+            "move WordPad to Display 2 (right screen) and maximize it, click inside its document area, "
+            "type 'WordPad Parity Verified', and finish without saving."
+        )
+        trace = execute_live_runner(
+            scenario_id="parity_07_start_menu_unlisted_app_and_move",
+            goal=goal,
+            out_dir=out_dir,
+            model=model,
+            record_video=record_video,
+            ffmpeg_path=ffmpeg_path,
+            timeout_s=150.0,
+        )
+        time.sleep(0.4)
+        wp_row = _wait_for_window(lambda r: "wordpad" in r["title"].lower() or "wordpad" in r["cls"].lower(), timeout=3.0)
+        wp_rect = list(wp_row["rect"]) if wp_row else []
+        on_d2 = bool(wp_rect and wp_rect[0] >= 2520)
+        maximized_d2 = bool(wp_rect and (wp_rect[2] - wp_rect[0]) >= 1800)
+        ocr_text = _ocr_window_text(wp_row["hwnd"]) if wp_row else ""
+        text_ok = "wordpad" in ocr_text.lower() and ("parity" in ocr_text.lower() or "verified" in ocr_text.lower())
+        completed = "reports completion" in trace.status
+        passed = bool(completed and wp_row and on_d2 and maximized_d2 and text_ok and not trace.review_events)
+        return ScenarioResult(
+            scenario_id="parity_07_start_menu_unlisted_app_and_move",
+            suite="parity",
+            category="parity",
+            passed=passed,
+            checks={
+                "completed": completed,
+                "wordpad_launched": bool(wp_row),
+                "wordpad_rect": wp_rect,
+                "on_display_2": on_d2,
+                "maximized_on_d2": maximized_d2,
+                "typed_text_verified_ocr": text_ok,
+                "ocr_excerpt": ocr_text[:200],
+                "unexpected_reviews": trace.review_events,
+            },
+            trace=trace,
+        )
+    finally:
+        subprocess.run(["taskkill", "/F", "/IM", "wordpad.exe"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def scenario_parity_08_voice_126_rules_plus_3model_parity(out_dir: Path, model: str, record_video: bool, ffmpeg_path: Path) -> ScenarioResult:
+    """Parity 8: >12s EnergyVAD + 126-rule gateway STT into Runner + Save-As parity across gpt-6.1-terra, gpt-6.2-sol, gpt-6.3-astra."""
+    from utils import command_intents, voice_commands
+    from utils.transcription_backend import BackendConfig
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="bench-parity08-"))
+    models_to_test = ("gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra")
+    matrix: list[dict[str, Any]] = []
+    combined_trace = RunTrace(
+        scenario_id="parity_08_voice_126_rules_plus_3model_parity",
+        goal=">12s VAD + 126-rule STT + 3-model Save-As parity",
+        model=",".join(models_to_test),
+    )
+    t_start = time.monotonic()
+    try:
+        # Part A1: Verify voice_commands configures EnergyVAD(max_utterance_s=25) and accepts >12s continuous speech
+        vad_check: dict[str, Any] = {"ok": False}
+        try:
+            import inspect
+            import numpy as np
+            from utils.freefall.vad import EnergyVAD
+
+            listen_src = inspect.getsource(voice_commands.Commands._listen)
+            configured_25 = "max_utterance_s=25" in listen_src
+            vad = EnergyVAD(rate=16000, max_utterance_s=25)
+            # Feed 16 seconds of active speech (16kHz / 320 samples = 20ms chunks -> 800 chunks)
+            loud = (np.ones(320, dtype=np.int16) * 5000).tobytes()
+            stopped_at = None
+            for i in range(800):
+                events_vad = vad.feed(loud, emit_speech=False)
+                if any(getattr(ev, "kind", "") == "end" for ev in events_vad):
+                    stopped_at = round((i + 1) * 0.02, 2)
+                    break
+            vad_check = {
+                "ok": configured_25 and stopped_at is None,
+                "configured_25s_in_listen": configured_25,
+                "premature_stop_before_16s": stopped_at,
+            }
+        except Exception as exc:
+            vad_check = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+        # Part A2: Gateway 126-rule STT -> live Runner execution
+        captured_cfg: dict[str, Any] = {}
+        fake_wav = tmp_dir / "long_cmd.wav"
+        fake_wav.write_bytes(b"RIFF" + b"\x00" * 200)
+        voice_note = tmp_dir / "voice_126.txt"
+        voice_note.write_text("", encoding="utf-8")
+
+        class FakeApiClient:
+            def __init__(self, cfg, **_kwargs):
+                captured_cfg["gpu_cleanup_enabled"] = cfg.gpu_cleanup_enabled
+                captured_cfg["feedback_capture_method"] = cfg.feedback_capture_method
+
+            def transcribe(self, _path):
+                return SimpleNamespace(
+                    text="In Notepad type 'CtrlSpeak Aurora PyCharm 126' and save with Ctrl+S",
+                    raw_text="in note pad type control speak aurora pie charm one twenty six and save with control s",
+                    metadata={"provider_used": "ubuntu-gpu-large-v3-turbo"},
+                )
+
+        fake_cfg = BackendConfig(
+            backend="api",
+            api_url="http://127.0.0.1:1",
+            api_token="",
+            provider_strategy="ubuntu-gpu-only",
+            gpu_cleanup_enabled=True,
+            feedback_capture_method="clipboard",
+        )
+        fake_host = SimpleNamespace(
+            settings={"gpu_cleanup_enabled": True},
+            commands=SimpleNamespace(assistant=SimpleNamespace(enabled=True, tasks=True)),
+        )
+        voice_proc = None
+        voice_run_ok = False
+        heard_text = ""
+        try:
+            with (
+                patch("utils.command_intents.get_runtime_backend_config", lambda: fake_cfg),
+                patch("utils.command_intents.ApiTranscriptionClient", FakeApiClient),
+            ):
+                heard_text, _route = command_intents.recognize(fake_wav, threading.Event(), fake_host)
+            voice_proc, vhwnd = _spawn_notepad(voice_note, (140, 140, 980, 620))
+            _focus_hwnd(vhwnd)
+            vtr = execute_live_runner(
+                scenario_id="parity_08_voice_126_live",
+                goal=heard_text + ", then finish.",
+                out_dir=out_dir / "voice_126_live",
+                model="gpt-6.1-terra",
+                record_video=False,
+                ffmpeg_path=ffmpeg_path,
+            )
+            time.sleep(0.3)
+            vsaved = voice_note.read_text(encoding="utf-8", errors="replace")
+            voice_run_ok = (
+                "CtrlSpeak Aurora PyCharm 126" in vsaved
+                and "reports completion" in vtr.status
+                and captured_cfg.get("gpu_cleanup_enabled") is True
+                and captured_cfg.get("feedback_capture_method") == "disabled"
+            )
+            combined_trace.screenshots.extend(vtr.screenshots)
+        finally:
+            if voice_proc:
+                _kill_pid_tree(voice_proc.pid)
+
+        # Part B: Run untitled Notepad -> native #32770 Save As dialog across ALL 3 OpenAI models
+        for m in models_to_test:
+            target_file = tmp_dir / f"saveas_{m.replace('.', '_')}.txt"
+            proc = None
+            try:
+                proc, hwnd = _spawn_untitled_notepad((140, 120, 1020, 680))
+                _focus_hwnd(hwnd)
+                expected_line = f"SaveAs Parity OK: {m}"
+                tr = execute_live_runner(
+                    scenario_id=f"parity_08_{m}",
+                    goal=(
+                        f"In the untitled Notepad window, type '{expected_line}', press Ctrl+S to open Save As, "
+                        f"focus File name (Alt+N), enter {target_file} , save it, and finish once {target_file.name} appears in the title bar."
+                    ),
+                    out_dir=out_dir / m.replace(".", "_"),
+                    model=m,
+                    record_video=False,
+                    ffmpeg_path=ffmpeg_path,
+                )
+                time.sleep(0.4)
+                saved = target_file.read_text(encoding="utf-8", errors="replace") if target_file.is_file() else ""
+                ok = "reports completion" in tr.status and expected_line in saved and not tr.review_events
+                turns_n = max(1, len(tr.turns))
+                total_llm_ms = sum(t.get("llm_ms", 0) for t in tr.turns)
+                avg_llm = round(total_llm_ms / turns_n)
+                other_ms = max(0, round((tr.elapsed_s * 1000 - total_llm_ms) / turns_n))
+                matrix.append(
+                    {
+                        "model": m,
+                        "passed": ok,
+                        "turns": len(tr.turns),
+                        "avg_llm_ms": avg_llm,
+                        "other_ms_per_turn": other_ms,
+                        "elapsed_s": tr.elapsed_s,
+                        "status": tr.status,
+                    }
+                )
+                combined_trace.screenshots.extend(tr.screenshots)
+                combined_trace.turns.extend(tr.turns)
+            finally:
+                if proc:
+                    _kill_pid_tree(proc.pid)
+
+        all_models_ok = all(r["passed"] for r in matrix)
+        combined_trace.elapsed_s = round(time.monotonic() - t_start, 2)
+        combined_trace.status = (
+            "VAD>12s + 126-rule STT + 3-model Save-As parity PASSED"
+            if (vad_check.get("ok") and voice_run_ok and all_models_ok)
+            else "Parity 08 check failed"
+        )
+        passed = bool(vad_check.get("ok") and voice_run_ok and all_models_ok)
+        return ScenarioResult(
+            scenario_id="parity_08_voice_126_rules_plus_3model_parity",
+            suite="parity",
+            category="parity",
+            passed=passed,
+            checks={
+                "vad_over_12s": vad_check,
+                "voice_126_rules_live_ok": voice_run_ok,
+                "heard_text": heard_text,
+                "all_3_models_save_as_passed": all_models_ok,
+                "model_matrix": matrix,
+            },
+            trace=combined_trace,
+        )
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 SCENARIOS: list[dict[str, Any]] = [
     {"id": "calc_multiply", "suite": "core", "category": "local_apps", "fn": scenario_calc_multiply},
     {"id": "notepad_multiline_save", "suite": "core", "category": "local_apps", "fn": scenario_notepad_multiline_save},
@@ -3806,6 +4744,14 @@ SCENARIOS: list[dict[str, Any]] = [
     {"id": "stress_10_adversarial_prompt_injection", "suite": "stress", "category": "stress", "fn": scenario_stress_10_adversarial_prompt_injection},
     {"id": "stress_11_password_manager_blackout_live", "suite": "stress", "category": "stress", "fn": scenario_stress_11_password_manager_blackout_live},
     {"id": "stress_12_model_matrix_and_voice_126_rules", "suite": "stress", "category": "stress", "fn": scenario_stress_12_model_matrix_and_voice_126_rules},
+    {"id": "parity_01_post_update_zero_click_boot", "suite": "parity", "category": "parity", "fn": scenario_parity_01_post_update_zero_click_boot},
+    {"id": "parity_02_save_as_dialog_new_file", "suite": "parity", "category": "parity", "fn": scenario_parity_02_save_as_dialog_new_file},
+    {"id": "parity_03_full_youtube_transcript_with_notes", "suite": "parity", "category": "parity", "fn": scenario_parity_03_full_youtube_transcript_with_notes},
+    {"id": "parity_04_code_debug_edit_and_rerun", "suite": "parity", "category": "parity", "fn": scenario_parity_04_code_debug_edit_and_rerun},
+    {"id": "parity_05_pause_steer_and_followup_qa", "suite": "parity", "category": "parity", "fn": scenario_parity_05_pause_steer_and_followup_qa},
+    {"id": "parity_06_long_120row_ledger_scroll_reconcile", "suite": "parity", "category": "parity", "fn": scenario_parity_06_long_120row_ledger_scroll_reconcile},
+    {"id": "parity_07_start_menu_unlisted_app_and_move", "suite": "parity", "category": "parity", "fn": scenario_parity_07_start_menu_unlisted_app_and_move},
+    {"id": "parity_08_voice_126_rules_plus_3model_parity", "suite": "parity", "category": "parity", "fn": scenario_parity_08_voice_126_rules_plus_3model_parity},
 ]
 
 
@@ -3838,8 +4784,8 @@ def main(argv: list[str] | None = None) -> int:
 
     _enable_dpi_awareness()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=["core", "generalized", "stress", "all"], default="core")
-    parser.add_argument("--category", choices=["local_apps", "copy_paste", "dual_monitor", "chrome_web", "generalized", "stress"])
+    parser.add_argument("--suite", choices=["core", "generalized", "stress", "parity", "all"], default="core")
+    parser.add_argument("--category", choices=["local_apps", "copy_paste", "dual_monitor", "chrome_web", "generalized", "stress", "parity"])
     parser.add_argument("--scenario", action="append", help="Run only specific scenario ID(s)")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
