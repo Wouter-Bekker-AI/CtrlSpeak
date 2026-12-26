@@ -1186,6 +1186,7 @@ def test_cached_start_apps_and_prefix_token_fallback(monkeypatch):
 
     monkeypatch.setattr(desk, "_START_APPS_CACHE", None)
     monkeypatch.setattr(desk.subprocess, "run", fake_run)
+    monkeypatch.delattr(desk.subprocess, "CREATE_NO_WINDOW", raising=False)
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
 
     assert desk._installed("wordpad", lambda: True) == "WordPad.AppID"

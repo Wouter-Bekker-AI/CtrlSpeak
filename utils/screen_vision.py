@@ -67,13 +67,14 @@ foreach ($line in $result.Lines) {
 
 
 def read_text(frame):
-    exe = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    exe = Path(os.environ.get("SystemRoot", "")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     buf = io.BytesIO()
     frame.convert("RGBA").save(buf, "PNG", compress_level=1)
     try:
         response = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-Mta",
                                    "-Command", _OCR], input=buf.getvalue(), capture_output=True,
-                                  cwd=exe.parent, timeout=9, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                                  cwd=exe.parent, timeout=9, check=True,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return json.loads(response.stdout.decode("utf-8-sig"))
     except (OSError, subprocess.SubprocessError, ValueError):
         raise Unavailable("Windows text recognition unavailable. Check the Windows OCR language pack.") from None

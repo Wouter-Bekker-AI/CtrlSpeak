@@ -486,12 +486,13 @@ def _start_apps_list():
     with _START_APPS_LOCK:
         if _START_APPS_CACHE is not None:
             return _START_APPS_CACHE
-    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    shell = Path(os.environ.get("SystemRoot", "")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     script = ("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
               "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress")
     try:
         proc = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
-                              timeout=8, capture_output=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                              timeout=8, capture_output=True, check=True,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         rows = json.loads(proc.stdout.decode("utf-8-sig"))
     except (ValueError, OSError, subprocess.SubprocessError):
         raise Unavailable("Windows could not read the Start menu.") from None
