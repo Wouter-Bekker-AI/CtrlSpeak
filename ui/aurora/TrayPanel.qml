@@ -6,7 +6,7 @@ import "components"
 FocusScope {
     id: panel
     width: 408
-    height: Math.min(720, content.implicitHeight + 100)
+    height: Math.min(756, content.implicitHeight + 100)
     required property var backend
     property var s: backend ? backend.state : ({})
     readonly property var cmd: s.commands || ({})
@@ -148,6 +148,54 @@ FocusScope {
                             Accessible.name: "Open Commands and desktop agent settings"
                             implicitWidth: 108
                             onClicked: backend.action("openCommands")
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: "#D2DFFA" }
+                    RowLayout {
+                        objectName: "trayKeyPhrasesRow"
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Rectangle {
+                            width: 7
+                            height: 7
+                            radius: 3.5
+                            color: panel.s.keyPhrasesRuntimeState === "armed" ? Theme.success
+                                   : panel.s.keyPhrasesRuntimeState === "error" ? Theme.error
+                                   : panel.s.keyPhrasesEnabled ? Theme.warning : Theme.muted
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Key phrases · " + (panel.s.keyPhrasesRuntimeLabel || (panel.s.keyPhrasesEnabled ? "Armed" : "Off"))
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: Theme.text
+                            elide: Text.ElideRight
+                        }
+                        GlassButton {
+                            objectName: "trayKeyPhrasesToggle"
+                            text: panel.s.keyPhrasesEnabled ? "Pause" : "Arm"
+                            Accessible.name: panel.s.keyPhrasesEnabled ? "Turn off always-on key phrases" : "Enable always-on key phrases"
+                            implicitWidth: 62
+                            implicitHeight: 28
+                            leftPadding: 8
+                            rightPadding: 8
+                            topPadding: 4
+                            bottomPadding: 4
+                            enabled: panel.s.keyPhrasesSupported === true && (!!panel.s.keyPhrasesEnabled || panel.s.keyPhrasesRouteReady !== false)
+                            onClicked: if (typeof backend.setKeyPhrasesEnabled === "function") backend.setKeyPhrasesEnabled(!panel.s.keyPhrasesEnabled)
+                        }
+                        GlassButton {
+                            objectName: "openKeyPhrasesButton"
+                            text: "Setup"
+                            Accessible.name: "Open Key Phrases setup"
+                            implicitWidth: 64
+                            implicitHeight: 28
+                            leftPadding: 8
+                            rightPadding: 8
+                            topPadding: 4
+                            bottomPadding: 4
+                            onClicked: backend.action("openKeyPhrases")
                         }
                     }
                 }

@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.16 — 2026-12-26
+
+- Add **Key Phrases** (dedicated Aurora Glass sidebar page + Tray status pill/toggle): optional always-on passive wake listener with two-stage `IsolatedPhraseGate` (250ms pre-roll, monologue pre-silence guard, adaptive duration ceiling, cooperative `<30ms` PortAudio yield whenever dictation/commands run) plus Hold-Ctrl / Hands-Free isolated phrase interception. Ships with 9 configurable starter presets (`Hey assistant` → Start Agent Listening, `Hey Skydive` → `Ctrl+Shift+Space`, `Escape`, `Copy this`, `Paste this`, `Select all`, `Cut this`, `Scroll up`, `Scroll down`), isolation-safe 4-tier fuzzy matching, Live Dry-Run Tester, OS hotkey/wheel injection, and `Ubuntu GPU → OpenAI` default route.
+- Simplify the **Commands** page to Skydive-grade clarity with a single clean Hero Card (`Open Agent Bar (Ctrl+Space)`, inline prompt + `Run`, `Model`, `Hotkey`, `Ready on startup`) and collapsed `Advanced & legacy options`. Enable zero-click startup readiness (`assistant_auto_enable=True` default when an engine is ready), auto-arm OpenAI under Auto provider (`""`), auto-arm on `Ctrl+Space`, add `"Ask CtrlSpeak"` / `"Commands"` / `"Key Phrases"` tray launchers, and make the floating Agent Bar draggable across Display 1 and Display 2 with `_force_foreground` focus restore.
+- Fix real-world reliability and speech feedback: calibrate `EnergyVAD` ambient floor over the first 150ms to prevent room-hum silence uploads, map empty transcripts to honest `"No speech detected..."` instead of `"Speech route unavailable"`, support 24-tick fast scrolling without redundant recapture, add cross-turn `note` scratchpad and `LIMIT=30`, add Save-As/dev shortcuts (`Alt+N`, `Alt+S`, `Ctrl+Shift+P`, `Ctrl+P`, `Ctrl+Shift+C`, `Win`), preserve indentation/tabs in agent typing, auto-select `*.txt` placeholders in `#32770` Save As dialogs, session-cache Start Menu apps, and improve monospace console OCR corroboration.
+
 ## 0.15.15 — 2026-12-24
 
 - Cut local desktop-agent latency ~3x with persistent `ScreenReader.exe serve` NDJSON worker, 2-thread parallel observation, patch-only visual change verification, faster cursor glide (`0.10s`), OpenAI HTTP keep-alive + `prompt_cache_key`, and `reasoning: low` routing for faster turns.

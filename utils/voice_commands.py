@@ -482,13 +482,46 @@ class Commands:
             self.host._set_pyaudio_capture_pending(True)
             try:
                 if self.assistant.enabled:
-                    from utils.freefall.vad import EnergyVAD
+                    from utils.freefall.vad import EnergyVAD, rms_dbfs
                     vad = EnergyVAD(rate=self.host.RATE, max_utterance_s=25)
+                    cal_target = max(1, int(self.host.RATE * 0.15))
+                    cal_samples = 0
+                    cal_dbs = []
+                    cal_chunks = []
+                    calibrated = False
 
                     def endpoint(chunk):
-                        from utils.freefall.vad import rms_dbfs
-                        self.level = min(1., max(0., (rms_dbfs(chunk)+52)/40))
+                        nonlocal cal_samples, calibrated
+                        db = rms_dbfs(chunk)
+                        self.level = min(1., max(0., (db + 52) / 40))
                         if self.assistant.live and not job.stop.is_set():
+                            if not calibrated:
+                                cal_dbs.append(db)
+                                cal_chunks.append(chunk)
+                                cal_samples += len(chunk) // 2
+                                if cal_samples < cal_target:
+                                    return None
+                                calibrated = True
+                                floor = min(cal_dbs) if cal_dbs else -60.0
+                                spread = (max(cal_dbs) - floor) if cal_dbs else 0.0
+                                if spread <= 4.0 and floor <= -24.0:
+                                    # Steady ambient/fan hum: calibrate noise floor directly.
+                                    vad.noise_db = max(-65.0, min(-24.0, floor))
+                                else:
+                                    vad.noise_db = max(-65.0, min(-34.0, floor))
+                                # If speech was already underway during calibration,
+                                # replay those initial chunks so the first syllable is not clipped.
+                                if floor > -24.0 or spread >= vad.margin_db:
+                                    for prior in cal_chunks:
+                                        for event in vad.feed(prior, emit_speech=False):
+                                            if event.kind == "end":
+                                                with self.lock:
+                                                    if self._current(job):
+                                                        job.released = self.clock()
+                                                        self.phase, self.title, self.message = "recognizing", "Transcribing…", "Esc pauses"
+                                                        return event.pcm
+                                cal_chunks.clear()
+                                return None
                             for event in vad.feed(chunk, emit_speech=False):
                                 if event.kind == "end":
                                     with self.lock:

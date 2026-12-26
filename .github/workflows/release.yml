@@ -38,7 +38,7 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
       - name: Verify unchanged backend for desktop patches
         id: backend
-        if: contains(fromJSON('["v0.15.7","v0.15.8","v0.15.9","v0.15.10","v0.15.11","v0.15.12","v0.15.13","v0.15.14","v0.15.15"]'), env.RELEASE_TAG)
+        if: contains(fromJSON('["v0.15.7","v0.15.8","v0.15.9","v0.15.10","v0.15.11","v0.15.12","v0.15.13","v0.15.14","v0.15.15","v0.15.16"]'), env.RELEASE_TAG)
         run: |
           git fetch --depth=1 origin refs/tags/v0.15.5:refs/tags/v0.15.5
           test "$(git rev-parse 'v0.15.5^{commit}')" = "c76fe3143ff5a61ba1729c302115a1b53693b3bb"
@@ -196,15 +196,17 @@ jobs:
           windows = os.name == 'nt'
           bundle = CArchiveReader('dist/CtrlSpeak.exe' if windows else 'dist/CtrlSpeak')
           files = {name.replace(chr(92), '/') for name in bundle.toc}
-          for ui in ('CommandsPage', 'CommandPanel', 'CommandHighlight', 'WorkflowEditor',
+          for ui in ('CommandsPage', 'KeyPhrasesPage', 'CommandPanel', 'CommandHighlight', 'WorkflowEditor',
                      'GooglePanel', 'AssistantCursor', 'AssistantOrb', 'AssistantDock', 'AssistantNumbers'):
               assert 'ui/aurora/' + ui + '.qml' in files, ui
           assert 'assets/aurora/commands.svg' in files
+          assert 'assets/aurora/keyphrases.svg' in files
           if windows:
               assert 'tools/assistant/ScreenReader.exe' in files
           modules = bundle.open_embedded_archive('PYZ.pyz').toc
           for module in ('voice_commands', 'command_panel', 'command_intents', 'command_desktop',
                          'command_workflows', 'command_ai', 'command_planner', 'credential_store',
+                         'key_phrases', 'passive_listener',
                          'desktop_tasks', 'task_desktop', 'task_model', 'task_openai', 'freefall.commands',
                          'screen_assistant', 'screen_windows', 'screen_targets', 'screen_vision',
                          'opensky.numbers', 'opensky.outcome', 'freefall.labels'):

@@ -183,22 +183,21 @@ class DesktopDictationController:
             if not had_provisional and self.host.is_transcription_busy():
                 return False
             with cmd.lock:
-                if not cmd.enabled or not cmd.assistant.enabled:
+                if not cmd.enabled or not cmd.assistant.enabled or not cmd.assistant.tasks:
                     if cmd.busy():
                         return False
                     if not cmd.enabled:
                         cmd.configure(True, True, True, cmd.key)
                     cmd.assistant.enabled = True
-                    provider = getattr(cmd, "task_provider", "") or ""
-                    openai_ready = bool(getattr(cmd, "openai_tasks_ready", lambda: False)())
-                    if not provider and openai_ready and hasattr(cmd, "set_task_provider"):
-                        try:
-                            cmd.set_task_provider("openai")
-                            provider = "openai"
-                        except Exception:
-                            pass
-                    if (provider == "openai" and openai_ready) or cmd.planner or cmd.decision.enabled:
-                        cmd.assistant.tasks = True
+                    effective = getattr(cmd, "effective_task_provider", None)
+                    if callable(effective):
+                        if effective(force=True):
+                            cmd.assistant.tasks = True
+                    else:
+                        provider = getattr(cmd, "task_provider", "") or ""
+                        openai_ready = bool(getattr(cmd, "openai_tasks_ready", lambda: False)())
+                        if (provider == "openai" and openai_ready) or (not provider and openai_ready) or cmd.planner or cmd.decision.enabled:
+                            cmd.assistant.tasks = True
                 cmd.agent_bar_toggle_seq = getattr(cmd, "agent_bar_toggle_seq", 0) + 1
         finally:
             if lock is not None:

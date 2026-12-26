@@ -128,6 +128,8 @@ common_hiddenimports = [
     'utils.dictation_integration',
     'utils.dictation_health',
     'utils.keyboard_guide',
+    'utils.key_phrases',
+    'utils.passive_listener',
     'utils.ui_state',
     'utils.ui_preferences',
     'utils.qt_gui',

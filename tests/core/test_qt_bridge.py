@@ -825,3 +825,149 @@ def test_v01513_post_update_zero_click_boot_auto_arms_openai_and_tray_actions(br
         assert booted.state["commands"]["tasks"] is True
     finally:
         booted.close()
+
+
+def test_key_phrases_bridge_contract_crud_dry_run_and_validation(bridge, monkeypatch):
+    with config_paths.settings_lock:
+        config_paths.settings.update(config_paths.DEFAULT_SETTINGS)
+        config_paths.settings["key_phrases"] = module.default_key_phrases()
+    monkeypatch.setattr(config_paths, "save_settings", lambda: True)
+    synced = []
+    bridge.system.sync_passive_listener_from_settings = lambda **kw: synced.append(kw)
+    bridge._read_preferences()
+    bridge.poll()
+
+    state = bridge.state
+    assert state["keyPhrasesSupported"] is True
+    assert state["keyPhrasesEnabled"] is False
+    assert state["keyPhrasesInDictation"] is True
+    assert state["keyPhrasesRoute"] == "ubuntu-gpu-openai"
+    assert state["keyPhrasesFeedback"] == "tick"
+    assert state["keyPhrasesMatchMode"] == "balanced"
+    assert state["keyPhrasesSensitivity"] == "balanced"
+    assert state["keyPhrasesRuntimeState"] == "off"
+    assert len(state["keyPhrases"]) == 9
+    assert len(state["keyPhraseActionChoices"]) == 6
+    assert {c["id"] for c in state["keyPhraseActionChoices"]} >= {"action:scroll_up", "action:scroll_down", "action:agent_bar", "action:agent_listen"}
+
+    # Navigation action emits openKeyPhrases
+    emitted = []
+    bridge.requestAction.connect(emitted.append)
+    bridge.action("openKeyPhrases")
+    assert emitted == ["openKeyPhrases"]
+
+    # Inline validator blocks ctrl+alt+del, warns on win+l, accepts actions
+    assert bridge.validateKeyPhraseTarget("ctrl+alt+del")["valid"] is False
+    win_l = bridge.validateKeyPhraseTarget("win+l")
+    assert win_l["valid"] is True and win_l["warning"]
+    scroll_act = bridge.validateKeyPhraseTarget("action:scroll_down")
+    assert scroll_act["valid"] is True and scroll_act["targetType"] == "action" and scroll_act["label"] == "Scroll down"
+
+    # Live dry-run tester (zero injection)
+    hit = bridge.dryRunKeyPhrase("Hey sky dive")
+    assert hit["matched"] is True and hit["tier"] == "compound" and hit["target"] == "ctrl+shift+space"
+    miss = bridge.dryRunKeyPhrase("Mistake")
+    assert miss["matched"] is False
+    long_miss = bridge.dryRunKeyPhrase("Hey skydive open chrome right now")
+    assert long_miss["matched"] is False and long_miss["reason"] == "isolation_gate"
+
+    # Config toggles + persistence + listener sync
+    assert bridge.saveKeyPhrasesConfig({
+        "enabled": True,
+        "inDictation": False,
+        "route": "private-lan-free",
+        "feedback": "tick_toast",
+        "matchMode": "strict",
+        "sensitivity": "snappy",
+    }) is True
+    assert bridge.state["keyPhrasesEnabled"] is True
+    assert bridge.state["keyPhrasesInDictation"] is False
+    assert bridge.state["keyPhrasesRoute"] == "private-lan-free"
+    assert bridge.state["keyPhrasesFeedback"] == "tick_toast"
+    assert bridge.state["keyPhrasesMatchMode"] == "strict"
+    assert bridge.state["keyPhrasesSensitivity"] == "snappy"
+    # Client is off in fixture, so runtime state reports paused_client_off
+    assert bridge.state["keyPhrasesRuntimeState"] == "paused_client_off"
+    assert synced
+
+    # Strict mode rejects Tier-4 fuzzy in dry-run
+    assert bridge.dryRunKeyPhrase("Hay skydive")["matched"] is False
+
+    # CRUD: add, duplicate-reject, update, toggle, delete, reset
+    assert bridge.saveKeyPhrase({"phrase": "Launch bar", "target": "action:agent_bar", "aliases": "Open bar, Show bar"}) is True
+    added = next(r for r in bridge.state["keyPhrases"] if r["phrase"] == "Launch bar")
+    assert added["aliases"] == ["Open bar", "Show bar"]
+    assert added["targetLabel"] == "Open Agent Bar"
+
+    # Duplicate phrase rejected
+    assert bridge.saveKeyPhrase({"phrase": "launch bar", "target": "ctrl+b"}) is False
+    assert bridge.state["keyPhrasesError"]
+
+    # Update existing entry
+    assert bridge.saveKeyPhrase({"id": added["id"], "phrase": "Launch bar", "target": "ctrl+alt+b", "aliases": "Bar"}) is True
+    updated = next(r for r in bridge.state["keyPhrases"] if r["id"] == added["id"])
+    assert updated["target"] == "ctrl+alt+b" and updated["targetLabel"] == "Ctrl + Alt + B"
+
+    # Toggle & delete
+    assert bridge.toggleKeyPhrase(added["id"], False) is True
+    assert next(r for r in bridge.state["keyPhrases"] if r["id"] == added["id"])["enabled"] is False
+    assert bridge.deleteKeyPhrase(added["id"]) is True
+    assert all(r["id"] != added["id"] for r in bridge.state["keyPhrases"])
+
+    # Reset restores all 9 starter presets
+    assert bridge.deleteKeyPhrase("preset_escape") is True
+    assert len(bridge.state["keyPhrases"]) == 8
+    assert bridge.resetKeyPhrases() is True
+    assert len(bridge.state["keyPhrases"]) == 9
+
+    # Convenience setKeyPhrasesEnabled toggle for TrayPanel
+    assert bridge.setKeyPhrasesEnabled(False) is True
+    assert bridge.state["keyPhrasesEnabled"] is False
+    assert bridge.state["keyPhrasesRuntimeState"] == "off"
+
+    # Clear recent events resets counters
+    bridge.clearKeyPhraseEvents()
+    assert bridge.state["keyPhrasesDiscardedCount"] == 0
+    assert bridge.state["keyPhrasesRecentEvents"] == []
+
+
+def test_default_auto_enable_arms_only_when_engine_ready_and_ctrl_space_arms_tasks(bridge, monkeypatch):
+    from utils import credential_store as store
+    from utils.dictation_integration import DesktopDictationController
+    from utils.voice_commands import Commands
+
+    vault_values = {}
+    vault = SimpleNamespace(read=vault_values.get, write=vault_values.__setitem__, delete=lambda k: vault_values.pop(k, None))
+    monkeypatch.setattr(store, "_get_backend", lambda: vault)
+    monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
+    monkeypatch.setattr(module.sys, "platform", "win32")
+
+    with config_paths.settings_lock:
+        config_paths.settings["task_provider"] = ""
+        config_paths.settings["assistant_auto_enable"] = True
+        config_paths.settings["agent_bar_hotkey"] = "ctrl+space"
+
+    sysmod = bridge.system
+    sysmod.client_enabled = True
+    sysmod.settings = config_paths.settings
+    sysmod._transcription_state_lock = threading.RLock()
+    sysmod.commands = Commands(sysmod, SimpleNamespace(foreground=lambda: None))
+
+    # 1. With NO OpenAI key and no Gemini/Helium, boot stays cleanly idle (does not pop up dock)
+    booted = module.AuroraBridge(system_module=sysmod, coordinator=Coordinator(), start_timer=False)
+    try:
+        assert booted.state["assistantAutoEnable"] is True
+        assert booted.state["commands"]["assistant"] is False
+
+        # 2. Once an OpenAI key is saved, Ctrl+Space hotkey immediately arms Assistant + Tasks
+        vault_values[store.OPENAI_CREDENTIAL_TARGET] = "sk-synthetic-ctrl-space-key"
+        controller = DesktopDictationController(sysmod)
+        controller.host.logger = config_paths.get_logger()
+        controller._changed = lambda: None
+        assert controller._trigger_agent_bar_toggle() is True
+        assert sysmod.commands.enabled is True
+        assert sysmod.commands.assistant.enabled is True
+        assert sysmod.commands.assistant.tasks is True
+        assert sysmod.commands.agent_bar_toggle_seq == 1
+    finally:
+        booted.close()

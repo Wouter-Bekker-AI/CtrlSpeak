@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import logging
 import re
 from pathlib import Path
 
@@ -86,6 +87,9 @@ def _apply_local_exact_override(raw_text: str) -> str:
     return raw_text
 
 
+logger = logging.getLogger(__name__)
+
+
 def recognize(path: Path, cancel, host) -> tuple[str, str]:
     config = get_runtime_backend_config()
     cmds = getattr(host, "commands", None)
@@ -109,11 +113,28 @@ def recognize(path: Path, cancel, host) -> tuple[str, str]:
             try:
                 result = client.transcribe(path)
             except ApiBackendError as exc:
-                errors = {"openai_invalid_key": "Check your OpenAI API key under System.",
-                          "openai_quota_exhausted": "OpenAI API quota exhausted. Check Routing.",
-                          "worker_unavailable": "GPU unavailable. Check your provider route.",
-                          "request_timeout": "Speech request timed out. Check Routing."}
-                raise Unavailable(errors.get(exc.category, "Speech route unavailable. Check Routing.")) from None
+                category = str(getattr(exc, "category", "") or "unknown")
+                logger.warning("Command speech recognition failed: category=%s", category)
+                errors = {
+                    "empty_transcript": "No speech detected. Check your microphone and try again.",
+                    "language_policy_violation": "Spoken language is outside your Allowed output languages in Routing.",
+                    "openai_invalid_key": "Check your OpenAI API key under System.",
+                    "openai_quota_exhausted": "OpenAI API quota exhausted. Check Routing.",
+                    "openai_unavailable": "OpenAI speech service is temporarily unavailable.",
+                    "gateway_auth_failed": "Gateway bearer token was rejected. Check Transcription settings.",
+                    "gateway_busy": "Speech gateway is busy. Try again in a moment.",
+                    "worker_unavailable": "GPU unavailable. Check your provider route.",
+                    "worker_busy": "GPU worker is busy. Try again in a moment.",
+                    "providers_exhausted": "No configured speech provider succeeded. Check Routing.",
+                    "connection_failed": "Could not connect to the speech gateway. Check Transcription URL.",
+                    "dns_failed": "Could not resolve the speech gateway host. Check Transcription URL.",
+                    "invalid_route": "Selected speech route is not available on this gateway. Check Routing.",
+                    "request_timeout": "Speech request timed out. Check Routing.",
+                    "request_deadline_exceeded": "Speech request timed out. Check Routing.",
+                    "worker_deadline_exceeded": "GPU worker timed out. Check Routing.",
+                    "invalid_audio": "The gateway could not decode the recording. Check your microphone.",
+                }
+                raise Unavailable(errors.get(category, "Speech route unavailable. Check Routing.")) from None
             provider = (result.metadata or {}).get("provider_used")
             if provider == "nova-tiny-whisper":
                 provider = "gateway-tiny"

@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import uuid
+from copy import deepcopy
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -17,6 +18,14 @@ from urllib.parse import urlsplit
 
 from utils.version import APP_VERSION
 from utils.languages import is_valid_allowed_output_languages_setting
+from utils.key_phrases import (
+    SUPPORTED_FEEDBACK_MODES,
+    SUPPORTED_MATCH_MODES,
+    SUPPORTED_ROUTES,
+    SUPPORTED_SENSITIVITIES,
+    default_key_phrases,
+    is_valid_key_phrases_setting,
+)
 
 CONFIG_FILENAME = "settings.json"
 LOG_DIR_NAME = "logs"
@@ -62,7 +71,14 @@ DEFAULT_SETTINGS: Dict[str, object] = {
     "task_provider": "",
     "task_model": "gpt-6.1-terra",
     "agent_bar_hotkey": "ctrl+space",
-    "assistant_auto_enable": False,
+    "assistant_auto_enable": True,
+    "key_phrases_enabled": False,
+    "key_phrases_in_dictation": True,
+    "key_phrases_match_mode": "balanced",
+    "key_phrases_route": "ubuntu-gpu-openai",
+    "key_phrases_feedback": "tick",
+    "key_phrases_sensitivity": "balanced",
+    "key_phrases": default_key_phrases(),
 }
 
 settings_lock = threading.RLock()
@@ -131,6 +147,13 @@ _SETTING_VALIDATORS: Dict[str, Callable[[object], bool]] = {
     "task_model": lambda value: value in SUPPORTED_TASK_MODELS,
     "agent_bar_hotkey": lambda value: value in SUPPORTED_AGENT_BAR_HOTKEYS,
     "assistant_auto_enable": lambda value: isinstance(value, bool),
+    "key_phrases_enabled": lambda value: isinstance(value, bool),
+    "key_phrases_in_dictation": lambda value: isinstance(value, bool),
+    "key_phrases_match_mode": lambda value: value in SUPPORTED_MATCH_MODES,
+    "key_phrases_route": lambda value: value in SUPPORTED_ROUTES,
+    "key_phrases_feedback": lambda value: value in SUPPORTED_FEEDBACK_MODES,
+    "key_phrases_sensitivity": lambda value: value in SUPPORTED_SENSITIVITIES,
+    "key_phrases": is_valid_key_phrases_setting,
 }
 
 def get_config_dir() -> Path:
@@ -258,7 +281,7 @@ def _atomic_write_settings(path: Path, snapshot: Dict[str, object]) -> None:
 
 
 def _salvage_settings(loaded: Dict[str, object]) -> tuple[Dict[str, object], list[str]]:
-    salvaged = dict(DEFAULT_SETTINGS)
+    salvaged = deepcopy(DEFAULT_SETTINGS)
     invalid_fields: list[str] = []
 
     # Unknown fields are retained for rollback/forward compatibility. Known
@@ -274,7 +297,7 @@ def _salvage_settings(loaded: Dict[str, object]) -> tuple[Dict[str, object], lis
         except Exception:
             valid = False
         if valid:
-            salvaged[key] = value
+            salvaged[key] = deepcopy(value)
         else:
             invalid_fields.append(key)
 

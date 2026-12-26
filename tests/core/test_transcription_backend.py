@@ -726,3 +726,21 @@ def test_feedback_posts_only_confirmed_text_to_matching_transcription() -> None:
         "capture_method": "active_field_on_enter",
         "client_metadata": {"client": "CtrlSpeak", "version": "0.3.0"},
     }
+
+
+def test_api_transcription_sets_distinct_empty_transcript_and_language_policy_categories(
+    tmp_path: Path,
+) -> None:
+    audio = tmp_path / "clip.wav"
+    audio.write_bytes(b"wave-data")
+    config = BackendConfig("api", DEFAULT_API_URL, None, "disabled", ("en",))
+
+    empty_session = RecordingSession(FakeResponse(200, {"id": "tx-empty", "raw_text": "", "text": "   ", "language": "en"}))
+    with pytest.raises(ApiBackendError) as empty_err:
+        ApiTranscriptionClient(config, session=empty_session).transcribe(audio)
+    assert empty_err.value.category == "empty_transcript"
+
+    lang_session = RecordingSession(FakeResponse(200, {"id": "tx-lang", "raw_text": "bonjour", "text": "bonjour", "language": "fr"}))
+    with pytest.raises(ApiBackendError) as lang_err:
+        ApiTranscriptionClient(config, session=lang_session).transcribe(audio)
+    assert lang_err.value.category == "language_policy_violation"

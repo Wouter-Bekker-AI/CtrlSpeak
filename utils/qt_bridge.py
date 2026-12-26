@@ -22,6 +22,25 @@ from PySide6.QtCore import QObject, Property, QThread, QTimer, Qt, Signal, Slot
 
 from utils import config_paths, credential_store
 from utils.command_intents import Unavailable
+from utils.key_phrases import (
+    KEY_PHRASE_ACTION_CHOICES,
+    KEY_PHRASE_FEEDBACK_CHOICES,
+    KEY_PHRASE_MATCH_MODE_CHOICES,
+    KEY_PHRASE_ROUTE_CHOICES,
+    KEY_PHRASE_SENSITIVITY_CHOICES,
+    MAX_KEY_PHRASES,
+    SUPPORTED_FEEDBACK_MODES,
+    SUPPORTED_MATCH_MODES,
+    SUPPORTED_ROUTES,
+    SUPPORTED_SENSITIVITIES,
+    default_key_phrases,
+    entry_to_ui_dict,
+    explain_match,
+    normalize_key_phrase_entry,
+    normalize_phrase,
+    validate_target,
+)
+from utils.passive_listener import check_route_readiness
 from utils.keyboard_guide import KEY_LABELS, build_lesson, effective_keys
 from utils.languages import WHISPER_LANGUAGES
 from utils.transcription_backend import (
@@ -148,9 +167,30 @@ class AuroraBridge(QObject):
                            taskModels=list(config_paths.SUPPORTED_TASK_MODELS), openaiTasksReady=False,
                            agentBarHotkey=str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]),
                            agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
-                           assistantAutoEnable=False,
+                           assistantAutoEnable=True,
                            awaitingReply=False, pausedTask=False, replyKind="",
-                           persistentCard=False, hasConversation=False)
+                           persistentCard=False, hasConversation=False,
+                           keyPhrasesSupported=not offline,
+                           keyPhrasesEnabled=False,
+                           keyPhrasesInDictation=True,
+                           keyPhrasesRoute="ubuntu-gpu-openai",
+                           keyPhrasesRouteChoices=[dict(c) for c in KEY_PHRASE_ROUTE_CHOICES],
+                           keyPhrasesFeedback="tick",
+                           keyPhrasesFeedbackChoices=[dict(c) for c in KEY_PHRASE_FEEDBACK_CHOICES],
+                           keyPhrasesMatchMode="balanced",
+                           keyPhrasesMatchModeChoices=[dict(c) for c in KEY_PHRASE_MATCH_MODE_CHOICES],
+                           keyPhrasesSensitivity="balanced",
+                           keyPhrasesSensitivityChoices=[dict(c) for c in KEY_PHRASE_SENSITIVITY_CHOICES],
+                           keyPhraseActionChoices=[dict(c) for c in KEY_PHRASE_ACTION_CHOICES],
+                           keyPhrases=[entry_to_ui_dict(item) for item in default_key_phrases()],
+                           keyPhrasesRuntimeState="off",
+                           keyPhrasesRuntimeLabel="Off",
+                           keyPhrasesRouteReady=True,
+                           keyPhrasesRouteNotice="",
+                           keyPhrasesStatus="",
+                           keyPhrasesError="",
+                           keyPhrasesDiscardedCount=0,
+                           keyPhrasesRecentEvents=[])
         self._pending_auto_enable = False
         if not offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "workflows"):
             self._workflows(self.system.commands.workflows.list)
@@ -225,6 +265,8 @@ class AuroraBridge(QObject):
             return
         if commands.busy():
             return
+        if not self._effective_task_provider(force=False):
+            return
         self._pending_auto_enable = False
         if not commands.assistant.enabled:
             self.setAssistant(True)
@@ -242,7 +284,7 @@ class AuroraBridge(QObject):
         hotkey = str(saved.get("agent_bar_hotkey", config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]) or "")
         if hotkey not in config_paths.SUPPORTED_AGENT_BAR_HOTKEYS:
             hotkey = str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"])
-        auto_enable = saved.get("assistant_auto_enable") is True
+        auto_enable = saved.get("assistant_auto_enable", True) is True
         if not self._offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "set_task_provider"):
             commands = self.system.commands
             if not commands.busy() and (commands.task_provider != provider or commands.task_model != model):
@@ -271,6 +313,130 @@ class AuroraBridge(QObject):
             agentBarHotkey=hotkey,
             agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
             assistantAutoEnable=auto_enable,
+            **self._read_key_phrases_fields(saved),
+        )
+
+    def _saved_key_phrases(self, saved: dict | None = None) -> list[dict]:
+        if self._offline:
+            return default_key_phrases()
+        if saved is None:
+            with config_paths.settings_lock:
+                raw = config_paths.settings.get("key_phrases")
+        else:
+            raw = saved.get("key_phrases")
+        if not isinstance(raw, list):
+            return default_key_phrases()
+        cleaned = []
+        for item in raw:
+            try:
+                cleaned.append(normalize_key_phrase_entry(item, generate_id=False))
+            except ValueError:
+                continue
+        return cleaned
+
+    def _key_phrase_route_status(self, route: str):
+        if self._offline:
+            return True, "Preview mode — configure key phrases on a live desktop."
+        active = get_runtime_backend_config()
+        status = check_route_readiness(
+            route,
+            backend_config=active,
+            has_openai_key=self._openai_tasks_ready(),
+        )
+        return status.ready, status.notice
+
+    def _read_key_phrases_fields(self, saved: dict) -> dict:
+        enabled = saved.get("key_phrases_enabled") is True
+        in_dictation = saved.get("key_phrases_in_dictation", True) is True
+        route = str(saved.get("key_phrases_route", "ubuntu-gpu-openai") or "ubuntu-gpu-openai")
+        if route not in SUPPORTED_ROUTES:
+            route = "ubuntu-gpu-openai"
+        feedback = str(saved.get("key_phrases_feedback", "tick") or "tick")
+        if feedback not in SUPPORTED_FEEDBACK_MODES:
+            feedback = "tick"
+        match_mode = str(saved.get("key_phrases_match_mode", "balanced") or "balanced")
+        if match_mode not in SUPPORTED_MATCH_MODES:
+            match_mode = "balanced"
+        sensitivity = str(saved.get("key_phrases_sensitivity", "balanced") or "balanced")
+        if sensitivity not in SUPPORTED_SENSITIVITIES:
+            sensitivity = "balanced"
+        entries = self._saved_key_phrases(saved)
+        route_ready, route_notice = self._key_phrase_route_status(route)
+        return dict(
+            keyPhrasesEnabled=enabled,
+            keyPhrasesInDictation=in_dictation,
+            keyPhrasesRoute=route,
+            keyPhrasesFeedback=feedback,
+            keyPhrasesMatchMode=match_mode,
+            keyPhrasesSensitivity=sensitivity,
+            keyPhrases=[entry_to_ui_dict(item) for item in entries],
+            keyPhrasesRouteReady=route_ready,
+            keyPhrasesRouteNotice=route_notice,
+        )
+
+    def _sync_passive_listener(self) -> None:
+        if self._offline:
+            return
+        sync_fn = getattr(self.system, "sync_passive_listener_from_settings", None)
+        if callable(sync_fn):
+            allow_start = bool(getattr(self.system, "client_enabled", False))
+            sync_fn(allow_start=allow_start)
+
+    def _key_phrases_runtime_fields(self, *, client_enabled: bool, capture_busy: bool) -> dict:
+        if self._offline:
+            return dict(
+                keyPhrasesRuntimeState="off",
+                keyPhrasesRuntimeLabel="Off",
+                keyPhrasesRouteReady=True,
+                keyPhrasesRouteNotice="Preview mode — configure key phrases on a live desktop.",
+                keyPhrasesDiscardedCount=0,
+                keyPhrasesRecentEvents=[],
+            )
+        route = str(self._state.get("keyPhrasesRoute", "ubuntu-gpu-openai") or "ubuntu-gpu-openai")
+        route_ready, route_notice = self._key_phrase_route_status(route)
+        passive = getattr(self.system, "_passive_listener", None)
+        if passive is not None and hasattr(passive, "snapshot"):
+            snap = passive.snapshot()
+            enabled = bool(self._state.get("keyPhrasesEnabled"))
+            if not enabled:
+                rt_state, rt_label = "off", "Off"
+            elif not client_enabled:
+                rt_state, rt_label = "paused_client_off", "Paused · Shortcuts off"
+            elif capture_busy:
+                rt_state, rt_label = "paused_dictating", "Paused · Dictating"
+            elif not route_ready:
+                rt_state, rt_label = "unavailable", "Route unavailable"
+            else:
+                rt_state = str(snap.get("runtimeState") or "armed")
+                rt_label = str(snap.get("runtimeLabel") or "Armed")
+            return dict(
+                keyPhrasesRuntimeState=rt_state,
+                keyPhrasesRuntimeLabel=rt_label,
+                keyPhrasesRouteReady=route_ready,
+                keyPhrasesRouteNotice=route_notice,
+                keyPhrasesDiscardedCount=int(snap.get("discardedCount", 0)),
+                keyPhrasesRecentEvents=list(snap.get("recentEvents") or []),
+            )
+        enabled = bool(self._state.get("keyPhrasesEnabled"))
+        if not enabled:
+            rt_state, rt_label = "off", "Off"
+        elif not client_enabled:
+            rt_state, rt_label = "paused_client_off", "Paused · Shortcuts off"
+        elif capture_busy:
+            rt_state, rt_label = "paused_dictating", "Paused · Dictating"
+        elif not route_ready:
+            rt_state, rt_label = "unavailable", "Route unavailable"
+        elif not any(item.get("enabled") for item in self._state.get("keyPhrases", [])):
+            rt_state, rt_label = "off", "No active phrases"
+        else:
+            rt_state, rt_label = "armed", "Armed"
+        return dict(
+            keyPhrasesRuntimeState=rt_state,
+            keyPhrasesRuntimeLabel=rt_label,
+            keyPhrasesRouteReady=route_ready,
+            keyPhrasesRouteNotice=route_notice,
+            keyPhrasesDiscardedCount=0,
+            keyPhrasesRecentEvents=[],
         )
 
     def _read_backend(self):
@@ -295,11 +461,15 @@ class AuroraBridge(QObject):
                 command_route += (" OpenAI API charges may apply to each phrase."
                                   if get_session_openai_api_key() else " No OpenAI key configured.")
         openai_ready = self._openai_tasks_ready(force=True)
+        kp_route = str(self._state.get("keyPhrasesRoute", "ubuntu-gpu-openai") or "ubuntu-gpu-openai")
+        kp_ready, kp_notice = self._key_phrase_route_status(kp_route)
         self._publish(
             commandRoute=command_route,
             backend=configured.backend, backendStatus=status, apiUrl=configured.api_url,
             apiTokenPresent=bool(configured.api_token), openaiKeyPresent=bool(get_session_openai_api_key()) if not self._offline else False,
             openaiTasksReady=openai_ready,
+            keyPhrasesRouteReady=kp_ready,
+            keyPhrasesRouteNotice=kp_notice,
             secureStorageAvailable=secure_storage_available() if not self._offline else False,
             feedbackCaptureMethod=configured.feedback_capture_method,
             outputLanguages=list(configured.allowed_output_languages),
@@ -375,6 +545,10 @@ class AuroraBridge(QObject):
             clientEnabled=client_enabled,
             readinessLabel="READY" if client_enabled else "SHORTCUTS OFF",
         )
+        values.update(self._key_phrases_runtime_fields(
+            client_enabled=client_enabled,
+            capture_busy=values["captureBusy"],
+        ))
         if snapshot.provider:
             values.update(lastResult=f"{snapshot.detail} · {snapshot.provider.display_name} · {snapshot.provider.latency_label}",
                           routeAttempts=" · ".join(f"{a.display_name}: {a.duration_label} ({a.outcome.value})" for a in snapshot.attempts),
@@ -547,6 +721,192 @@ class AuroraBridge(QObject):
         except ValueError as error:
             self._publish(commandError=str(error))
             self._status(str(error))
+
+    @Slot("QVariantMap", result=bool)
+    def saveKeyPhrasesConfig(self, values):
+        if self._offline:
+            return False
+        values = dict(values)
+        changes = {}
+        try:
+            if "enabled" in values:
+                if not isinstance(values["enabled"], bool):
+                    raise ValueError("Always-on listener setting must be true or false.")
+                changes["key_phrases_enabled"] = values["enabled"]
+            if "inDictation" in values:
+                if not isinstance(values["inDictation"], bool):
+                    raise ValueError("Dictation interception setting must be true or false.")
+                changes["key_phrases_in_dictation"] = values["inDictation"]
+            if "route" in values:
+                route = str(values["route"] or "").strip()
+                if route not in SUPPORTED_ROUTES:
+                    raise ValueError("Choose a supported key-phrase recognition route.")
+                changes["key_phrases_route"] = route
+            if "feedback" in values:
+                fb = str(values["feedback"] or "").strip()
+                if fb not in SUPPORTED_FEEDBACK_MODES:
+                    raise ValueError("Choose Subtle audio tick, Tick + brief toast, or Silent.")
+                changes["key_phrases_feedback"] = fb
+            if "matchMode" in values:
+                mode = str(values["matchMode"] or "").strip()
+                if mode not in SUPPORTED_MATCH_MODES:
+                    raise ValueError("Choose Balanced or Strict matching.")
+                changes["key_phrases_match_mode"] = mode
+            if "sensitivity" in values:
+                sens = str(values["sensitivity"] or "").strip()
+                if sens not in SUPPORTED_SENSITIVITIES:
+                    raise ValueError("Choose Snappy, Balanced, or Strict noisy room sensitivity.")
+                changes["key_phrases_sensitivity"] = sens
+            if changes:
+                self._persist(changes)
+                self._sync_passive_listener()
+            self._read_preferences()
+            self._publish(keyPhrasesStatus="Key-phrase settings saved.", keyPhrasesError="")
+            self.poll()
+            return True
+        except ValueError as error:
+            self._publish(keyPhrasesError=str(error))
+            return False
+
+    @Slot(bool, result=bool)
+    def setKeyPhrasesEnabled(self, enabled):
+        if not isinstance(enabled, bool):
+            return False
+        return self.saveKeyPhrasesConfig({"enabled": enabled})
+
+    @Slot("QVariantMap", result=bool)
+    def saveKeyPhrase(self, entry):
+        if self._offline:
+            return False
+        raw = dict(entry)
+        try:
+            normalized = normalize_key_phrase_entry(raw, generate_id=True)
+        except ValueError as error:
+            self._publish(keyPhrasesError=str(error))
+            return False
+        current = self._saved_key_phrases()
+        existing_idx = next((i for i, item in enumerate(current) if item["id"] == normalized["id"]), None)
+        new_norm = normalize_phrase(normalized["phrase"])
+        for i, item in enumerate(current):
+            if i == existing_idx:
+                continue
+            if normalize_phrase(item["phrase"]) == new_norm:
+                self._publish(keyPhrasesError="A key phrase with that wording already exists.")
+                return False
+        updated = [dict(item) for item in current]
+        if existing_idx is not None:
+            updated[existing_idx] = normalized
+            notice = "Key phrase updated."
+        else:
+            if len(updated) >= MAX_KEY_PHRASES:
+                self._publish(keyPhrasesError=f"You can store at most {MAX_KEY_PHRASES} key phrases.")
+                return False
+            updated.append(normalized)
+            notice = "Key phrase added."
+        try:
+            self._persist({"key_phrases": updated})
+            self._sync_passive_listener()
+        except ValueError as error:
+            self._publish(keyPhrasesError=str(error))
+            return False
+        self._publish(
+            keyPhrases=[entry_to_ui_dict(item) for item in updated],
+            keyPhrasesStatus=notice,
+            keyPhrasesError="",
+        )
+        self.poll()
+        return True
+
+    @Slot(str, result=bool)
+    def deleteKeyPhrase(self, phraseId):
+        if self._offline:
+            return False
+        target_id = str(phraseId or "").strip()
+        current = self._saved_key_phrases()
+        updated = [dict(item) for item in current if item["id"] != target_id]
+        if len(updated) == len(current):
+            self._publish(keyPhrasesError="Key phrase was not found.")
+            return False
+        try:
+            self._persist({"key_phrases": updated})
+            self._sync_passive_listener()
+        except ValueError as error:
+            self._publish(keyPhrasesError=str(error))
+            return False
+        self._publish(
+            keyPhrases=[entry_to_ui_dict(item) for item in updated],
+            keyPhrasesStatus="Key phrase removed.",
+            keyPhrasesError="",
+        )
+        self.poll()
+        return True
+
+    @Slot(str, bool, result=bool)
+    def toggleKeyPhrase(self, phraseId, enabled):
+        if self._offline or not isinstance(enabled, bool):
+            return False
+        target_id = str(phraseId or "").strip()
+        current = self._saved_key_phrases()
+        updated = []
+        found = False
+        for item in current:
+            copy_item = dict(item)
+            if copy_item["id"] == target_id:
+                copy_item["enabled"] = enabled
+                found = True
+            updated.append(copy_item)
+        if not found:
+            self._publish(keyPhrasesError="Key phrase was not found.")
+            return False
+        try:
+            self._persist({"key_phrases": updated})
+            self._sync_passive_listener()
+        except ValueError as error:
+            self._publish(keyPhrasesError=str(error))
+            return False
+        self._publish(
+            keyPhrases=[entry_to_ui_dict(item) for item in updated],
+            keyPhrasesStatus="Key phrase enabled." if enabled else "Key phrase paused.",
+            keyPhrasesError="",
+        )
+        self.poll()
+        return True
+
+    @Slot(result=bool)
+    def resetKeyPhrases(self):
+        if self._offline:
+            return False
+        presets = default_key_phrases()
+        try:
+            self._persist({"key_phrases": presets})
+            self._sync_passive_listener()
+        except ValueError as error:
+            self._publish(keyPhrasesError=str(error))
+            return False
+        self._publish(
+            keyPhrases=[entry_to_ui_dict(item) for item in presets],
+            keyPhrasesStatus="Starter key phrases restored.",
+            keyPhrasesError="",
+        )
+        self.poll()
+        return True
+
+    @Slot(str, result="QVariantMap")
+    def validateKeyPhraseTarget(self, target):
+        return validate_target(target).to_ui_dict()
+
+    @Slot(str, result="QVariantMap")
+    def dryRunKeyPhrase(self, text):
+        entries = self._saved_key_phrases()
+        mode = str(self._state.get("keyPhrasesMatchMode", "balanced") or "balanced")
+        return explain_match(text, entries, match_mode=mode).to_ui_dict()
+
+    @Slot()
+    def clearKeyPhraseEvents(self):
+        passive = getattr(self.system, "_passive_listener", None)
+        if passive is not None and hasattr(passive, "clear_events"):
+            passive.clear_events()
+        self._publish(keyPhrasesDiscardedCount=0, keyPhrasesRecentEvents=[])
 
     @Slot(bool)
     def setAssistantAutoEnable(self, enabled):
@@ -937,7 +1297,7 @@ class AuroraBridge(QObject):
     def action(self, action):
         if self._closed:
             return
-        navigation = {"hide", "quit", "openCapture", "openRouting", "openCorrections", "openUpdates", "openSystem", "openTranscription", "openCommands"}
+        navigation = {"hide", "quit", "openCapture", "openRouting", "openCorrections", "openUpdates", "openSystem", "openTranscription", "openCommands", "openKeyPhrases"}
         if self._offline and action not in navigation and not action.startswith("guide:"):
             return
         if self._update_handoff_pending and action in {

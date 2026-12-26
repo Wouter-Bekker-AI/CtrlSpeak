@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-PAGES = ("Capture", "Guide", "Commands", "Transcription", "Routing", "Corrections", "Updates", "System")
+PAGES = ("Capture", "Guide", "Commands", "Key Phrases", "Transcription", "Routing", "Corrections", "Updates", "System")
 SIZES = ((1280, 820), (1000, 720))
 
 
@@ -345,7 +345,7 @@ def main() -> int:
                     assert not frame.isNull(), f"{page} produced an empty native frame"
                     assert frame.width() > 0 and frame.height() > 0
                     if output:
-                        name = f"{page.lower()}-{width}x{height}.png"
+                        name = f"{page.lower().replace(' ', '-')}-{width}x{height}.png"
                         assert frame.save(str(output / name)), f"Unable to save {name}"
                         screenshot_names.append(name)
                 from PySide6.QtCore import QObject
@@ -521,6 +521,8 @@ def main() -> int:
                 assert flyout.is_open()
                 assert flyout.window.rootObject().findChild(QObject, "askCtrlSpeakButton") is not None
                 assert flyout.window.rootObject().findChild(QObject, "openCommandsButton") is not None
+                assert flyout.window.rootObject().findChild(QObject, "trayKeyPhrasesToggle") is not None
+                assert flyout.window.rootObject().findChild(QObject, "openKeyPhrasesButton") is not None
                 if output:
                     tray_frame = flyout.window.grabWindow()
                     assert not tray_frame.isNull()

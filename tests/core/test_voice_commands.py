@@ -796,3 +796,74 @@ def test_effective_task_provider_auto_precedence_and_native_tray_callbacks(rig, 
     system.open_agent_bar_from_tray(icon, None)
     system.open_commands_from_tray(icon, None)
     assert queued == [(fn_bar, icon), (fn_cmd, icon)]
+
+
+@pytest.mark.parametrize(
+    ("category", "expected_fragment"),
+    [
+        ("empty_transcript", "No speech detected"),
+        ("language_policy_violation", "Allowed output languages"),
+        ("gateway_auth_failed", "bearer token"),
+        ("gateway_busy", "gateway is busy"),
+        ("providers_exhausted", "No configured speech provider"),
+        ("connection_failed", "Could not connect"),
+        ("dns_failed", "Could not resolve"),
+        ("invalid_route", "not available on this gateway"),
+    ],
+)
+def test_recognize_maps_api_error_categories_honestly(rig, monkeypatch, tmp_path, category, expected_fragment):
+    from utils.transcription_backend import ApiBackendError
+
+    cfg = BackendConfig("api", "https://offline.invalid", "tok", "disabled", provider_strategy="ubuntu-gpu-preferred")
+    monkeypatch.setattr(speech, "get_runtime_backend_config", lambda: cfg)
+    monkeypatch.setattr(speech, "get_session_openai_api_key", lambda: "sk-test")
+
+    class FailingClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        def transcribe(self, path):
+            raise ApiBackendError("synthetic failure", category=category)
+
+    monkeypatch.setattr(speech, "ApiTranscriptionClient", FailingClient)
+    with pytest.raises(speech.Unavailable) as exc_info:
+        speech.recognize(tmp_path / "clip.wav", threading.Event(), rig.cmd.host)
+    assert expected_fragment in str(exc_info.value)
+    assert "Speech route unavailable" not in str(exc_info.value)
+
+
+def test_assistant_vad_calibrates_ambient_hum_and_ignores_steady_fan(rig, monkeypatch):
+    import struct
+    from utils.screen_targets import Hit
+
+    hit = Hit(rig.target, "button", "Home", (10, 20, 20, 20), "button")
+    c = assistant_fixture(rig, monkeypatch, [hit])
+    c.host._dictation_controller = rig.owner
+    # Steady -36 dBFS hum (~520 amplitude @ 16-bit PCM) for 1.5 seconds
+    hum_chunk = struct.pack("<1024h", *([520] * 1024))  # ~23.2 ms @ 44.1 kHz
+    speech_chunk = struct.pack("<1024h", *([9000] * 1024))  # ~-11.2 dBFS speech
+    endpoints_seen = []
+
+    def record(path, stop, endpoint):
+        # 1. Feed 65 chunks (~1.5s) of steady -36 dBFS fan hum: MUST NOT trigger!
+        for _ in range(65):
+            assert endpoint(hum_chunk) is None
+        # 2. Now speak cleanly (-11 dBFS for ~350ms) then return to hum (~700ms): triggers cleanly!
+        for _ in range(15):
+            assert endpoint(speech_chunk) is None
+        captured = None
+        for _ in range(40):
+            captured = endpoint(hum_chunk)
+            if captured is not None:
+                break
+        assert captured is not None
+        endpoints_seen.append(len(captured))
+        path.write_bytes(captured)
+
+    c.host.record_audio = record
+    rig.text = "Click Home"
+    c.listen()
+    if c.worker is not None:
+        c.worker.join(2)
+    assert endpoints_seen and endpoints_seen[0] > 0
+    assert rig.calls == [hit.center]

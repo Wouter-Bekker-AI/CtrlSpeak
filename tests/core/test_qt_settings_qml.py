@@ -153,15 +153,149 @@ def test_commands_page_preserves_object_names_and_exposes_openai_model_and_hotke
             "runAssistantText", "desktopTasks", "assistantLabels", "visionOptIn",
             "practiceCommand", "providerOpenai", "providerGemini", "providerHelium",
             "taskModelSelector", "agentBarHotkeySelector", "openaiKeyStatusBadge",
-            "assistantAutoEnableCheck",
+            "assistantAutoEnableCheck", "openAgentBarButton", "toggleAdvancedCommands",
         ):
             assert window.findChild(QQuickItem, name) is not None, f"Missing objectName {name}"
+
+        commands_view = window.findChild(QQuickItem, "commandsView")
+        assert commands_view.property("advancedOpen") is False
+        assert window.findChild(QQuickItem, "openAgentBarButton").isVisible()
+        assert window.findChild(QQuickItem, "desktopTasks").isVisible()
+        adv_btn = window.findChild(QQuickItem, "toggleAdvancedCommands")
+        assert QMetaObject.invokeMethod(adv_btn, "click")
+        QTest.qWait(30)
+        assert commands_view.property("advancedOpen") is True
 
         model_combo = window.findChild(QQuickItem, "taskModelSelector")
         assert list(model_combo.property("model")) == ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
         assert model_combo.property("currentIndex") == 0
         hotkey_combo = window.findChild(QQuickItem, "agentBarHotkeySelector")
         assert hotkey_combo.property("currentIndex") == 0
+        assert not errors, errors
+        window.hide()
+    finally:
+        engine.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+        bridge.close()
+        qInstallMessageHandler(previous)
+
+
+def test_key_phrases_page_renders_9_presets_editor_shortcut_recorder_and_dry_run():
+    QQuickStyle.setStyle("Basic")
+    app = QApplication.instance() or QApplication(["key-phrases-qml-test"])
+    app.setQuitOnLastWindowClosed(False)
+    bridge = AuroraBridge(offline=True, start_timer=False)
+    presets = [
+        {"id": "preset_hey_assistant", "phrase": "Hey assistant", "target": "action:agent_listen", "targetType": "action", "targetLabel": "Start Agent Listening", "aliases": [], "aliasesText": "", "enabled": True, "singleWordFuzzy": False},
+        {"id": "preset_hey_skydive", "phrase": "Hey Skydive", "target": "ctrl+shift+space", "targetType": "hotkey", "targetLabel": "Ctrl + Shift + Space", "aliases": [], "aliasesText": "", "enabled": True, "singleWordFuzzy": False},
+        {"id": "preset_escape", "phrase": "Escape", "target": "escape", "targetType": "hotkey", "targetLabel": "Esc", "aliases": [], "aliasesText": "", "enabled": True, "singleWordFuzzy": False},
+        {"id": "preset_copy_this", "phrase": "Copy this", "target": "ctrl+c", "targetType": "hotkey", "targetLabel": "Ctrl + C", "aliases": [], "aliasesText": "", "enabled": True, "singleWordFuzzy": False},
+        {"id": "preset_paste_this", "phrase": "Paste this", "target": "ctrl+v", "targetType": "hotkey", "targetLabel": "Ctrl + V", "aliases": [], "aliasesText": "", "enabled": True, "singleWordFuzzy": False},
+        {"id": "preset_select_all", "phrase": "Select all", "target": "ctrl+a", "targetType": "hotkey", "targetLabel": "Ctrl + A", "aliases": [], "aliasesText": "", "enabled": True, "singleWordFuzzy": False},
+        {"id": "preset_cut_this", "phrase": "Cut this", "target": "ctrl+x", "targetType": "hotkey", "targetLabel": "Ctrl + X", "aliases": [], "aliasesText": "", "enabled": True, "singleWordFuzzy": False},
+        {"id": "preset_scroll_up", "phrase": "Scroll up", "target": "action:scroll_up", "targetType": "action", "targetLabel": "Scroll up", "aliases": [], "aliasesText": "", "enabled": True, "singleWordFuzzy": False},
+        {"id": "preset_scroll_down", "phrase": "Scroll down", "target": "action:scroll_down", "targetType": "action", "targetLabel": "Scroll down", "aliases": [], "aliasesText": "", "enabled": True, "singleWordFuzzy": False},
+    ]
+    bridge._publish(
+        keyPhrasesSupported=True,
+        keyPhrasesEnabled=False,
+        keyPhrasesInDictation=True,
+        keyPhrasesRoute="ubuntu-gpu-openai",
+        keyPhrasesFeedback="tick",
+        keyPhrasesMatchMode="balanced",
+        keyPhrasesSensitivity="balanced",
+        keyPhrasesRuntimeState="off",
+        keyPhrasesRuntimeLabel="Off",
+        keyPhrasesRouteReady=True,
+        keyPhrases=presets,
+        keyPhraseActionChoices=[
+            {"id": "action:agent_bar", "label": "Open Agent Bar"},
+            {"id": "action:agent_listen", "label": "Start Agent Listening"},
+            {"id": "action:stop_agent", "label": "Stop Agent Task"},
+            {"id": "action:toggle_hands_free", "label": "Toggle Hands-Free Dictation"},
+            {"id": "action:scroll_up", "label": "Scroll up"},
+            {"id": "action:scroll_down", "label": "Scroll down"},
+        ],
+    )
+    errors = []
+    previous = qInstallMessageHandler(
+        lambda _kind, _context, message: errors.append(str(message))
+        if ".qml:" in str(message) else None
+    )
+    engine = QQmlApplicationEngine()
+    engine.setInitialProperties({"backend": bridge})
+    try:
+        engine.load(QUrl.fromLocalFile(str(ROOT / "ui/aurora/Main.qml")))
+        assert engine.rootObjects(), errors
+        window = engine.rootObjects()[0]
+        window.resize(1280, 820)
+        window.setProperty("currentPage", "Key Phrases")
+        QTest.qWait(120)
+
+        for name in (
+            "keyPhrasesView", "keyPhrasesRuntimeBadge", "toggleKeyPhrasesMaster",
+            "keyPhrasesEnabledCheck", "keyPhrasesInDictationCheck",
+            "keyPhrasesRouteSelector", "keyPhrasesFeedbackSelector",
+            "keyPhrasesMatchModeSelector", "keyPhrasesSensitivitySelector",
+            "addKeyPhraseButton", "resetKeyPhrasesButton",
+            "keyPhraseDryRunInput", "keyPhraseDryRunButton",
+            "toggleKeyPhraseActivityButton",
+        ):
+            assert window.findChild(QQuickItem, name) is not None, f"Missing objectName {name}"
+
+        for idx in range(9):
+            assert visual_child(window.contentItem(), f"keyPhraseRow-{idx}") is not None, f"Missing preset row {idx}"
+
+        # Live dry-run tester invokes real AuroraBridge.dryRunKeyPhrase with zero OS input.
+        dry_input = window.findChild(QQuickItem, "keyPhraseDryRunInput")
+        dry_input.setProperty("text", "Hey sky dive")
+        QTest.qWait(30)
+        res_match = window.findChild(QQuickItem, "keyPhrasesView").property("dryRunResult")
+        res_match = res_match.toVariant() if hasattr(res_match, "toVariant") else res_match
+        assert res_match["matched"] is True and res_match["target"] == "ctrl+shift+space"
+        dry_input.setProperty("text", "Can you escape this")
+        QTest.qWait(30)
+        res_reject = window.findChild(QQuickItem, "keyPhrasesView").property("dryRunResult")
+        res_reject = res_reject.toVariant() if hasattr(res_reject, "toVariant") else res_reject
+        assert res_reject["matched"] is False
+
+        view = window.findChild(QQuickItem, "keyPhrasesView")
+        add_btn = window.findChild(QQuickItem, "addKeyPhraseButton")
+        assert QMetaObject.invokeMethod(add_btn, "click")
+        QTest.qWait(40)
+        assert view.property("editorOpen") is True
+
+        # Click-to-record shortcut captures Ctrl+Shift+Space headlessly without OS input injection.
+        record_btn = window.findChild(QQuickItem, "recordHotkeyButton")
+        assert record_btn is not None and QMetaObject.invokeMethod(record_btn, "click")
+        QTest.qWait(20)
+        assert view.property("recordingShortcut") is True
+        QTest.keyClick(
+            window,
+            Qt.Key.Key_Space,
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+        )
+        QTest.qWait(20)
+        assert view.property("recordingShortcut") is False
+        assert view.property("editTarget") == "ctrl+shift+space"
+
+        # Switching to CtrlSpeak Action selector exposes all 6 built-in actions incl. Scroll up/down.
+        action_btn = window.findChild(QQuickItem, "targetTypeAction")
+        assert action_btn is not None and QMetaObject.invokeMethod(action_btn, "click")
+        QTest.qWait(20)
+        action_combo = window.findChild(QQuickItem, "keyPhraseActionSelector")
+        action_ids = [item["id"] for item in action_combo.property("model")]
+        assert action_ids == [
+            "action:agent_bar", "action:agent_listen", "action:stop_agent",
+            "action:toggle_hands_free", "action:scroll_up", "action:scroll_down",
+        ]
+
+        # Packaging invariants: new QML page & SVG icon exist under bundled PyInstaller folders.
+        assert (ROOT / "ui/aurora/KeyPhrasesPage.qml").is_file()
+        assert (ROOT / "assets/aurora/keyphrases.svg").is_file()
+        spec_text = (ROOT / "packaging/CtrlSpeak_v0.7.spec").read_text(encoding="utf-8")
+        assert "'ui' / 'aurora'" in spec_text and "'assets' / 'aurora'" in spec_text
         assert not errors, errors
         window.hide()
     finally:

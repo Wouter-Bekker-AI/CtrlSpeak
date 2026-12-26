@@ -357,6 +357,11 @@ class ManagementWindow:
             if tray_flyout is not None:
                 tray_flyout.close()
             _activate_agent_bar(self.bridge)
+        elif action == "openKeyPhrases":
+            if tray_flyout is not None:
+                tray_flyout.close()
+            self.window.setProperty("currentPage", "Key Phrases")
+            self.bring_to_front()
         elif action.startswith("open") and action[4:] in {"Capture", "Guide", "Commands", "Transcription", "Routing", "Corrections", "Updates", "System"}:
             if tray_flyout is not None:
                 tray_flyout.close()
@@ -409,7 +414,7 @@ class QtTrayFlyout:
         self.window.setSource(QUrl.fromLocalFile(str(get_app_base_dir() / "ui/aurora/TrayPanel.qml")))
         if self.window.status() == QQuickView.Error:
             raise RuntimeError("Aurora quick panel could not load")
-        self.window.resize(408, 720)
+        self.window.resize(408, 756)
         self._disposed = False
 
     def is_open(self):
@@ -422,7 +427,7 @@ class QtTrayFlyout:
         from PySide6.QtGui import QCursor
         screen = application.screenAt(QCursor.pos()) or application.primaryScreen()
         rect = screen.availableGeometry()
-        self.window.resize(min(408, max(1, rect.width() - 32)), min(720, max(1, rect.height() - 32)))
+        self.window.resize(min(408, max(1, rect.width() - 32)), min(756, max(1, rect.height() - 32)))
         self.window.setPosition(max(rect.left(), rect.right() - self.window.width() - 16), max(rect.top(), rect.bottom() - self.window.height() - 16))
         self.window.show()
         self.window.raise_()
@@ -478,6 +483,45 @@ def _show_correction_submission_dialog(icon=None):
 
 def _open_commands_page(icon=None):
     _show_management_page(icon, "Commands")
+
+
+def _open_key_phrases_page(icon=None):
+    _show_management_page(icon, "Key Phrases")
+
+
+def _handle_key_phrase_action(action_id):
+    """Execute a built-in CtrlSpeak internal key-phrase action on the Qt main thread."""
+    from utils import system
+    action = str(action_id or "").strip().lower()
+    if action == "action:agent_bar":
+        return bool(_open_agent_bar())
+    if action == "action:agent_listen":
+        commands = getattr(system, "commands", None)
+        if not commands:
+            return False
+        if not commands.assistant.enabled:
+            bridge = management_window.bridge if (management_window is not None and not management_window._disposed) else None
+            if not _activate_agent_bar(bridge):
+                return False
+        commands.listen()
+        if _command_panel is not None:
+            _command_panel.refresh()
+        return True
+    if action == "action:stop_agent":
+        commands = getattr(system, "commands", None)
+        if not commands:
+            return False
+        commands.cancel()
+        if _command_panel is not None:
+            _command_panel.refresh()
+        return True
+    if action == "action:toggle_hands_free":
+        controller = getattr(system, "_dictation_controller", None)
+        if controller is not None and controller.busy():
+            system.finish_dictation_mode()
+            return True
+        return bool(system.start_dictation_mode("hands_free"))
+    return False
 
 
 def _activate_agent_bar(bridge=None):

@@ -5,13 +5,13 @@
 1. Save your OpenAI API key under **System** (stored in Windows Credential Manager), or configure **Gemini** / **Helium** under **Commands → Google AI**.
 2. Open **Commands → Controls**, select **OpenAI Vision** (`gpt-6.1-terra` default, or `gpt-6.2-sol` / `gpt-6.3-astra`), and choose **Start assistant** (or press the dedicated Agent Bar hotkey, `Ctrl + Space` by default).
 3. Type a request directly into the floating Agent Bar (up to 600 characters) or click **Listen** / hold **F8** to speak it. Short local commands and multi-step cross-app tasks both work seamlessly.
-4. Watch the live step readout (`Step N of 24`) and inline result in the bar. High-consequence actions (payments, deletions, and credentials) pause for review. Press **Esc** or click **Stop** to interrupt immediately.
+4. Watch the live step readout (`Step N of 30`) and inline result in the bar. High-consequence actions (payments, deletions, and credentials) pause for review. Press **Esc** or click **Stop** to interrupt immediately (or steer with your next message).
 
 ## What happens during a task
 
 CtrlSpeak inspects the foreground window and presents up to 150 visible controls. The planner chooses one action. CtrlSpeak checks the proposed target, performs the action and inspects the new screen. The next turn receives the updated controls and previous outcomes. When a control moves before input is sent, CtrlSpeak can refresh the screen twice. It stops if input delivery is uncertain. A completion report needs visible text from the latest observation. Verify consequential outcomes in the app itself.
 
-The assistant can switch to an open app, launch an installed or built-in Windows app, open an HTTPS site, arrange windows across displays (`window`), activate UIA controls, click/double-click/right-click/drag/scroll visually across monitors, zoom 1:1 with `inspect`, type multiline text into verified fields, press Windows shortcuts, or wait for a page to settle. It guards dead-zone coordinates outside connected monitors, blacks out visible password-manager windows before upload, and supports up to 24 steps and three minutes per task. Review prompts expire after 30 seconds. Elevated apps and protected fields are unsupported.
+The assistant can switch to an open app, launch an installed or built-in Windows app, open an HTTPS site, arrange windows across displays (`window`), activate UIA controls, click/double-click/right-click/drag/scroll visually across monitors, zoom 1:1 with `inspect`, jot cross-turn facts with `note`, type multiline and indented text into verified fields, press Windows shortcuts (including Save As and developer hotkeys), or wait for a page to settle. It guards dead-zone coordinates outside connected monitors, blacks out visible password-manager windows before upload, and supports up to 30 steps and three minutes per task. Review prompts expire after 30 seconds. Elevated apps and protected fields are unsupported.
 
 ## What leaves the PC
 

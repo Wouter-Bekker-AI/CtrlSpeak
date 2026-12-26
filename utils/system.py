@@ -18,7 +18,7 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Queue
-from typing import Dict, Optional, Tuple, Callable, List, TYPE_CHECKING
+from typing import Dict, Mapping, Optional, Tuple, Callable, List, TYPE_CHECKING
 import subprocess
 import uuid
 import traceback
@@ -172,6 +172,9 @@ _pyaudio_session_lock = threading.Lock()
 # use this path; they run through an out-of-process native audio helper.
 _pyaudio_priority_lock = threading.Lock()
 _pyaudio_capture_pending = threading.Event()
+_passive_yield_event = threading.Event()
+_passive_listener_lock = threading.Lock()
+_passive_listener = None
 # Device enumeration is optional UI work.  A refresh attempted during capture
 # returns this last successful snapshot (or the saved preference) rather than
 # claiming that the machine suddenly has no microphones.
@@ -341,6 +344,145 @@ def track_feedback_injection(result) -> None:
     )
 
 
+def _handle_key_phrase_internal_action(action_id: str) -> bool:
+    """Dispatch a built-in CtrlSpeak action triggered by a key phrase."""
+    if action_id not in {"action:agent_bar", "action:agent_listen", "action:stop_agent", "action:toggle_hands_free"}:
+        return False
+    try:
+        from utils import gui
+
+        handler = getattr(gui, "_handle_key_phrase_action", None)
+        if callable(handler):
+            enqueue_management_task(handler, action_id)
+            return True
+    except Exception:
+        logger.debug("GUI key-phrase action handler unavailable; using runtime fallback", exc_info=True)
+    if action_id == "action:stop_agent":
+        commands.cancel()
+        return True
+    if action_id == "action:toggle_hands_free":
+        status = get_dictation_status()
+        if status.get("active") and status.get("mode") == "hands_free":
+            finish_dictation_mode()
+            return True
+        return start_dictation_mode("hands_free")
+    if action_id == "action:agent_listen" and _dictation_controller is not None:
+        return bool(_dictation_controller.listen_hands_free())
+    if action_id == "action:agent_bar":
+        try:
+            from utils import gui
+
+            open_bar = getattr(gui, "_open_agent_bar", None)
+            if callable(open_bar):
+                enqueue_management_task(open_bar)
+                return True
+        except Exception:
+            logger.debug("Could not open agent bar via key phrase", exc_info=True)
+    return False
+
+
+def _deliver_key_phrase_feedback(feedback_mode: str, phrase: str, target_label: str) -> None:
+    if feedback_mode == "silent":
+        return
+    play_ui_cue(CueKind.SUCCESS)
+    if feedback_mode == "tick_toast":
+        notify(f"{phrase} → {target_label}", title="CtrlSpeak Key Phrase")
+
+
+def get_passive_listener():
+    """Return the lazily created single PassivePhraseListener for this process."""
+    global _passive_listener
+    with _passive_listener_lock:
+        if _passive_listener is None:
+            from utils.passive_listener import PassivePhraseListener
+
+            _passive_listener = PassivePhraseListener(
+                pyaudio_context=_managed_pyaudio,
+                yield_event=_passive_yield_event,
+                is_busy=is_transcription_busy,
+                is_client_enabled=lambda: bool(client_enabled),
+                resolve_device_index=_resolve_input_device_index,
+                action_handler=_handle_key_phrase_internal_action,
+                sending_event_provider=lambda: getattr(_dictation_controller, "sending", None),
+                feedback_fn=_deliver_key_phrase_feedback,
+            )
+        return _passive_listener
+
+
+def sync_passive_listener_from_settings(*, allow_start: bool = True) -> None:
+    """Apply saved key-phrase settings to the passive listener without starting if disabled."""
+    from utils.key_phrases import default_key_phrases
+
+    with settings_lock:
+        enabled = bool(settings.get("key_phrases_enabled", False)) and allow_start
+        route = str(settings.get("key_phrases_route", "ubuntu-gpu-openai") or "ubuntu-gpu-openai")
+        match_mode = str(settings.get("key_phrases_match_mode", "balanced") or "balanced")
+        sensitivity = str(settings.get("key_phrases_sensitivity", "balanced") or "balanced")
+        feedback = str(settings.get("key_phrases_feedback", "tick") or "tick")
+        raw_phrases = settings.get("key_phrases")
+        phrases = list(raw_phrases) if isinstance(raw_phrases, list) else default_key_phrases()
+    if not enabled and _passive_listener is None:
+        return
+    get_passive_listener().reconfigure(
+        enabled=enabled,
+        route=route,
+        match_mode=match_mode,
+        sensitivity=sensitivity,
+        feedback=feedback,
+        phrases=phrases,
+    )
+
+
+def _try_intercept_dictation_key_phrase(text: str, metadata: Mapping[str, object]) -> bool:
+    """Intercept an isolated Hold-Ctrl / Hands-Free dictation phrase when enabled."""
+    if metadata.get("live_chunk") is True:
+        return False
+    with settings_lock:
+        if settings.get("key_phrases_in_dictation", True) is not True:
+            return False
+        raw_phrases = settings.get("key_phrases")
+        if not isinstance(raw_phrases, list) or not raw_phrases:
+            return False
+        phrases = [dict(item) for item in raw_phrases if isinstance(item, dict)]
+        match_mode = str(settings.get("key_phrases_match_mode", "balanced") or "balanced")
+        feedback = str(settings.get("key_phrases_feedback", "tick") or "tick")
+
+    from utils.key_phrases import explain_match, inject_target
+
+    match = explain_match(text, phrases, match_mode=match_mode)
+    if not match.matched:
+        return False
+    sending_event = getattr(_dictation_controller, "sending", None)
+    outcome = inject_target(
+        match.target,
+        action_handler=_handle_key_phrase_internal_action,
+        sending_event=sending_event,
+    )
+    listener_inst = get_passive_listener()
+    if outcome.ok:
+        _deliver_key_phrase_feedback(feedback, match.phrase, match.target_label)
+        listener_inst.record_event(
+            phrase=match.phrase,
+            target=match.target,
+            target_label=match.target_label,
+            tier=match.tier,
+            source="dictation",
+            outcome="triggered",
+            reason="Triggered",
+        )
+    else:
+        listener_inst.record_event(
+            phrase=match.phrase,
+            target=match.target,
+            target_label=match.target_label,
+            tier=match.tier,
+            source="dictation",
+            outcome="blocked",
+            reason=outcome.reason,
+        )
+    return True
+
+
 def inject_transcription_result(result) -> None:
     """Retain the result, insert once, then make a successful injection eligible for feedback."""
     original_result = result
@@ -363,6 +505,9 @@ def inject_transcription_result(result) -> None:
         record_injection(result, text, preserve_formatting=preserve,
                          attempt_id=attempt_id, outcome=outcome)
     audit("attempted")
+    if text and _try_intercept_dictation_key_phrase(text, metadata):
+        audit("key_phrase_hotkey")
+        return
     remember_last_transcript(text)
     if not text:
         audit("skipped_empty")
@@ -697,8 +842,12 @@ def _set_pyaudio_capture_pending(pending: bool) -> None:
     with _pyaudio_priority_lock:
         if pending:
             _pyaudio_capture_pending.set()
+            _passive_yield_event.set()
         else:
             _pyaudio_capture_pending.clear()
+            _passive_yield_event.clear()
+    if pending and _passive_listener is not None:
+        _passive_listener.notify_yield()
 
 
 @contextmanager
@@ -843,6 +992,8 @@ def play_ui_cue(kind: CueKind, *, background: bool = True) -> bool:
         volume = max(0.0, min(1.0, int(raw_volume) / 100.0))
     except (TypeError, ValueError):
         volume = 0.30
+    if enabled and volume > 0 and _passive_listener is not None:
+        _passive_listener.suppress_for()
     return CuePlayer(
         _play_pcm_cue,
         enabled=enabled and volume > 0,
@@ -890,36 +1041,53 @@ def list_input_audio_devices() -> List[Tuple[str, str]]:
 
     global _input_device_cache
     devices: List[Tuple[str, str]] = []
-    with _managed_pyaudio(blocking=False) as pa_instance:
-        if pa_instance is None:
-            logger.debug("Returning cached input devices while PortAudio is busy")
-            return _cached_input_audio_devices()
-        try:
-            host_names: Dict[int, str] = {}
+    yielded_passive = False
+    passive = _passive_listener
+    if (
+        passive is not None
+        and passive.is_holding_pyaudio()
+        and not is_transcription_busy()
+        and not _pyaudio_capture_pending.is_set()
+    ):
+        _passive_yield_event.set()
+        yielded_passive = True
+        passive.wait_until_released(0.12)
+    try:
+        with _managed_pyaudio(blocking=False) as pa_instance:
+            if pa_instance is None:
+                logger.debug("Returning cached input devices while PortAudio is busy")
+                return _cached_input_audio_devices()
             try:
-                for host_index in range(pa_instance.get_host_api_count()):
-                    host_info = pa_instance.get_host_api_info_by_index(host_index)
-                    host_names[host_index] = str(host_info.get("name", ""))
-            except Exception:
-                logger.exception("Failed to enumerate audio host APIs")
-
-            for index in range(pa_instance.get_device_count()):
+                host_names: Dict[int, str] = {}
                 try:
-                    info = pa_instance.get_device_info_by_index(index)
+                    for host_index in range(pa_instance.get_host_api_count()):
+                        host_info = pa_instance.get_host_api_info_by_index(host_index)
+                        host_names[host_index] = str(host_info.get("name", ""))
                 except Exception:
-                    logger.exception("Failed to read audio device info for index %s", index)
-                    continue
-                if int(info.get("maxInputChannels", 0)) <= 0:
-                    continue
-                name = str(info.get("name", f"Device {index}"))
-                host_name = host_names.get(info.get("hostApi"), "")
-                label = name
-                if host_name:
-                    label = f"{label} · {host_name}"
-                devices.append((name, label))
-        except Exception:
-            logger.exception("Failed to enumerate input audio devices")
-            return _cached_input_audio_devices()
+                    logger.exception("Failed to enumerate audio host APIs")
+
+                for index in range(pa_instance.get_device_count()):
+                    try:
+                        info = pa_instance.get_device_info_by_index(index)
+                    except Exception:
+                        logger.exception("Failed to read audio device info for index %s", index)
+                        continue
+                    if int(info.get("maxInputChannels", 0)) <= 0:
+                        continue
+                    name = str(info.get("name", f"Device {index}"))
+                    host_name = host_names.get(info.get("hostApi"), "")
+                    label = name
+                    if host_name:
+                        label = f"{label} · {host_name}"
+                    devices.append((name, label))
+            except Exception:
+                logger.exception("Failed to enumerate input audio devices")
+                return _cached_input_audio_devices()
+    finally:
+        if yielded_passive:
+            with _pyaudio_priority_lock:
+                if not _pyaudio_capture_pending.is_set():
+                    _passive_yield_event.clear()
     with _input_device_cache_lock:
         _input_device_cache = tuple(devices)
     return devices
@@ -1216,6 +1384,8 @@ def begin_update_handoff() -> bool:
                     return False
                 _update_handoff_pending = True
                 _invalidate_pending_dictation_start()
+                if _passive_listener is not None:
+                    _passive_listener.notify_yield()
                 return True
         finally:
             if owner_lock is not None:
@@ -1860,6 +2030,8 @@ def _new_keyboard_observer(controller):
 def request_windows_listener_recovery() -> None:
     """Signal the existing monitor; never join a hook on the OS/UI thread."""
     owner = _dictation_controller
+    if _passive_listener is not None:
+        _passive_listener.notify_yield()
     if sys.platform == "win32" and client_enabled and listener is not None and owner is not None and not owner.stop.is_set():
         commands.cancel()
         owner.resume_requested.set()
@@ -1927,6 +2099,7 @@ def start_client_listener() -> None:
     from utils.transcription_backend import uses_bundled_runtime
     if uses_bundled_runtime():
         threading.Thread(target=_refresh_best_server_async, daemon=True).start()
+    sync_passive_listener_from_settings(allow_start=True)
     _refresh_tray_menu()
     schedule_management_refresh()
 
@@ -2019,6 +2192,8 @@ def _stop_client_and_release_workers() -> None:
                 if listener is old and not client_enabled:
                     listener = None
     had_active_work = is_transcription_busy()
+    if _passive_listener is not None:
+        _passive_listener.stop(timeout=1.5)
     if _dictation_controller is not None:
         _dictation_controller.shutdown()
     cancel_and_wait_for_active_transcription()
@@ -2326,6 +2501,12 @@ def open_commands_from_tray(icon, item):
     enqueue_management_task(_open_commands_page, icon)
 
 
+def open_key_phrases_from_tray(icon, item):
+    from utils.gui import _open_key_phrases_page
+
+    enqueue_management_task(_open_key_phrases_page, icon)
+
+
 def check_for_updates_from_tray(icon, item):
     from utils.gui import _open_and_check_updates
 
@@ -2379,6 +2560,7 @@ def _build_native_tray_menu(pystray):
               visible=lambda _m: sys.platform.startswith("win"),
               enabled=lambda _m: client_enabled),
          item("Commands", open_commands_from_tray),
+         item("Key Phrases", open_key_phrases_from_tray),
          item("Open control centre", open_management_dialog)),
         (item("Start hands-free (3 seconds)", lambda _i, _m: _start_mode_from_tray("hands_free"),
               visible=lambda m: not is_transcription_busy(m), enabled=can_start),
@@ -2638,6 +2820,8 @@ def stop_discovery_listener() -> None:
 def shutdown_all():
     _invalidate_pending_dictation_start()
     logger.info("Shutting down all CtrlSpeak services")
+    if _passive_listener is not None:
+        _passive_listener.stop(timeout=1.5)
     _failed_recording.discard()
     stop_client_listener(); shutdown_server()
     try:

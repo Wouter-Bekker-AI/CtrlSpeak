@@ -806,19 +806,47 @@ class ApiTranscriptionClient:
         text = payload.get("text")
         transcription_id = payload.get("id")
         raw_text = payload.get("raw_text")
-        if not isinstance(text, str) or not text.strip():
+        if isinstance(text, str) and not text.strip():
+            logging.getLogger(__name__).info(
+                "Transcription returned empty text: category=empty_transcript request_id=%s",
+                request_id,
+            )
+            raise ApiBackendError(
+                "No speech was detected in the recording.",
+                category="empty_transcript",
+                retryable=False,
+            )
+        if not isinstance(text, str):
+            logging.getLogger(__name__).warning(
+                "Transcription response missing text field: category=invalid_response request_id=%s",
+                request_id,
+            )
             raise ApiBackendError("Whisper API response did not include non-empty corrected text")
         if not isinstance(transcription_id, str) or not transcription_id:
+            logging.getLogger(__name__).warning(
+                "Transcription response missing id: category=invalid_response request_id=%s",
+                request_id,
+            )
             raise ApiBackendError("Whisper API response did not include a transcription id")
         if not isinstance(raw_text, str):
+            logging.getLogger(__name__).warning(
+                "Transcription response missing raw_text: category=invalid_response request_id=%s",
+                request_id,
+            )
             raise ApiBackendError("Whisper API response did not include raw transcript metadata")
         response_language = str(payload.get("language") or "").strip().casefold()
         if (
             self.config.allowed_output_languages
             and response_language not in self.config.allowed_output_languages
         ):
+            logging.getLogger(__name__).warning(
+                "Transcription rejected by language allowlist: category=language_policy_violation request_id=%s",
+                request_id,
+            )
             raise ApiBackendError(
-                "Whisper API returned a language outside the configured output-language allowlist"
+                "Whisper API returned a language outside the configured output-language allowlist",
+                category="language_policy_violation",
+                retryable=False,
             )
         selected_text = text
         cleanup_applied = False

@@ -287,7 +287,7 @@ def test_dedicated_agent_bar_hotkey_toggle_keeps_dictation_separate():
     assert controller.command_edge("ctrl+space", False) is True
     assert not controller.provisional and not host.recording
     assert cmd.enabled and cmd.assistant.enabled and cmd.assistant.tasks
-    assert cmd.task_provider == "openai"
+    assert getattr(cmd, "agent_bar_toggle_seq", 0) == 1
     assert getattr(cmd, "agent_bar_toggle_seq", 0) == 1
     controller.release("ctrl_r")
     assert not controller._await_release and not controller.gestures.keys_down

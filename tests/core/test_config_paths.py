@@ -217,21 +217,21 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
     assert loaded["task_provider"] == ""
     assert loaded["task_model"] == "gpt-6.1-terra"
     assert loaded["agent_bar_hotkey"] == "ctrl+space"
-    assert loaded["assistant_auto_enable"] is False
+    assert loaded["assistant_auto_enable"] is True
 
     # Valid values persist and reload cleanly
     with config_paths.settings_lock:
         config_paths.settings["task_provider"] = "openai"
         config_paths.settings["task_model"] = "gpt-6.3-astra"
         config_paths.settings["agent_bar_hotkey"] = "alt+space"
-        config_paths.settings["assistant_auto_enable"] = True
+        config_paths.settings["assistant_auto_enable"] = False
     assert config_paths.save_settings() is True
 
     reloaded = config_paths.load_settings()
     assert reloaded["task_provider"] == "openai"
     assert reloaded["task_model"] == "gpt-6.3-astra"
     assert reloaded["agent_bar_hotkey"] == "alt+space"
-    assert reloaded["assistant_auto_enable"] is True
+    assert reloaded["assistant_auto_enable"] is False
 
     # Invalid values fall back independently to safe defaults without corrupting valid keys
     settings_file.write_text(
@@ -252,4 +252,93 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
     assert salvaged["task_provider"] == ""
     assert salvaged["task_model"] == "gpt-6.1-terra"
     assert salvaged["agent_bar_hotkey"] == "ctrl+space"
-    assert salvaged["assistant_auto_enable"] is False
+    assert salvaged["assistant_auto_enable"] is True
+
+
+def test_key_phrases_settings_defaults_round_trip_and_strict_validation(tmp_path, monkeypatch):
+    config_home = tmp_path / "cfg"
+    config_home.mkdir()
+    if config_paths.sys.platform.startswith("win"):
+        monkeypatch.setenv("APPDATA", str(config_home))
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+
+    import importlib
+
+    importlib.reload(config_paths)
+
+    # Backwards-compatible v4 file missing key_phrases_* keys gets defaults + 8 starter presets
+    settings_file = config_paths.get_config_file_path()
+    settings_file.write_text(
+        json.dumps({"settings_schema_version": 4, "model_name": "small"}),
+        encoding="utf-8",
+    )
+    loaded = config_paths.load_settings()
+    assert loaded["key_phrases_enabled"] is False
+    assert loaded["key_phrases_in_dictation"] is True
+    assert loaded["key_phrases_match_mode"] == "balanced"
+    assert loaded["key_phrases_route"] == "ubuntu-gpu-openai"
+    assert loaded["key_phrases_feedback"] == "tick"
+    assert loaded["key_phrases_sensitivity"] == "balanced"
+    assert len(loaded["key_phrases"]) == 9
+    by_phrase = {row["phrase"]: row["target"] for row in loaded["key_phrases"]}
+    assert by_phrase["Hey assistant"] == "action:agent_listen"
+    assert by_phrase["Scroll up"] == "action:scroll_up"
+    assert by_phrase["Scroll down"] == "action:scroll_down"
+
+    # Valid updates round-trip cleanly
+    custom = [
+        {
+            "id": "custom_1",
+            "phrase": "Open bar",
+            "target": "action:agent_bar",
+            "aliases": ["Agent bar"],
+            "enabled": True,
+            "single_word_fuzzy": False,
+        }
+    ]
+    with config_paths.settings_lock:
+        config_paths.settings["key_phrases_enabled"] = True
+        config_paths.settings["key_phrases_in_dictation"] = False
+        config_paths.settings["key_phrases_match_mode"] = "strict"
+        config_paths.settings["key_phrases_route"] = "private-lan-free"
+        config_paths.settings["key_phrases_feedback"] = "silent"
+        config_paths.settings["key_phrases_sensitivity"] = "strict_noisy"
+        config_paths.settings["key_phrases"] = custom
+    assert config_paths.save_settings() is True
+
+    reloaded = config_paths.load_settings()
+    assert reloaded["key_phrases_enabled"] is True
+    assert reloaded["key_phrases_in_dictation"] is False
+    assert reloaded["key_phrases_match_mode"] == "strict"
+    assert reloaded["key_phrases_route"] == "private-lan-free"
+    assert reloaded["key_phrases_feedback"] == "silent"
+    assert reloaded["key_phrases_sensitivity"] == "strict_noisy"
+    assert reloaded["key_phrases"] == custom
+
+    # Invalid values salvage independently to safe defaults
+    settings_file.write_text(
+        json.dumps(
+            {
+                "settings_schema_version": 4,
+                "model_name": "large-v3",
+                "key_phrases_enabled": "yes",
+                "key_phrases_in_dictation": 1,
+                "key_phrases_match_mode": "wildcard",
+                "key_phrases_route": "unknown-route",
+                "key_phrases_feedback": "flash",
+                "key_phrases_sensitivity": "extreme",
+                "key_phrases": [{"id": "bad", "phrase": "Boom", "target": "ctrl+alt+delete"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    salvaged = config_paths.load_settings()
+    assert salvaged["model_name"] == "large-v3"
+    assert salvaged["key_phrases_enabled"] is False
+    assert salvaged["key_phrases_in_dictation"] is True
+    assert salvaged["key_phrases_match_mode"] == "balanced"
+    assert salvaged["key_phrases_route"] == "ubuntu-gpu-openai"
+    assert salvaged["key_phrases_feedback"] == "tick"
+    assert salvaged["key_phrases_sensitivity"] == "balanced"
+    assert len(salvaged["key_phrases"]) == 9
