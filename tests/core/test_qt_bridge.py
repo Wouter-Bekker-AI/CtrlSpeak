@@ -839,13 +839,13 @@ def test_key_phrases_bridge_contract_crud_dry_run_and_validation(bridge, monkeyp
 
     state = bridge.state
     assert state["keyPhrasesSupported"] is True
-    assert state["keyPhrasesEnabled"] is False
+    assert state["keyPhrasesEnabled"] is True
     assert state["keyPhrasesInDictation"] is True
     assert state["keyPhrasesRoute"] == "ubuntu-gpu-openai"
     assert state["keyPhrasesFeedback"] == "tick"
     assert state["keyPhrasesMatchMode"] == "balanced"
     assert state["keyPhrasesSensitivity"] == "balanced"
-    assert state["keyPhrasesRuntimeState"] == "off"
+    assert state["keyPhrasesRuntimeState"] == "paused_client_off"
     assert len(state["keyPhrases"]) == 9
     assert len(state["keyPhraseActionChoices"]) == 6
     assert {c["id"] for c in state["keyPhraseActionChoices"]} >= {"action:scroll_up", "action:scroll_down", "action:agent_bar", "action:agent_listen"}

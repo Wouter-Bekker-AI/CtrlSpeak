@@ -115,7 +115,8 @@ class ScreenAssistant:
             from utils.desktop_tasks import Runner, requested
             conv = getattr(c, "conversation", None)
             continuing_conv = bool(conv and (conv.pending_question or conv.paused_goal))
-            if continuing_conv or (not sequence and requested(text)):
+            provider = c.effective_task_provider() if hasattr(c, "effective_task_provider") else getattr(c, "task_provider", "")
+            if provider == "openai" or continuing_conv or (not sequence and requested(text)):
                 Runner(c, job, re.sub(r"^task[, ]+", "", text, flags=re.I)).run()
                 return True
         if sequence:

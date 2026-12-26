@@ -274,7 +274,7 @@ def test_key_phrases_settings_defaults_round_trip_and_strict_validation(tmp_path
         encoding="utf-8",
     )
     loaded = config_paths.load_settings()
-    assert loaded["key_phrases_enabled"] is False
+    assert loaded["key_phrases_enabled"] is True
     assert loaded["key_phrases_in_dictation"] is True
     assert loaded["key_phrases_match_mode"] == "balanced"
     assert loaded["key_phrases_route"] == "ubuntu-gpu-openai"
@@ -335,7 +335,7 @@ def test_key_phrases_settings_defaults_round_trip_and_strict_validation(tmp_path
     )
     salvaged = config_paths.load_settings()
     assert salvaged["model_name"] == "large-v3"
-    assert salvaged["key_phrases_enabled"] is False
+    assert salvaged["key_phrases_enabled"] is True
     assert salvaged["key_phrases_in_dictation"] is True
     assert salvaged["key_phrases_match_mode"] == "balanced"
     assert salvaged["key_phrases_route"] == "ubuntu-gpu-openai"

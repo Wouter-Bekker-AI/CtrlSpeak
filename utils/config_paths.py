@@ -72,7 +72,7 @@ DEFAULT_SETTINGS: Dict[str, object] = {
     "task_model": "gpt-6.1-terra",
     "agent_bar_hotkey": "ctrl+space",
     "assistant_auto_enable": True,
-    "key_phrases_enabled": False,
+    "key_phrases_enabled": True,
     "key_phrases_in_dictation": True,
     "key_phrases_match_mode": "balanced",
     "key_phrases_route": "ubuntu-gpu-openai",

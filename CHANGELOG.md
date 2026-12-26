@@ -4,6 +4,11 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.17 — 2026-12-26
+
+- Route all natural-language Desktop Assistant requests directly to OpenAI vision (`gpt-6.1-terra` / `gpt-6.2-sol` / `gpt-6.3-astra`) when OpenAI autonomous tasks are armed, so requests like *"maximize the YouTube video that is playing"* go straight to the AI agent instead of being intercepted by legacy local window-title regexes.
+- Enable the Always-On Key Phrases wake listener by default (`key_phrases_enabled = True`) alongside `assistant_auto_enable = True` for true zero-setup startup readiness.
+
 ## 0.15.16 — 2026-12-26
 
 - Add **Key Phrases** (dedicated Aurora Glass sidebar page + Tray status pill/toggle): optional always-on passive wake listener with two-stage `IsolatedPhraseGate` (250ms pre-roll, monologue pre-silence guard, adaptive duration ceiling, cooperative `<30ms` PortAudio yield whenever dictation/commands run) plus Hold-Ctrl / Hands-Free isolated phrase interception. Ships with 9 configurable starter presets (`Hey assistant` → Start Agent Listening, `Hey Skydive` → `Ctrl+Shift+Space`, `Escape`, `Copy this`, `Paste this`, `Select all`, `Cut this`, `Scroll up`, `Scroll down`), isolation-safe 4-tier fuzzy matching, Live Dry-Run Tester, OS hotkey/wheel injection, and `Ubuntu GPU → OpenAI` default route.
