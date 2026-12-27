@@ -15,6 +15,15 @@ from utils.request_control import request_control
 
 KEY_LABELS = {"ctrl_r": "Right Ctrl", "ctrl_l": "Left Ctrl", "f8": "F8", "f9": "F9", "f10": "F10"}
 TARGET_POLL_SECONDS = 0.1
+LLMHF_INJECTED = 0x00000001
+LLMHF_LOWER_IL_INJECTED = 0x00000002
+_LLMHF_ANY_INJECTED = LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED
+
+
+def _win32_mouse_event_filter(_msg, data):
+    """Ignore Windows injected mouse events so CtrlSpeak's SendInput never self-cancels."""
+    flags = int(getattr(data, "flags", 0) or 0)
+    return not bool(flags & _LLMHF_ANY_INJECTED)
 
 
 def desktop_target():
@@ -88,9 +97,8 @@ class DesktopDictationController:
 
     def _start_mouse(self):
         from pynput import mouse
-        self.mouse = mouse.Listener(on_click=self._click, on_scroll=self._scroll,
-                                    **({"win32_event_filter": lambda msg, data: not (data.flags & 1)}
-                                       if sys.platform.startswith("win") else {}))
+        options = {"win32_event_filter": _win32_mouse_event_filter} if sys.platform.startswith("win") else {}
+        self.mouse = mouse.Listener(on_click=self._click, on_scroll=self._scroll, **options)
         self.mouse.start()
         self.mouse_ready = not self.resume_requested.is_set()
 
@@ -368,7 +376,9 @@ class DesktopDictationController:
                 self.cancel()
                 self.host.cancel_active_transcription()
 
-    def _click(self, x, y, button, pressed):
+    def _click(self, x, y, button, pressed, injected=False):
+        if injected:
+            return
         if not self._closed and pressed and self.commands and self.commands.enabled:
             in_dock = False
             dock_rect = getattr(self.commands, "dock_rect", None)
@@ -381,9 +391,21 @@ class DesktopDictationController:
             self.session.physical_edit()
 
     def _scroll(self, *args):
+        if len(args) >= 5 and bool(args[4]):
+            return
         if not self._closed and self.commands and self.commands.enabled:
             job = self.commands.request
-            if not self._has_persistent_card() and not (job and job.delivered and job.intent and job.intent.action.startswith("scroll ")):
+            expected_scroll = False
+            if job and job.delivered:
+                if job.intent and job.intent.action.startswith("scroll "):
+                    expected_scroll = True
+                elif getattr(job, "task", None) is not None and isinstance(job.delivered, tuple) and len(job.delivered) == 2:
+                    if len(args) >= 2:
+                        a, b = job.delivered
+                        expected_scroll = abs(a - args[0]) <= 4 and abs(b - args[1]) <= 4
+                    else:
+                        expected_scroll = True
+            if not self._has_persistent_card() and not expected_scroll:
                 self.commands.cancel()
         if not self._closed and self.busy():
             self.session.physical_edit()

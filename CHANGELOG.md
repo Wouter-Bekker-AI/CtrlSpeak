@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.18 — 2026-12-27
+
+- Prioritize **OpenAI Vision (`gpt-6.1-terra`)** first under Auto (`task_provider == ""`) whenever an OpenAI key is saved in Windows Credential Manager (so users who also have a legacy Gemini key never silently fall back off OpenAI Vision), route natural-language requests to the autonomous vision runner whenever vision/tasks are enabled, and fall back to the runner if a local window command finds no exact title match.
+- Eliminate installed-app self-cancellation on multi-monitor clicks, double-clicks, drags, and scrolls by filtering Windows `LLMHF_INJECTED` / `LLMHF_LOWER_IL_INJECTED` synthetic mouse events on the global mouse observer (mirroring `LLKHF_INJECTED` on keyboard while keeping physical human takeover instant), fixing dual-monitor `normalize_absolute()` rounding, passing `arrived` on drags, and preserving `WDA_EXCLUDEFROMCAPTURE` + external foreground focus restoration across Agent Bar submit.
+- Add general, non-hardcoded desktop tactics for dynamic media and hover-driven UI across all web and desktop apps: `move X Y` hover-to-reveal with 3px wake nudge and settle delay, lively animated-surface click tolerance (`allow_lively`) that accepts playing video without bypassing static-popup or review guards, full general safe keyboard shortcut support (`a–z`, `0–9`, `f1–f12`, punctuation, media, and modifiers with dangerous chords blocked/review-gated), and structural/visual-delta completion corroboration for visual-only fullscreen transitions.
+
 ## 0.15.17 — 2026-12-26
 
 - Route all natural-language Desktop Assistant requests directly to OpenAI vision (`gpt-6.1-terra` / `gpt-6.2-sol` / `gpt-6.3-astra`) when OpenAI autonomous tasks are armed, so requests like *"maximize the YouTube video that is playing"* go straight to the AI agent instead of being intercepted by legacy local window-title regexes.

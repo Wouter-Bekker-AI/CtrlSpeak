@@ -24,7 +24,7 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-6.2-sol",
     "gpt-6.3-astra",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v2"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v3"
 _TRANSIENT_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
 _SSL_CONTEXT = ssl.create_default_context()
 _UNSUPPORTED_OPTIONS: dict[str, set[str]] = {}
@@ -125,11 +125,14 @@ DUAL-MONITOR SCREEN AND COORDINATE SYSTEM:
 
 PRACTICAL WINDOWS & BROWSER WORKFLOWS:
 - Dismiss blocking cookie/consent/sign-in popups first before interacting with page content.
+- Use move X Y to hover over a media player, toolbar, menu, or element to reveal auto-hidden
+  controls (such as fullscreen/volume/settings bars or hover buttons) before clicking them.
+- Before sending press KEY (especially single-letter or media shortcuts like f, k, m, or f11) to
+  a window on another monitor or in the background, click or focus that window/player first so keys
+  go to the right app.
 - In Chrome/Edge, prefer press alt+d or ctrl+l followed by type "https://..." and press enter to
   navigate inside the CURRENT browser window/profile instead of launching a separate browser window.
-- On YouTube, press / focuses search, press k toggles play/pause, and scroll down reveals the
-  description ("...more") and transcript controls. Use note "..." to jot down lines across scrolls
-  before pasting/typing everything into Notepad in one shot.
+- Use note "..." to jot down data across scrolls or tabs before pasting/typing everything in one shot.
 - In native Windows Save As / Open dialogs, press alt+n focuses the File name box and press alt+s
   (or enter) saves cleanly.
 - In File Explorer, press alt+d focuses the address bar, ctrl+shift+n creates a new folder, and
@@ -153,6 +156,7 @@ ACTIONS (return exactly ONE single-line action, straight double quotes around st
 - focus #N                    Focus editable control #N.
 - type #N "text"              Click and type into control #N (use \\n for newlines, \\t for tabs).
 - type "text"                 Type into the currently focused field (after click X Y, ctrl+l, alt+d, alt+n).
+- move X Y                    Hover pointer at visual point (0-1000 grid) to reveal auto-hidden controls/menus.
 - click X Y                   Left-click visual point (0-1000 grid on current image).
 - double X Y                  Double-click visual point.
 - rightclick X Y              Right-click visual point.
@@ -162,14 +166,11 @@ ACTIONS (return exactly ONE single-line action, straight double quotes around st
 - inspect X Y W H             Zoom into a 1:1 native-pixel close-up of box (X, Y, W, H).
 - note "text"                 Zero-mutation working-memory scratchpad (max 12 notes, 400 chars each)
                               kept across turns in `notes` for multi-scroll transcripts or multi-tab data.
-- press KEY                   Press key or chord: enter, shift+enter, alt+enter, tab, shift+tab, alt+tab,
-                              escape, ctrl+escape, win, space, backspace, del, f2, f5, f6, up, down,
-                              left, right, pageup, pagedown, home, end, shift+home, shift+end,
-                              ctrl+home, ctrl+end, alt+d, alt+n, alt+s, alt+left, alt+right, ctrl+a,
-                              ctrl+c, ctrl+shift+c, ctrl+v, ctrl+shift+v, ctrl+x, ctrl+z, ctrl+y,
-                              ctrl+shift+z, ctrl+f, ctrl+h, ctrl+l, ctrl+p, ctrl+shift+p, ctrl+t,
-                              ctrl+w, ctrl+shift+t, ctrl+s, ctrl+shift+s, ctrl+n, ctrl+shift+n,
-                              ctrl+tab, ctrl+shift+tab, ctrl+plus, ctrl+minus, ctrl+0, k, /.
+- press KEY                   Press any safe key or chord: letters a-z, digits 0-9, f1-f12, enter, tab,
+                              space, escape, backspace, del, insert, home, end, pageup, pagedown, arrows,
+                              punctuation (- = [ ] \\ ; ' , . / `), media keys (mute, volumeup, volumedown),
+                              and Ctrl/Alt/Shift/Win combos (e.g. f, f11, alt+enter, ctrl+c, ctrl+l, alt+d).
+                              Dangerous OS chords (ctrl+alt+del, win+l, win+r) are blocked.
 - wait 500                    Wait MS milliseconds (up to 2500) for a page or app to settle.
 - say "question"              Pause and ask the user if genuinely blocked or ambiguous (preserves context).
 - reply "answer"              Answer a read-only question about what is on screen directly (zero-mutation

@@ -55,6 +55,9 @@ def test_gpu_route_passes_no_paid_key_and_keeps_raw_words(monkeypatch, tmp_path)
 
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
+    from utils import credential_store
+    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: None)
+    monkeypatch.setattr("utils.transcription_backend.get_session_openai_api_key", lambda: None)
     target = desktop.Target(101, 50, 107, "Chrome")
     sim = SimpleNamespace(target=target, calls=[], now=100., text="next tab", frames=0)
     def record(path, stop):
@@ -772,30 +775,82 @@ def test_effective_task_provider_auto_precedence_and_native_tray_callbacks(rig, 
     monkeypatch.setattr("utils.transcription_backend.get_session_openai_api_key", lambda: None)
     c.configure(True, True, True, "f8")
     c.task_provider = ""
-    # Auto ("") selects OpenAI when neither Helium nor Gemini is active
+    # Auto ("") prioritizes OpenAI Vision first whenever an OpenAI key is ready,
+    # even if legacy Gemini or Helium is also configured.
     assert c.effective_task_provider(force=True) == "openai"
-    # When Gemini is explicitly enabled, Auto keeps Gemini precedence
     c.set_decision("synthetic-gemini-key", 1, False)
-    assert c.effective_task_provider(force=True) == "gemini"
-    # When Helium is enabled, Auto keeps Helium precedence
-    c.planner = "agy"
-    assert c.effective_task_provider(force=True) == "helium"
-    # Explicit "openai" always resolves to OpenAI
-    c.set_task_provider("openai")
     assert c.effective_task_provider(force=True) == "openai"
+    c.planner = "agy"
+    assert c.effective_task_provider(force=True) == "openai"
+    # Explicit provider overrides still work
+    c.set_task_provider("gemini")
+    assert c.effective_task_provider(force=True) == "gemini"
+    c.set_task_provider("helium")
+    assert c.effective_task_provider(force=True) == "helium"
+    # When OpenAI key is absent, Auto falls back helium -> gemini
+    c.set_task_provider("")
+    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: None)
+    assert c.effective_task_provider(force=True) == "helium"
+    c.planner = ""
+    assert c.effective_task_provider(force=True) == "gemini"
 
-    # Native tray callbacks enqueue utils.gui._open_agent_bar / _open_commands_page
+    # Native tray callbacks enqueue utils.gui._open_agent_bar / _open_commands_page / _open_key_phrases_page
     queued = []
-    icon, fn_bar, fn_cmd = object(), object(), object()
+    icon, fn_bar, fn_cmd, fn_kp = object(), object(), object(), object()
     monkeypatch.setitem(
         __import__("sys").modules,
         "utils.gui",
-        SimpleNamespace(_open_agent_bar=fn_bar, _open_commands_page=fn_cmd),
+        SimpleNamespace(_open_agent_bar=fn_bar, _open_commands_page=fn_cmd, _open_key_phrases_page=fn_kp),
     )
     monkeypatch.setattr(system, "enqueue_management_task", lambda *args: queued.append(args))
     system.open_agent_bar_from_tray(icon, None)
     system.open_commands_from_tray(icon, None)
-    assert queued == [(fn_bar, icon), (fn_cmd, icon)]
+    system.open_key_phrases_from_tray(icon, None)
+    assert queued == [(fn_bar, icon), (fn_cmd, icon), (fn_kp, icon)]
+
+
+def test_window_command_miss_falls_back_to_runner_and_full_desktop_survives_focus_transitions(rig, monkeypatch):
+    import os
+    from utils import desktop_tasks, desktop_windows
+
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+    c.set_decision("synthetic-gemini-key", 1, False)
+    c.assistant.enabled = True
+    c.assistant.tasks = True
+
+    runner_goals = []
+
+    class FakeRunner:
+        def __init__(self, commands, job, goal):
+            self.goal = goal
+
+        def run(self):
+            runner_goals.append(self.goal)
+
+    monkeypatch.setattr(desktop_windows, "find", lambda *a, **kw: (_ for _ in ()).throw(
+        speech.Unavailable("No matching window. Try part of the title or the app name.")
+    ))
+    monkeypatch.setattr(desktop_tasks, "Runner", FakeRunner)
+
+    job = voice.Request(1, rig.now, rig.target, route="Typed")
+    c.request = job
+    assert c.assistant.handle(job, "Please maximize the video that is playing") is True
+    assert runner_goals == ["Please maximize the video that is playing"]
+
+    # full_desktop _current() survives CtrlSpeak PID target and transient foreground() == None
+    own_target = desktop.Target(777, os.getpid(), 1, "ctrlspeak")
+    job_fd = voice.Request(2, rig.now, own_target, route="Typed")
+    job_fd.task = SimpleNamespace(full_desktop=True)
+    c.request = job_fd
+    rig.target = desktop.Target(101, 50, 107, "Chrome")
+    assert c._current(job_fd) is True
+    job_fd.target = rig.target
+    rig.target = None
+    assert c._current(job_fd) is True
+    # Explicit cancellation still stops immediately
+    job_fd.cancelled.set()
+    assert c._current(job_fd) is False
 
 
 @pytest.mark.parametrize(

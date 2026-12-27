@@ -36,6 +36,9 @@ def screen(n, *labels, image=None, target=TARGET):
 
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
+    from utils import credential_store
+    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: None)
+    monkeypatch.setattr("utils.transcription_backend.get_session_openai_api_key", lambda: None)
     app = SimpleNamespace(settings={}, client_enabled=True, _transcription_state_lock=threading.RLock(),
                           is_transcription_busy=lambda: False)
     live = SimpleNamespace(target=TARGET, actions=[], observations=[], replies=[], screens=[])
@@ -1274,3 +1277,254 @@ def test_corroborates_matches_underscores_and_native_d2_console_ocr(monkeypatch)
     monkeypatch.setattr(desk.screen_vision, "read_text", fake_ocr)
     assert view.corroborates("ALL_TESTS_PASS: 42") is True
     assert ocr_sizes == [(1800, 960)]  # Native 1:1 Display 2 crop!
+
+
+def test_lively_media_check_pixels_allows_continuous_motion_but_blocks_static_popups_and_review(monkeypatch):
+    raw = Image.new("RGB", (4480, 1440), "white")
+    img = desk.downscale(raw, 2048)
+    box = (0, 0, 4480, 1440)
+    win_box = (2560, 0, 4480, 1080)
+    chrome_target = desktop.Target(555, 777, 1, "Chrome")
+    table, hits, lines = desk.table_for(1, box, [], "Maximize video")
+    view = desk.View(
+        chrome_target, box, table, hits,
+        dict(app="Chrome", controls=lines, image_size=list(img.size), zoomed=False),
+        img, (), scope="desktop", raw_image=raw, raw_bounds=box,
+        window_bounds={(555, 777): win_box},
+    )
+    monkeypatch.setattr(win, "point_on_monitor", lambda x, y: True)
+    monkeypatch.setattr(win, "window_at", lambda pt: (555, 777, "Chrome", "Video - Browser"))
+    monkeypatch.setattr(win, "bounds", lambda t: win_box)
+    monkeypatch.setattr(desk.time, "sleep", lambda _: None)
+
+    # 1. Continuously animating video (each 75ms frame changes significantly) -> allowed when allow_lively=True
+    video_frames = iter([
+        Image.new("RGB", (72, 72), (50, 50, 50)),
+        Image.new("RGB", (72, 72), (130, 130, 130)),
+        Image.new("RGB", (72, 72), (220, 220, 220)),
+    ])
+    monkeypatch.setattr(desk.screen_vision, "capture", lambda pbox: next(video_frames))
+    view.check_pixels((700, 300), allow_lively=True)
+
+    # 2. Reviewed click (allow_lively=False) STILL raises StaleTarget on animated media
+    monkeypatch.setattr(desk.screen_vision, "capture", lambda pbox: Image.new("RGB", (72, 72), (40, 40, 40)))
+    with pytest.raises(win.StaleTarget, match="visual target changed"):
+        view.check_pixels((700, 300), allow_lively=False)
+
+    # 3. Static popup that jumped once and stopped moving STILL raises StaleTarget even with allow_lively=True
+    static_popup = iter([
+        Image.new("RGB", (72, 72), (20, 20, 20)),
+        Image.new("RGB", (72, 72), (20, 20, 20)),
+        Image.new("RGB", (72, 72), (20, 20, 20)),
+    ])
+    monkeypatch.setattr(desk.screen_vision, "capture", lambda pbox: next(static_popup))
+    with pytest.raises(win.StaleTarget, match="visual target changed"):
+        view.check_pixels((700, 300), allow_lively=True)
+
+    # 4. Different window / popup HWND at clicked point STILL raises StaleTarget even if animating
+    monkeypatch.setattr(win, "window_at", lambda pt: (999, 888, "Dialog", "Unexpected Popup"))
+    moving_popup = iter([
+        Image.new("RGB", (72, 72), (40, 40, 40)),
+        Image.new("RGB", (72, 72), (120, 120, 120)),
+        Image.new("RGB", (72, 72), (210, 210, 210)),
+    ])
+    monkeypatch.setattr(desk.screen_vision, "capture", lambda pbox: next(moving_popup))
+    with pytest.raises(win.StaleTarget, match="visual target changed"):
+        view.check_pixels((700, 300), allow_lively=True)
+
+
+def test_hover_move_action_wake_nudge_and_no_spatial_click_conflict(monkeypatch, tmp_path):
+    v1 = _desktop_view(1, color="white", label="HiddenBar")
+    v2 = _desktop_view(2, color="gray", label="FullscreenBtn")
+    v3 = _desktop_view(3, color="black", label="Fullscreen")
+    v3.prompt["open_windows"] = [
+        {"app": "Chrome", "title": "Player", "screen": 2, "minimized": False,
+         "active": True, "maximized": False, "fullscreen": True},
+    ]
+    v3.prompt["active_window_state"] = "fullscreen"
+
+    # Parsing supports move / hover aliases (scaling NORM1000 -> image pixels), requires image, never requires review
+    cmd_move = tasks.parse_action(answer("move 700 400"), v1)
+    assert cmd_move.verb == "move"
+    assert cmd_move.args["x"] == round(700 * v1.image.width / 1000) or abs(cmd_move.args["x"] - 700 * v1.image.width / 1000) <= 1
+    assert cmd_move.args["y"] == round(400 * v1.image.height / 1000) or abs(cmd_move.args["y"] - 400 * v1.image.height / 1000) <= 1
+    assert tasks.parse_action(answer("hover 700 400"), v1).verb == "move"
+    assert tasks.review_needed(cmd_move, "Maximize the video", None, None, autonomous=True) is False
+    assert tasks.review_needed(cmd_move, "Maximize the video", None, None, autonomous=False) is False
+
+    moved_points = []
+    clicked_points = []
+    with monkeypatch.context() as m:
+        m.setattr(win, "move_point", lambda pt, valid: moved_points.append(pt) or "Pointer moved")
+        m.setattr(win, "click_point", lambda pt, valid, arrived, gesture: (arrived(pt), clicked_points.append((pt, gesture))) and "Click sent")
+        m.setattr(win, "window_at", lambda pt: (123, 45, "Chrome", "Player"))
+        m.setattr(desk.View, "check_pixels", lambda *a, **kw: None)
+
+        live = _openai_rig(
+            m, tmp_path,
+            screens=[v1, v2, v3],
+            replies=[
+                answer("move 700 400"),
+                answer("click 700 400"),
+                answer('done "Video is now playing in fullscreen"'),
+            ],
+        )
+        live.run("Maximize the playing video")
+        assert len(moved_points) == 1
+        assert len(clicked_points) == 1
+        assert "reports completion" in live.cmd.message
+
+    # Verify win.move_point nudges 3px when cursor is already within 2px of dest
+    glides = []
+    monkeypatch.setattr(win, "point_on_monitor", lambda x, y: True)
+    monkeypatch.setattr(win, "_default_input_desktop", lambda: True)
+    monkeypatch.setattr(win, "_ordinary_process", lambda pid: True)
+    monkeypatch.setattr(win, "window_at", lambda pt: (123, 45, "Chrome", "Player"))
+    monkeypatch.setattr(win, "cursor", lambda: (3200, 500))
+    monkeypatch.setattr(win, "_wait_free", lambda valid, timeout=.25: True)
+    monkeypatch.setattr(win, "glide", lambda pt, valid: glides.append(pt))
+    assert win.move_point((3200, 500), lambda: True) == "Pointer moved"
+    assert glides == [(3197, 500), (3200, 500)]
+
+
+def test_general_keyboard_resolution_blocks_dangerous_chords_and_gates_alt_f4():
+    # General single keys and safe combos work across all media/desktop apps
+    assert desk.resolve_keys(("f",)) == (ord("F"),)
+    assert desk.resolve_keys(("m",)) == (ord("M"),)
+    assert desk.resolve_keys(("j",)) == (ord("J"),)
+    assert desk.resolve_keys(("l",)) == (ord("L"),)
+    assert desk.resolve_keys(("f11",)) == (0x7A,)
+    assert desk.resolve_keys(("0",)) == (0x30,)
+    assert desk.resolve_keys(("option", "return")) == (0x12, 0x0D)
+    assert desk.resolve_keys(("cmd", "up")) == (0x5B, 0x26)
+    assert desk.resolve_keys(("mute",)) == (0xAD,)
+    assert desk.resolve_keys((",",)) == (0xBC,)
+    assert desk.resolve_keys((".",)) == (0xBE,)
+
+    # Dangerous OS chords are ALWAYS refused regardless of modifier order
+    for blocked in (
+        ("control", "option", "forwarddelete"),
+        ("option", "control", "delete"),
+        ("cmd", "l"),
+        ("cmd", "r"),
+        ("cmd", "x"),
+        ("control", "shift", "escape"),
+        ("control", "option", "f4"),
+    ):
+        assert desk.resolve_keys(blocked) is None
+
+    # Alt+F4 requires review unless goal explicitly asks to close/quit/exit
+    v = _desktop_view(1)
+    alt_f4 = tasks.parse_action(answer("press alt+f4"), v)
+    assert tasks.review_needed(alt_f4, "Maximize the video", None, None, autonomous=True) is True
+    assert tasks.review_needed(alt_f4, "Close this Notepad window", None, None, autonomous=True) is False
+    # Shift+Delete always requires review
+    shift_del = tasks.parse_action(answer("press shift+del"), v)
+    assert tasks.review_needed(shift_del, "Clean up text", None, None, autonomous=True) is True
+
+
+def test_visual_only_fullscreen_done_corroboration_drag_arrived_and_settle_transient_none(monkeypatch, tmp_path):
+    # 1. Visual-only completion succeeds after a verified visual/structural delta (no OCR text needed!)
+    v1 = _desktop_view(1, color="white", label="BrowserChrome")
+    v2 = _desktop_view(2, color="black", label="")
+    v2.prompt["controls"] = []
+    v2.prompt["open_windows"] = [
+        {"app": "Chrome", "title": "Movie", "screen": 2, "minimized": False,
+         "active": True, "maximized": False, "fullscreen": True},
+    ]
+    v2.prompt["active_window_state"] = "fullscreen"
+
+    sent_keys = []
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: sent_keys.append(keys))
+    monkeypatch.setattr(desk, "focused", lambda target: ("1", "button"))
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, v2],
+        replies=[answer("press f"), answer('done "Video fills screen 2"')],
+    )
+    live.run("Make the playing video fullscreen")
+    assert sent_keys == [(ord("F"),)]
+    assert "reports completion" in live.cmd.message
+
+    # 2. Zero-mutation done with uncorroborated text is STILL rejected
+    v_only = _desktop_view(1, color="white", label="Blank")
+    live2 = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v_only, v_only, v_only, v_only],
+        replies=[answer('done "Already fullscreen"')] * 4,
+    )
+    live2.run("Make the video fullscreen")
+    assert "Could not verify" in live2.cmd.message
+
+    # 3. drag() calls arrived(start) before mouse-down so hooks recognize synthetic drags
+    arrived_pts = []
+    with monkeypatch.context() as m:
+        m.setattr(win, "point_on_monitor", lambda x, y: True)
+        m.setattr(win, "glide", lambda pt, valid: None)
+        m.setattr(win, "cursor", lambda: v1.pixel(100, 100))
+        m.setattr(win, "_wait_free", lambda valid, timeout=.25: True)
+        m.setattr(win, "virtual_screen", lambda: (0, 0, 4480, 1440))
+        m.setattr(win, "_input", lambda *events: len(events))
+        m.setattr(desk.time, "sleep", lambda _: None)
+        m.setattr(v1, "check_pixels", lambda *a, **kw: None)
+        assert desk.drag(v1, {"x1": 100, "y1": 100, "x2": 200, "y2": 200}, lambda: True, arrived_pts.append) == "Drag sent"
+    assert arrived_pts == [v1.pixel(100, 100)]
+
+    # 4. _wait_free tolerates a freshly lifted key up to 250ms
+    calls = [0]
+    with monkeypatch.context() as m:
+        m.setattr(win, "_free", lambda: (calls.__setitem__(0, calls[0] + 1) or calls[0] >= 3))
+        m.setattr(win.time, "sleep", lambda _: None)
+        assert win._wait_free(lambda: True, timeout=0.25) is True
+    assert calls[0] == 3
+
+    # 5. _window_summary detects fullscreen (>=98% monitor area) and maximized geometry
+    fake_row = SimpleNamespace(
+        target=desktop.Target(900, 50, 1, "Chrome"),
+        title="Streaming Player",
+        display=SimpleNamespace(number=2),
+        minimized=False,
+    )
+    monitors = [{"number": 2, "primary": False, "rect": [2560, 0, 4480, 1080]}]
+    bounds_out = {}
+    with monkeypatch.context() as m:
+        m.setattr(win, "bounds", lambda t: (2560, 0, 4480, 1080))
+        m.setattr(desk, "_is_zoomed", lambda hwnd: True)
+        summary = desk._window_summary([fake_row], fake_row.target, view_box=(0, 0, 4480, 1440),
+                                       monitors=monitors, bounds_out=bounds_out)
+    assert summary[0]["fullscreen"] is True
+    assert summary[0]["maximized"] is True
+    assert bounds_out[(900, 50)] == (2560, 0, 4480, 1080)
+
+    # 6. Runner.settle() survives transient foreground() == None in full_desktop mode
+    fg_seq = iter([None, None, None, None, None, None, None, None, None, None])
+    fake_job = SimpleNamespace(
+        target=TARGET,
+        cancelled=threading.Event(),
+        delivered=(3000, 500),
+        changing_window=True,
+    )
+    fake_cmd = SimpleNamespace(
+        lock=threading.RLock(),
+        desktop=SimpleNamespace(foreground=lambda: next(fg_seq, None)),
+        assistant=SimpleNamespace(tasks=True, enabled=True, vision=True),
+        actions=True,
+        task_provider="openai",
+        task_model="gpt-6.1-terra",
+        effective_task_provider=lambda: "openai",
+        _current=lambda job: True,
+    )
+    runner = tasks.Runner(fake_cmd, fake_job, "Fullscreen video")
+    observed_after = []
+    runner.observe = lambda: observed_after.append(fake_job.target) or v2
+    with monkeypatch.context() as m:
+        m.setattr(fake_job.cancelled, "wait", lambda dt: False)
+        t_clock = [0.0]
+        def fake_mono():
+            t_clock[0] += 0.25
+            return t_clock[0]
+        m.setattr(tasks.time, "monotonic", fake_mono)
+        res = runner.settle(tasks.Command("press", {"keys": ["f"]}, "press f"), v1)
+    assert res is v2
+    assert observed_after == [v1.target]
+    assert fake_job.changing_window is False

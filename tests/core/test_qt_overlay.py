@@ -570,3 +570,129 @@ def test_restore_foreground_hwnd_falls_back_to_force_foreground(monkeypatch):
     assert _restore_foreground_hwnd(222) is True
     assert state["forced"] == [222]
     assert _restore_foreground_hwnd(999) is False
+
+
+def test_capture_foreground_hwnd_excludes_ctrlspeak_and_shell_falls_back_to_top_user_window():
+    import utils.command_panel as panel_mod
+
+    own_pid = 4242
+    # Mock window table: hwnd -> (pid, cls, visible, iconic, exstyle, title, cloaked, rect)
+    windows = {
+        10: (own_pid, "Qt6QWindowIcon", True, False, 0, "CtrlSpeak", False, (0, 0, 700, 80)),
+        20: (900, "Shell_TrayWnd", True, False, 0, "Taskbar", False, (0, 1400, 2560, 1440)),
+        21: (900, "Shell_SecondaryTrayWnd", True, False, 0, "", False, (2560, 1040, 4480, 1080)),
+        22: (900, "Progman", True, False, 0, "Program Manager", False, (0, 0, 2560, 1440)),
+        23: (900, "WorkerW", True, False, 0, "", False, (0, 0, 2560, 1440)),
+        30: (1500, "ToolClass", True, False, panel_mod._WS_EX_TOOLWINDOW, "Floating Tool", False, (10, 10, 200, 100)),
+        31: (1501, "ApplicationFrameWindow", True, False, 0, "Settings", True, (0, 0, 800, 600)),  # cloaked UWP
+        32: (1502, "Notepad", True, True, 0, "Minimized.txt", False, (0, 0, 600, 400)),  # iconic
+        33: (1503, "HelperClass", True, False, 0, "", False, (0, 0, 100, 100)),  # empty title
+        40: (2000, "Chrome_WidgetWin_1", True, False, 0, "YouTube - Google Chrome", False, (2560, 0, 4480, 1040)),
+    }
+    state = {"fg": 10}
+
+    def _raw(h):
+        return int(h.value if hasattr(h, "value") else h)
+
+    class FakeUser32:
+        def GetForegroundWindow(self):
+            return state["fg"]
+
+        def IsWindow(self, h):
+            return _raw(h) in windows
+
+        def IsWindowVisible(self, h):
+            return windows[_raw(h)][2]
+
+        def IsIconic(self, h):
+            return windows[_raw(h)][3]
+
+        def GetWindowThreadProcessId(self, h, pid_ptr):
+            pid_ptr._obj.value = windows[_raw(h)][0]
+            return 1
+
+        def GetClassNameW(self, h, buf, _n):
+            cls = windows[_raw(h)][1]
+            buf.value = cls
+            return len(cls)
+
+        def GetWindowLongW(self, h, _idx):
+            return windows[_raw(h)][4]
+
+        def GetWindowTextLengthW(self, h):
+            return len(windows[_raw(h)][5])
+
+        def GetWindowRect(self, h, rect_ptr):
+            l, t, r, b = windows[_raw(h)][7]
+            rect_ptr._obj.left, rect_ptr._obj.top, rect_ptr._obj.right, rect_ptr._obj.bottom = l, t, r, b
+            return 1
+
+    class FakeDwm:
+        def DwmGetWindowAttribute(self, h, _attr, flag_ptr, _size):
+            flag_ptr._obj.value = 1 if windows[_raw(h)][6] else 0
+            return 0
+
+    z_order = [10, 20, 21, 22, 23, 30, 31, 32, 33, 40]
+    u, d = FakeUser32(), FakeDwm()
+
+    # Foreground = CtrlSpeak's own PID -> falls back to topmost visible non-tool external window (Chrome=40).
+    assert panel_mod._capture_foreground_hwnd(own_pid=own_pid, user32=u, dwmapi=d, top_level_hwnds=z_order) == 40
+    # Foreground = taskbar / desktop shell classes -> falls back to Chrome=40.
+    for shell_hwnd in (20, 21, 22, 23):
+        state["fg"] = shell_hwnd
+        assert panel_mod._capture_foreground_hwnd(own_pid=own_pid, user32=u, dwmapi=d, top_level_hwnds=z_order) == 40
+    # Foreground = external Chrome window directly -> returned without fallback.
+    state["fg"] = 40
+    assert panel_mod._capture_foreground_hwnd(own_pid=own_pid, user32=u, dwmapi=d, top_level_hwnds=z_order) == 40
+    # Excluded HWND skipped cleanly.
+    assert panel_mod._capture_foreground_hwnd(exclude_hwnd=40, own_pid=own_pid, user32=u, dwmapi=d, top_level_hwnds=z_order) == 0
+
+
+def test_set_dock_focusable_reapplies_capture_exclusion_after_show_and_restores_fallback(qt_app, monkeypatch):
+    import utils.command_panel as panel_mod
+
+    fixture = dict(
+        number=20, assistant=True, enabled=True, key="f8", rect=None, visible=False,
+        phase="idle", title="Ready", message="", steps=[], seconds=0,
+        taskProvider="openai", taskModel="gpt-6.1-terra",
+        taskModels=["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
+        openaiTasksReady=True, tasks=True, runningTask=False, step=0, maxSteps=30,
+        handsFree=False, numbers=[], choices=[],
+    )
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture), approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None, key="f8", task_detail="", heard="",
+    )
+    events = []
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(30)
+        orig_show = panel.dock.show
+
+        def tracked_show():
+            events.append("show")
+            return orig_show()
+
+        monkeypatch.setattr(panel.dock, "show", tracked_show)
+        monkeypatch.setattr(panel_mod, "_exclude_from_capture", lambda win: events.append("exclude") or True)
+        # Simulate initially failing to capture prev_hwnd (0), then finding Chrome (404) on restore fallback.
+        captures = iter([0, 404])
+        restored = []
+        monkeypatch.setattr(panel_mod, "_capture_foreground_hwnd", lambda _ex=0: next(captures, 0))
+        monkeypatch.setattr(panel_mod, "_restore_foreground_hwnd", lambda hwnd: restored.append(hwnd) or True)
+
+        panel._set_dock_focusable(True)
+        # Ensure "exclude" ran AFTER "show" following setFlags(focusable=True).
+        last_show = max(i for i, e in enumerate(events) if e == "show")
+        assert "exclude" in events[last_show + 1:]
+
+        events.clear()
+        panel._set_dock_focusable(False, restore_prev=True)
+        last_show_off = max(i for i, e in enumerate(events) if e == "show")
+        assert "exclude" in events[last_show_off + 1:]
+        assert restored == [404]
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()

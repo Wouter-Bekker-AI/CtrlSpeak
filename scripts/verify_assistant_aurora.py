@@ -175,4 +175,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         os.environ.update(APPDATA=folder, LOCALAPPDATA=folder, CTRLSPEAK_BACKEND="api",
                           CTRLSPEAK_API_URL="http://127.0.0.1:9")
-        verify()
+        with patch("utils.credential_store.load_openai_api_key", lambda: None):
+            verify()

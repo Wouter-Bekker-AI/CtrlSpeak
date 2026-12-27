@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 
 
@@ -34,12 +35,12 @@ class Mapping:
 
 
 def normalize_absolute(x: float, y: float, left: int, top: int, width: int, height: int) -> tuple[int, int]:
-    """Virtual-screen pixel -> SendInput ABSOLUTE 0..65535 coordinates."""
+    """Virtual-screen pixel -> SendInput ABSOLUTE 0..65535 exact inverse of floor(dx * span / 65536)."""
 
     def axis(value: float, origin: int, span: int) -> int:
         if span <= 1:
             return 0
-        scaled = round((value - origin) * 65535 / (span - 1))
+        scaled = math.ceil((value - origin) * 65536 / span)
         return max(0, min(65535, int(scaled)))
 
     return axis(x, left, width), axis(y, top, height)

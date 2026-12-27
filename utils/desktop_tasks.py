@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import os
 import re
 import threading
 import time
@@ -10,6 +11,7 @@ from urllib.parse import urlsplit
 from utils import command_desktop, screen_vision, screen_windows as win, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
 from utils.freefall.commands import Command, NORM1000, PIXELS, _unquote, model_space, parse_all
+from utils.freefall.observation import diff_box
 from utils.screen_targets import Hit, Query
 from utils.window_intents import window_command
 
@@ -82,7 +84,7 @@ def parse_action(answer, view):
     parsed = parse_all(line, elements=view.table, width=image_size[0], height=image_size[1], space=space)
     cmd = parsed[0] if len(parsed) == 1 else None
     allowed = {
-        "open", "el_press", "el_focus", "el_type", "press", "click", "double", "point",
+        "open", "el_press", "el_focus", "el_type", "press", "move", "click", "double", "point",
         "scroll", "wait", "drag", "say", "done", "inspect", "type", "note",
     }
     if not isinstance(cmd, Command) or cmd.verb not in allowed:
@@ -92,7 +94,7 @@ def parse_action(answer, view):
         if not note_text or len(note_text) > MAX_NOTE_CHARS:
             raise Unavailable("Note text is missing or too long (max 400 characters).")
         cmd.args["text"] = note_text
-    if cmd.verb in ("click", "double", "drag", "inspect", "type") and not image_size[0]:
+    if cmd.verb in ("move", "click", "double", "drag", "inspect", "type") and not image_size[0]:
         raise Unavailable("A visual point needs a current image.")
     return cmd
 
@@ -104,13 +106,21 @@ def contains_words(goal, value):
 
 
 def review_needed(cmd, goal, hit, previous, *, autonomous=False):
+    if cmd.verb == "move":
+        return False
     if autonomous:
         if hit and hit.role != "tabitem":
             meta = " ".join((hit.name, hit.help, hit.automation))
             if AUTONOMOUS_RISK.search(meta):
                 return True
-        if cmd.verb == "press" and tuple(cmd.args["keys"]) == ("forwarddelete",):
-            return bool(AUTONOMOUS_RISK.search(goal))
+        if cmd.verb == "press":
+            combo = tuple(str(k).strip().lower() for k in cmd.args["keys"])
+            mods = set(combo[:-1])
+            primary = combo[-1] if combo else ""
+            if mods == {"option"} and primary == "f4":
+                return not bool(re.search(r"\b(close|quit|exit)\b", goal, re.I))
+            if primary == "forwarddelete":
+                return ("shift" in mods) or bool(AUTONOMOUS_RISK.search(goal))
         if cmd.verb in ("type", "el_type"):
             return bool(AUTONOMOUS_RISK.search(cmd.args.get("text", "")))
         return False
@@ -157,6 +167,8 @@ class Runner:
         self.verified_outcomes = []
         self.last_field = None
         self.last_changed = False
+        self.last_visual_delta = 0.0
+        self.last_structural_change = False
         self.mutations = 0
         self.seq = 0
         self.refreshes = 0
@@ -257,7 +269,9 @@ class Runner:
         # and never keep the exception active during a model call.
         app_low = (before.target.app.casefold() if before.target and getattr(before.target, "app", None) else "")
         is_browser = bool(before.target and before.target.app in win.BROWSER_APPS.values())
-        if self.autonomous and is_browser and cmd.verb in ("click", "double", "press"):
+        if cmd.verb == "move":
+            initial_wait = .24
+        elif self.autonomous and is_browser and cmd.verb in ("click", "double", "press"):
             initial_wait = .28
         elif self.autonomous and app_low in _FAST_LOCAL_APPS and cmd.verb != "open":
             initial_wait = .08
@@ -286,6 +300,16 @@ class Runner:
             if self.job.cancelled.wait(paint_wait) or not self.valid():
                 raise Unavailable("Task stopped.")
             current = self.c.desktop.foreground() or current
+        if not current and self.full_desktop:
+            # Fullscreen transitions (e.g. browser HTML5 fullscreen) can briefly leave
+            # GetForegroundWindow() empty while Windows recreates the presentation surface.
+            retry_until = time.monotonic() + .35
+            while not current and time.monotonic() < retry_until:
+                if self.job.cancelled.wait(.05) or not self.valid():
+                    raise Unavailable("Task stopped.")
+                current = self.c.desktop.foreground()
+            if not current:
+                current = before.target
         with self.c.lock:
             self.job.delivered = None
             self.job.changing_window = False
@@ -294,7 +318,7 @@ class Runner:
             self.job.target = current
         return self.observe()
 
-    def target(self, view, cmd):
+    def target(self, view, cmd, *, allow_lively=False):
         if cmd.verb.startswith("el_"):
             return view.hits[cmd.args["el"]]
         if cmd.verb in ("click", "double", "drag"):
@@ -302,7 +326,7 @@ class Runner:
                 view.check_pixels((cmd.args["x1"], cmd.args["y1"]), (cmd.args["x2"], cmd.args["y2"]))
                 x, y = view.pixel(cmd.args["x1"], cmd.args["y1"])
             else:
-                view.check_pixels((cmd.args["x"], cmd.args["y"]))
+                view.check_pixels((cmd.args["x"], cmd.args["y"]), allow_lively=allow_lively)
                 x, y = view.pixel(cmd.args["x"], cmd.args["y"])
             if view.scope == "window":
                 if not win.visible(view.target, (x, y)):
@@ -346,10 +370,24 @@ class Runner:
                 return f"Zoomed into monitor {num}"
             self.zoom_box = view.desktop_rect(cmd.args["x"], cmd.args["y"], cmd.args["w"], cmd.args["h"])
             return "Zoomed into requested region"
-        allow_cross_window = view.scope in ("desktop", "zoom") and cmd.verb in ("click", "double", "drag", "scroll", "window")
+        allow_cross_window = view.scope in ("desktop", "zoom") and cmd.verb in ("move", "click", "double", "drag", "scroll", "window")
         if cmd.verb not in ("open", "window") and not allow_cross_window and (not view.target or desk.BLOCKED.search(view.target.app)):
             raise Unavailable("Choose an ordinary app for this task.")
-        hit = self.target(view, cmd)
+        if cmd.verb == "move":
+            pt = view.pixel(cmd.args["x"], cmd.args["y"])
+            owner = win.window_at(pt)
+            if owner and (desk.BLOCKED.search(owner[2]) or desk.BLOCKED.search(owner[3])):
+                raise Unavailable("Protected password manager window. Cannot hover there.")
+            self.stage("aiming", "Hovering to reveal controls")
+            with win.glide_speed(.10 if self.autonomous else .24):
+                return win.move_point(pt, self.valid)
+        allow_lively = bool(
+            self.autonomous
+            and not answer["review"]
+            and cmd.verb in ("click", "double")
+            and view.scope in ("desktop", "zoom")
+        )
+        hit = self.target(view, cmd, allow_lively=allow_lively)
         if (answer["review"] or review_needed(cmd, self.goal, hit, self.last_field, autonomous=self.autonomous)):
             detail = cmd.raw + (" · " + hit.caption if hit else "")
             if len(detail) > 220:
@@ -380,7 +418,7 @@ class Runner:
             return result
         if cmd.verb == "press":
             combo = tuple(cmd.args["keys"])
-            keys = desk.KEYS.get(combo)
+            keys = desk.resolve_keys(combo)
             if not keys:
                 raise Unavailable("Unsupported shortcut. Task stopped.")
             if not self.autonomous or previous:
@@ -428,7 +466,7 @@ class Runner:
             if view.scope == "window" and not win.unchanged(hit):
                 raise win.StaleTarget("The drag target moved.")
             with win.glide_speed(.10 if self.autonomous else .24):
-                return desk.drag(view, cmd.args, self.valid)
+                return desk.drag(view, cmd.args, self.valid, self.arrived)
         gesture = "click"
         if cmd.verb == "double" or cmd.args.get("count") == 2:
             gesture = "double click"
@@ -455,11 +493,52 @@ class Runner:
                     )
                 self.c._finish(self.job, status)
 
+    @staticmethod
+    def _structural_outcomes(before, after):
+        outcomes = []
+        before_wins = {
+            (r.get("app"), r.get("screen"), r.get("title")): r
+            for r in (before.prompt.get("open_windows") or ())
+            if isinstance(r, dict)
+        }
+        after_wins = list(after.prompt.get("open_windows") or ())
+        for row in after_wins:
+            if not isinstance(row, dict):
+                continue
+            key = (row.get("app"), row.get("screen"), row.get("title"))
+            prev = before_wins.get(key)
+            if prev is None:
+                # Match by (app, screen) when title changes on fullscreen/navigation.
+                prev = next(
+                    (r for r in (before.prompt.get("open_windows") or ())
+                     if isinstance(r, dict) and r.get("app") == row.get("app") and r.get("screen") == row.get("screen")),
+                    None,
+                )
+            app_name = row.get("app", "")
+            screen_num = row.get("screen", "")
+            if row.get("fullscreen") and not (prev and prev.get("fullscreen")):
+                outcomes.append(f"Fullscreen active on screen {screen_num} ({app_name})")
+            elif not row.get("fullscreen") and (prev and prev.get("fullscreen")):
+                outcomes.append(f"Exited fullscreen on screen {screen_num} ({app_name})")
+            if row.get("maximized") and not (prev and prev.get("maximized")):
+                outcomes.append(f"Window maximized on screen {screen_num} ({app_name})")
+        if after.target and not desk.same(before.target, after.target):
+            outcomes.append(f"Active window switched to {after.target.app}")
+        if (before.target_bounds and after.target_bounds
+                and before.target_bounds != after.target_bounds
+                and desk.same(before.target, after.target)):
+            outcomes.append(f"Window geometry updated for {after.target.app}")
+        return outcomes
+
     def run(self):
         job = self.job
         with self.c.lock:
             if not self.valid():
                 raise Unavailable("Enable autonomous tasks first.")
+            if self.full_desktop and (job.target is None or getattr(job.target, "pid", None) == os.getpid()):
+                live_fg = self.c.desktop.foreground()
+                if live_fg and getattr(live_fg, "pid", None) != os.getpid():
+                    job.target = live_fg
             job.task = self
             job.intent = Intent("desktop task")
             job.route += " · " + self.route
@@ -498,8 +577,16 @@ class Runner:
                 continue
             if cmd.verb == "done":
                 evidence = cmd.args["text"].strip()
-                if ((self.mutations and not self.last_changed)
-                        or not current.corroborates(evidence, verified_outcomes=self.verified_outcomes)):
+                strict_ok = current.corroborates(evidence, verified_outcomes=self.verified_outcomes)
+                visual_only_ok = bool(
+                    not strict_ok
+                    and self.autonomous
+                    and self.mutations > 0
+                    and self.last_changed
+                    and evidence
+                    and (self.last_structural_change or self.last_visual_delta >= 0.015)
+                )
+                if (self.mutations and not self.last_changed) or not (strict_ok or visual_only_ok):
                     if self.autonomous and self.recoveries < 3 and self.valid() and turn < LIMIT:
                         self.recoveries += 1
                         self.ocr = True
@@ -597,7 +684,7 @@ class Runner:
                                          screen_changed=False))
                 current = after
                 continue
-            if cmd.verb not in ("wait", "inspect"):
+            if cmd.verb not in ("wait", "inspect", "move"):
                 self.mutations += 1
             if result.startswith("Verified · "):
                 self.verified_outcomes.append(result)
@@ -611,11 +698,22 @@ class Runner:
             changed = current.changed(after)
             if (self.autonomous and not changed and not result.startswith("Verified · ")
                     and not result.startswith("Shortcut sent · Clipboard")
-                    and cmd.verb not in ("wait", "inspect", "note") and self.valid()):
+                    and cmd.verb not in ("wait", "inspect", "note", "move") and self.valid()):
                 # One bounded late-settle re-observe for async page/app rendering.
                 if not self.job.cancelled.wait(.30) and self.valid():
                     after = self.observe()
                     changed = current.changed(after)
+            structural = self._structural_outcomes(current, after)
+            if structural:
+                self.verified_outcomes.extend(structural)
+            self.last_structural_change = bool(structural)
+            if (current.image is not None and after.image is not None
+                    and current.image.size == after.image.size):
+                self.last_visual_delta = diff_box(current.image, after.image, threshold=18)[0]
+            else:
+                self.last_visual_delta = 1.0 if structural else 0.0
+            if structural and not changed:
+                changed = True
             if changed or result.startswith("Verified · "):
                 self.recent.clear()
                 self.recent_points.clear()

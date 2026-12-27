@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from utils.command_intents import Unavailable, normalized
 
@@ -235,9 +236,15 @@ def _send(keys, valid):
               [_keyboard_event(vk=k, code=scan, flags=flags | KEYEVENTF_KEYUP)
                for k, scan, flags in reversed(key_specs)])
     packet = (INPUT * len(events))(*events)
-    if (any(u.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 91, 92))
-            or not valid()):
-        raise Unavailable("Input changed. No shortcut sent.")
+    deadline = time.monotonic() + 0.25
+    while True:
+        if not valid():
+            raise Unavailable("Input changed. No shortcut sent.")
+        if not any(u.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 91, 92)):
+            break
+        if time.monotonic() >= deadline:
+            raise Unavailable("Input changed. No shortcut sent.")
+        time.sleep(0.01)
     sent = _send_input(len(events), packet, ctypes.sizeof(INPUT))
     if sent != len(events):
         if sent:

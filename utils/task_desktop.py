@@ -103,6 +103,99 @@ KEYS = {("return",): (13,), ("shift", "return"): (16, 13), ("option", "return"):
         ("option", "d"): (18, 68), ("option", "n"): (18, 78), ("option", "s"): (18, 83),
         ("option", "left"): (18, 37), ("option", "right"): (18, 39),
         ("k",): (75,), ("/",): (191,)}
+
+_MODIFIER_VKS = {
+    "control": 0x11,
+    "rightcontrol": 0x11,
+    "shift": 0x10,
+    "rightshift": 0x10,
+    "option": 0x12,
+    "rightoption": 0x12,
+    "cmd": 0x5B,
+    "rightcmd": 0x5C,
+}
+_MODIFIER_CANON = {
+    "control": "control",
+    "rightcontrol": "control",
+    "shift": "shift",
+    "rightshift": "shift",
+    "option": "option",
+    "rightoption": "option",
+    "cmd": "cmd",
+    "rightcmd": "cmd",
+}
+_PRIMARY_VKS = {
+    **{chr(c): ord(chr(c).upper()) for c in range(ord("a"), ord("z") + 1)},
+    **{str(d): 0x30 + d for d in range(10)},
+    **{f"f{n}": 0x70 + n - 1 for n in range(1, 13)},
+    "return": 0x0D,
+    "tab": 0x09,
+    "space": 0x20,
+    "escape": 0x1B,
+    "delete": 0x08,
+    "forwarddelete": 0x2E,
+    "insert": 0x2D,
+    "home": 0x24,
+    "end": 0x23,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+    "left": 0x25,
+    "up": 0x26,
+    "right": 0x27,
+    "down": 0x28,
+    "capslock": 0x14,
+    "volumeup": 0xAF,
+    "volumedown": 0xAE,
+    "mute": 0xAD,
+    "-": 0xBD,
+    "=": 0xBB,
+    "+": 0xBB,
+    "[": 0xDB,
+    "]": 0xDD,
+    "\\": 0xDC,
+    ";": 0xBA,
+    "'": 0xDE,
+    ",": 0xBC,
+    ".": 0xBE,
+    "/": 0xBF,
+    "`": 0xC0,
+}
+
+
+def resolve_keys(combo):
+    """Resolve any safe general Freefall key combo to Windows virtual key codes."""
+    if not combo:
+        return None
+    normalized_combo = tuple(str(k).strip().lower() for k in combo)
+    if normalized_combo in KEYS:
+        return KEYS[normalized_combo]
+    if normalized_combo in (("cmd",), ("rightcmd",)):
+        return (_MODIFIER_VKS[normalized_combo[0]],)
+    mods = normalized_combo[:-1]
+    primary = normalized_combo[-1]
+    if len(mods) > 3 or primary not in _PRIMARY_VKS:
+        return None
+    seen_mods = set()
+    vks = []
+    for mod in mods:
+        if mod not in _MODIFIER_VKS:
+            return None
+        canon = _MODIFIER_CANON[mod]
+        if canon in seen_mods:
+            return None
+        seen_mods.add(canon)
+        vks.append(_MODIFIER_VKS[mod])
+    # Hard-block dangerous OS-level shortcuts regardless of modifier order.
+    if {"control", "option"} <= seen_mods and primary in ("delete", "forwarddelete"):
+        return None
+    if seen_mods == {"cmd"} and primary in ("l", "r", "x"):
+        return None
+    if seen_mods == {"control", "shift"} and primary == "escape":
+        return None
+    if {"control", "option"} <= seen_mods and primary in {f"f{n}" for n in range(1, 13)}:
+        return None
+    vks.append(_PRIMARY_VKS[primary])
+    return tuple(vks)
 _FAST_PASTE_APPS = frozenset({"Notepad", "Visual Studio Code", "Word", "Chrome", "Edge", "Firefox", "Brave"})
 _START_APPS_LOCK = threading.Lock()
 _START_APPS_CACHE: list[dict] | None = None
@@ -139,6 +232,7 @@ class View:
     raw_image: object = None
     raw_bounds: tuple = ()
     target_bounds: tuple = ()
+    window_bounds: dict | None = None
 
     def changed(self, other):
         if not same(self.target, other.target) or self.prompt["controls"] != other.prompt["controls"]:
@@ -168,8 +262,18 @@ class View:
         labels.extend(el["label"] for el in self.prompt["controls"]
                       if el["role"] != "tabitem" or el.get("selected_or_on") is not False)
         for row in self.prompt.get("open_windows") or ():
-            labels.append(str(row.get("app", "")))
+            app_name = str(row.get("app", ""))
+            labels.append(app_name)
             labels.append(str(row.get("title", "")))
+            if row.get("fullscreen"):
+                labels.append(f"fullscreen full screen {app_name} screen {row.get('screen', '')}")
+            if row.get("maximized"):
+                labels.append(f"maximized {app_name} screen {row.get('screen', '')}")
+        state = self.prompt.get("active_window_state")
+        if state == "fullscreen":
+            labels.append("fullscreen full screen")
+        elif state == "maximized":
+            labels.append("maximized")
         def contains(label):
             return " " + needle + " " in " " + words(label) + " "
         if any(map(contains, labels)):
@@ -193,7 +297,25 @@ class View:
                     pass
         return False
 
-    def check_pixels(self, *points):
+    def _same_window_and_bounds(self, px, py):
+        owner = win.window_at((px, py))
+        if not owner:
+            return False
+        hwnd, pid, app_name, title = owner
+        if BLOCKED.search(app_name) or BLOCKED.search(title):
+            return False
+        if self.window_bounds:
+            prior_box = self.window_bounds.get((hwnd, pid))
+            if prior_box is None:
+                return False
+            try:
+                now_box = win.bounds(command_desktop.Target(hwnd, pid, 0, app_name))
+            except Unavailable:
+                return False
+            return now_box == prior_box
+        return bool(self.target and (hwnd, pid) == (self.target.hwnd, self.target.pid))
+
+    def check_pixels(self, *points, allow_lively=False):
         """Compare each intended contact point with the frame the planner saw."""
         if not self.prompt.get("image_size") or self.image is None:
             raise win.StaleTarget("The visual target changed.")
@@ -221,6 +343,20 @@ class View:
                 if after.size != before.size:
                     raise win.StaleTarget("Window size changed.")
                 if diff_score(thumbnail(before), thumbnail(after)) > 18:
+                    # Distinguish continuously animating media (video/stream/canvas)
+                    # from a static popup or window replacement (OpenSky guard pattern).
+                    if allow_lively and self._same_window_and_bounds(px, py):
+                        t0 = thumbnail(after)
+                        time.sleep(.075)
+                        live1 = screen_vision.capture(pbox)
+                        if live1.size == before.size:
+                            t1 = thumbnail(live1)
+                            time.sleep(.075)
+                            live2 = screen_vision.capture(pbox)
+                            if live2.size == before.size:
+                                t2 = thumbnail(live2)
+                                if diff_score(t0, t1) > 3.0 and diff_score(t1, t2) > 3.0:
+                                    continue
                     raise win.StaleTarget("The visual target changed.")
             return
         current = screen_vision.capture(self.bounds)
@@ -334,7 +470,36 @@ def _grid_rect(box, view_box):
     ]
 
 
-def _window_summary(apps, target, view_box=None):
+def _is_zoomed(hwnd):
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.user32.IsZoomed(int(hwnd)))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def _covers_monitor(box, monitors):
+    if not box or len(box) != 4 or not monitors:
+        return False
+    l, t, r, b = box
+    w_area = max(0, r - l) * max(0, b - t)
+    if w_area <= 0:
+        return False
+    for mon in monitors:
+        rect = mon.get("rect")
+        if not rect or len(rect) != 4:
+            continue
+        ml, mt, mr, mb = rect
+        m_area = max(1, (mr - ml) * (mb - mt))
+        ix = max(0, min(r, mr) - max(l, ml))
+        iy = max(0, min(b, mb) - max(t, mt))
+        if (ix * iy) / m_area >= 0.98:
+            return True
+    return False
+
+
+def _window_summary(apps, target, view_box=None, *, monitors=None, bounds_out=None):
     rows = []
     for row in apps[:24]:
         app = row.target.app
@@ -348,7 +513,12 @@ def _window_summary(apps, target, view_box=None):
         )
         if view_box and not row.minimized and not BLOCKED.search(app):
             try:
-                entry["grid"] = _grid_rect(win.bounds(row.target), view_box)
+                box = win.bounds(row.target)
+                entry["grid"] = _grid_rect(box, view_box)
+                entry["maximized"] = _is_zoomed(row.target.hwnd)
+                entry["fullscreen"] = _covers_monitor(box, monitors or ())
+                if bounds_out is not None:
+                    bounds_out[(row.target.hwnd, row.target.pid)] = box
             except Unavailable:
                 pass
         rows.append(entry)
@@ -404,11 +574,21 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
                 cx, cy = hit.center
                 if vl <= cx < vr and vt <= cy < vb:
                     item["grid"] = [round(1000 * (cx - vl) / vw), round(1000 * (cy - vt) / vh)]
+        monitors = _monitor_metadata(desktop_box)
+        window_bounds = {}
+        open_windows = _window_summary(apps, target, view_box=desktop_box, monitors=monitors, bounds_out=window_bounds)
+        active_row = next((r for r in open_windows if r.get("active")), None)
+        active_state = (
+            "fullscreen" if active_row and active_row.get("fullscreen")
+            else "maximized" if active_row and active_row.get("maximized")
+            else "normal"
+        )
         prompt = dict(
             app=active_app,
+            active_window_state=active_state,
             open_apps=names,
-            open_windows=_window_summary(apps, target, view_box=desktop_box),
-            monitors=_monitor_metadata(desktop_box),
+            open_windows=open_windows,
+            monitors=monitors,
             controls=lines,
             image_size=list(image.size),
             zoomed=(scope == "zoom"),
@@ -425,7 +605,8 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
             except Unavailable:
                 pass
         return View(target, view_box, table, hits, prompt, image, tuple(apps),
-                    scope=scope, raw_image=raw_image, raw_bounds=desktop_box, target_bounds=target_bounds)
+                    scope=scope, raw_image=raw_image, raw_bounds=desktop_box, target_bounds=target_bounds,
+                    window_bounds=window_bounds)
 
     if not target or BLOCKED.search(target.app):
         table, _, _ = table_for(sequence, (0, 0, 1, 1), [], goal)
@@ -885,7 +1066,7 @@ def type_focused(text, valid, arrived):
     return "Text sent to focused field"
 
 
-def drag(view, args, valid):
+def drag(view, args, valid, arrived=None):
     start = view.pixel(args["x1"], args["y1"])
     end = view.pixel(args["x2"], args["y2"])
     if view.scope == "window":
@@ -896,8 +1077,10 @@ def drag(view, args, valid):
             raise Unavailable("Drag point is outside connected monitors.")
     view.check_pixels((args["x1"], args["y1"]), (args["x2"], args["y2"]))
     win.glide(start, valid)
-    if not valid() or not win._near(win.cursor(), start, 1) or not win._free():
+    if not valid() or not win._near(win.cursor(), start, 2) or not win._wait_free(valid):
         raise Unavailable("Drag interrupted.")
+    if arrived is not None:
+        arrived(start)
     if win._input((2, 0, 0)) != 1:
         raise Unavailable("Windows declined the drag.")
     try:

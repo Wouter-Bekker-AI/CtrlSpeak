@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 
 from PySide6.QtCore import QMetaObject, QRect, Qt, QTimer, QUrl
@@ -13,6 +14,17 @@ from utils.config_paths import get_app_base_dir
 WORKING_PHASES = frozenset({"listening", "recognizing", "checking", "aiming", "running", "review", "verify", "choose"})
 HIDE_DOCK_PHASES = frozenset({"choose", "review", "aiming", "verify"})
 WDA_EXCLUDEFROMCAPTURE = 0x11
+_IGNORED_FOREGROUND_CLASSES = frozenset({
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Progman",
+    "WorkerW",
+    "NotifyIconOverflowWindow",
+})
+_GWL_EXSTYLE = -20
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_NOACTIVATE = 0x08000000
+_DWMWA_CLOAKED = 14
 
 
 def _exclude_from_capture(window):
@@ -83,12 +95,115 @@ def _dock_flags(*, focusable=False):
     return flags
 
 
-def _capture_foreground_hwnd(exclude_hwnd=0):
-    if sys.platform != "win32":
+def _win32_handle(hwnd):
+    if sys.platform == "win32":
+        from ctypes import wintypes as w
+        return w.HWND(int(hwnd))
+    return int(hwnd)
+
+
+def _hwnd_pid(user32, hwnd):
+    pid = ctypes.c_ulong(0)
+    user32.GetWindowThreadProcessId(_win32_handle(hwnd), ctypes.byref(pid))
+    return int(pid.value)
+
+
+def _hwnd_class(user32, hwnd):
+    buf = ctypes.create_unicode_buffer(128)
+    length = int(user32.GetClassNameW(_win32_handle(hwnd), buf, len(buf)) or 0)
+    return buf.value[:length] if length > 0 else buf.value
+
+
+def _hwnd_cloaked(dwmapi, hwnd):
+    if dwmapi is None:
+        return False
+    try:
+        flag = ctypes.c_ulong(0)
+        hr = dwmapi.DwmGetWindowAttribute(_win32_handle(hwnd), _DWMWA_CLOAKED, ctypes.byref(flag), ctypes.sizeof(flag))
+        return hr == 0 and bool(flag.value)
+    except Exception:
+        return False
+
+
+def _hwnd_has_area(user32, hwnd):
+    if not hasattr(user32, "GetWindowRect"):
+        return True
+    try:
+        class _Rect(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+        rect = _Rect()
+        if not user32.GetWindowRect(_win32_handle(hwnd), ctypes.byref(rect)):
+            return False
+        return rect.right > rect.left and rect.bottom > rect.top
+    except Exception:
+        return True
+
+
+def _iter_top_level_hwnds(user32):
+    found = []
+    if sys.platform != "win32" or not hasattr(ctypes, "WINFUNCTYPE"):
+        return found
+    from ctypes import wintypes as w
+
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def collect(hwnd, _):
+        if hwnd:
+            found.append(int(hwnd))
+        return True
+
+    user32.EnumWindows(collect, 0)
+    return found
+
+
+def _is_valid_foreground_target(user32, dwmapi, hwnd, *, exclude_hwnd, own_pid, require_non_tool=False):
+    hwnd_int = int(hwnd or 0)
+    if not hwnd_int or hwnd_int == int(exclude_hwnd or 0):
+        return False
+    handle = _win32_handle(hwnd_int)
+    if hasattr(user32, "IsWindow") and not user32.IsWindow(handle):
+        return False
+    if hasattr(user32, "IsWindowVisible") and not user32.IsWindowVisible(handle):
+        return False
+    if hasattr(user32, "IsIconic") and user32.IsIconic(handle):
+        return False
+    pid = _hwnd_pid(user32, hwnd_int)
+    if not pid or pid == own_pid:
+        return False
+    if _hwnd_class(user32, hwnd_int) in _IGNORED_FOREGROUND_CLASSES:
+        return False
+    if require_non_tool:
+        if hasattr(user32, "GetWindowLongW"):
+            exstyle = int(user32.GetWindowLongW(handle, _GWL_EXSTYLE) or 0)
+            if exstyle & (_WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE):
+                return False
+        if hasattr(user32, "GetWindowTextLengthW") and int(user32.GetWindowTextLengthW(handle) or 0) <= 0:
+            return False
+        if _hwnd_cloaked(dwmapi, hwnd_int):
+            return False
+        if not _hwnd_has_area(user32, hwnd_int):
+            return False
+    return True
+
+
+def _capture_foreground_hwnd(exclude_hwnd=0, *, own_pid=None, user32=None, dwmapi=None, top_level_hwnds=None):
+    """Capture the active external user window HWND, excluding CtrlSpeak and desktop/taskbar shells."""
+    if user32 is None and sys.platform != "win32":
         return 0
     try:
-        hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
-        return hwnd if hwnd and hwnd != int(exclude_hwnd or 0) else 0
+        u = user32 if user32 is not None else ctypes.windll.user32
+        d = dwmapi
+        if d is None and user32 is None:
+            d = getattr(ctypes.windll, "dwmapi", None)
+        my_pid = os.getpid() if own_pid is None else int(own_pid)
+        fg = int(u.GetForegroundWindow() or 0)
+        if _is_valid_foreground_target(u, d, fg, exclude_hwnd=exclude_hwnd, own_pid=my_pid, require_non_tool=False):
+            return fg
+        candidates = top_level_hwnds if top_level_hwnds is not None else _iter_top_level_hwnds(u)
+        for hwnd in candidates:
+            if _is_valid_foreground_target(u, d, hwnd, exclude_hwnd=exclude_hwnd, own_pid=my_pid, require_non_tool=True):
+                return int(hwnd)
+        return 0
     except Exception:
         return 0
 
@@ -310,6 +425,7 @@ class CommandPanel:
                 root.setProperty("inputActive", True)
                 self._reposition_dock(prefer_cursor=True)
                 self.dock.show()
+                _exclude_from_capture(self.dock)
                 self.dock.raise_()
             self.dock.requestActivate()
             QMetaObject.invokeMethod(root, "focusInput")
@@ -325,13 +441,17 @@ class CommandPanel:
             _exclude_from_capture(self.dock)
             if should_show:
                 self.dock.show()
+                _exclude_from_capture(self.dock)
                 self._reposition_dock()
             else:
                 self.dock.hide()
                 self._set_commands_attr("dock_rect", None)
-        if restore_prev and self._prev_hwnd:
+        if restore_prev:
             prev, self._prev_hwnd = self._prev_hwnd, 0
-            _restore_foreground_hwnd(prev)
+            if not prev or not _restore_foreground_hwnd(prev):
+                fallback = _capture_foreground_hwnd(self._dock_win_id())
+                if fallback and fallback != prev:
+                    _restore_foreground_hwnd(fallback)
 
     def _activate_dock_input(self):
         self._set_dock_focusable(True)
@@ -461,6 +581,7 @@ class CommandPanel:
         else:
             self._reposition_dock()
             self.dock.show()
+            _exclude_from_capture(self.dock)
             self._reposition_dock()
         if info["phase"] == "aiming" and info["visible"]:
             self.ripple.stop()
@@ -468,6 +589,7 @@ class CommandPanel:
             self.pointer.rootObject().setProperty("landed", False)
             _exclude_from_capture(self.pointer)
             self.pointer.show()
+            _exclude_from_capture(self.pointer)
             self.tracker.start()
         elif info["phase"] == "checking" and info.get("runningTask"):
             self.tracker.stop()

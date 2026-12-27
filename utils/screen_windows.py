@@ -436,6 +436,20 @@ def _free():
     return not any(ctypes.windll.user32.GetAsyncKeyState(k) & 0x8000 for k in (1,2,4,16,17,18,91,92))
 
 
+def _wait_free(valid, timeout=.25):
+    """Allow a freshly lifted hotkey (e.g. Ctrl+Space or Enter) up to 250 ms to release."""
+    if _free():
+        return True
+    until = time.monotonic() + max(0.0, float(timeout))
+    while valid():
+        if _free():
+            return True
+        if time.monotonic() >= until:
+            return False
+        time.sleep(.01)
+    return False
+
+
 def _near(a, b, margin):
     return max(abs(a[0]-b[0]), abs(a[1]-b[1])) <= margin
 
@@ -445,9 +459,9 @@ def _wait_for_motion(origin, expected, valid):
     until = time.monotonic() + .09
     while True:
         actual = cursor()
-        if _near(expected, actual, 1):
+        if _near(expected, actual, 2):
             return
-        if not _near(origin, actual, 2):
+        if not _near(origin, actual, 3):
             raise Unavailable("Pointer moved during the request.")
         if not valid() or time.monotonic() >= until:
             raise Unavailable("Windows did not finish moving the pointer.")
@@ -456,6 +470,8 @@ def _wait_for_motion(origin, expected, valid):
 
 def glide(end, valid):
     """Move the real pointer. The click-through companion follows on Qt's UI thread."""
+    if not _wait_free(valid):
+        raise Unavailable("Release the mouse buttons and modifier keys.")
     start = cursor()
     screen = virtual_screen()
     prev = start
@@ -595,7 +611,7 @@ def dispatch(hit, valid, arrived, gesture="click"):
     if not valid() or not unchanged(hit):
         raise StaleTarget("The target changed. Try again.")
     protect(window)
-    if not (_free() and _near(cursor(), dest, 1) and visible(window, cursor()) and valid()):
+    if not (_wait_free(valid) and _near(cursor(), dest, 2) and visible(window, cursor()) and valid()):
         raise Unavailable("Pointer or target changed.")
     arrived(dest)
     if not valid():
@@ -632,7 +648,7 @@ def click_point(point, valid, arrived, gesture="click"):
     if not valid():
         raise Unavailable("Cancelled.")
     glide(dest, valid)
-    if not (_free() and _near(cursor(), dest, 1) and point_on_monitor(*cursor()) and valid()):
+    if not (_wait_free(valid) and _near(cursor(), dest, 2) and point_on_monitor(*cursor()) and valid()):
         raise Unavailable("Pointer or target changed.")
     arrived(dest)
     if not valid():
@@ -647,6 +663,31 @@ def click_point(point, valid, arrived, gesture="click"):
     return gesture.capitalize() + " sent"
 
 
+def move_point(point, valid):
+    """Move and park the pointer at a desktop coordinate to reveal hover UI."""
+    dest = (int(point[0]), int(point[1]))
+    if not point_on_monitor(*dest):
+        raise Unavailable("Point is outside every connected monitor.")
+    if sys.platform == "win32":
+        if not _default_input_desktop():
+            raise Unavailable("Protected desktop. No action taken.")
+        owner = window_at(dest)
+        if owner and not _ordinary_process(owner[1]):
+            raise Unavailable("Cannot hover over an elevated or protected window.")
+    if not valid():
+        raise Unavailable("Cancelled.")
+    # If already within 2 px of dest, nudge 3 px first so HTML5/Chrome fires WM_MOUSEMOVE
+    # and wakes auto-hidden video control bars or hover menus.
+    if _near(cursor(), dest, 2):
+        nudge = (dest[0] - 3, dest[1]) if point_on_monitor(dest[0] - 3, dest[1]) else (dest[0] + 3, dest[1])
+        if point_on_monitor(*nudge):
+            glide(nudge, valid)
+    glide(dest, valid)
+    if not (_wait_free(valid) and _near(cursor(), dest, 2) and point_on_monitor(*cursor()) and valid()):
+        raise Unavailable("Pointer or target changed.")
+    return "Pointer moved"
+
+
 def scroll(window, action, valid, arrived, *, point=None, ticks=3, verify=True):
     from utils.windows_input import INPUT, MOUSEINPUT, _send_input
     left, top, right, bottom = bounds(window)
@@ -658,7 +699,7 @@ def scroll(window, action, valid, arrived, *, point=None, ticks=3, verify=True):
         # Allow Chrome/Chromium hover tracking to settle so wheel ticks aren't double-counted.
         time.sleep(.06)
     protect(window)
-    if not (_free() and _near(cursor(), dest, 1) and visible(window, cursor()) and valid()):
+    if not (_wait_free(valid) and _near(cursor(), dest, 2) and visible(window, cursor()) and valid()):
         raise Unavailable("Scroll interrupted.")
     from utils.screen_vision import capture
     from utils.opensky.outcome import scroll_moved

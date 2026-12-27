@@ -668,3 +668,69 @@ def test_monitor_aborts_once_if_keyboard_observer_dies(build_controller, monkeyp
     assert not controller.mouse_ready
     assert len(host.notifications) == 1
     assert "keyboard observer disconnected" in host.notifications[0]
+
+
+def test_win32_mouse_event_filter_blocks_injected_and_allows_physical(build_controller, monkeypatch):
+    assert integration._win32_mouse_event_filter(0x0201, SimpleNamespace(flags=0)) is True
+    assert integration._win32_mouse_event_filter(0x0201, SimpleNamespace(flags=0x00000001)) is False
+    assert integration._win32_mouse_event_filter(0x0201, SimpleNamespace(flags=0x00000002)) is False
+    assert integration._win32_mouse_event_filter(0x020A, SimpleNamespace(flags=0x00000003)) is False
+    assert integration._win32_mouse_event_filter(0x020A, SimpleNamespace(flags=0x00000010)) is True
+
+    captured = {}
+
+    class StubMouseListener:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def start(self):
+            captured["started"] = True
+
+    import sys as _sys
+    import types as _types
+    monkeypatch.setattr(integration.sys, "platform", "win32")
+    monkeypatch.setitem(_sys.modules, "pynput", _types.SimpleNamespace(mouse=_types.SimpleNamespace(Listener=StubMouseListener)))
+    controller, _host, _clock = build_controller()
+    controller._start_mouse()
+    assert captured.get("started") is True
+    assert captured.get("win32_event_filter") is integration._win32_mouse_event_filter
+
+
+def test_injected_clicks_and_autonomous_scrolls_do_not_self_cancel_while_physical_input_cancels(build_controller):
+    controller, host, _clock = build_controller()
+    mouse_calls = []
+    cancels = []
+    job = SimpleNamespace(
+        delivered=(3200, 540),
+        intent=SimpleNamespace(action="desktop task"),
+        task=object(),
+    )
+    host.commands = SimpleNamespace(
+        enabled=True,
+        request=job,
+        busy=lambda: True,
+        mouse=lambda x, y, left: mouse_calls.append((x, y, left)),
+        cancel=lambda: cancels.append(True),
+        conversation_card=lambda: None,
+    )
+    controller.commands = host.commands
+
+    # Injected SendInput click or scroll must never self-cancel.
+    controller._click(3200, 540, SimpleNamespace(name="left"), True, True)
+    controller._scroll(3200, 540, 0, -3, True)
+    assert not mouse_calls and not cancels
+
+    # Expected autonomous task scroll at job.delivered does not self-cancel (e.g. X11 / synthetic delivery).
+    controller._scroll(3201, 539, 0, -3)
+    assert not cancels
+
+    # Physical scroll elsewhere or when no task scroll is delivered cancels immediately.
+    controller._scroll(800, 400, 0, -3, False)
+    assert len(cancels) == 1
+    job.delivered = None
+    controller._scroll(3200, 540, 0, -3, False)
+    assert len(cancels) == 2
+
+    # Physical click still routes to commands.mouse() immediately.
+    controller._click(800, 400, SimpleNamespace(name="left"), True, False)
+    assert mouse_calls == [(800, 400, True)]

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import threading
 import time
@@ -172,7 +173,7 @@ class Commands:
         return ready
 
     def effective_task_provider(self, *, force: bool = False) -> str:
-        """Resolve configured provider; Auto ('') prefers explicit Helium/Gemini, then OpenAI."""
+        """Resolve configured provider; Auto ('') prefers OpenAI Vision first, then Helium, then Gemini."""
         chosen = self.task_provider or ""
         if chosen == "openai":
             return "openai" if self.openai_tasks_ready(force=force) else ""
@@ -180,12 +181,12 @@ class Commands:
             return "helium" if self.planner else ""
         if chosen == "gemini":
             return "gemini" if self.decision.enabled else ""
+        if self.openai_tasks_ready(force=force):
+            return "openai"
         if self.planner:
             return "helium"
         if self.decision.enabled:
             return "gemini"
-        if self.openai_tasks_ready(force=force):
-            return "openai"
         return ""
 
     def _provider_ready(self, provider: str | None = None, *, force: bool = False) -> bool:
@@ -554,10 +555,33 @@ class Commands:
                     (live.hwnd, live.pid) == (target.hwnd, target.pid))
 
     def _current(self, job):
+        task = getattr(job, "task", None)
+        own_pid = os.getpid()
+        if job.changing_window:
+            same_focus = True
+        elif task and getattr(task, "full_desktop", False):
+            # In autonomous full-desktop mode, rely on explicit takeover hooks
+            # (Esc, physical keyboard/mouse, job.cancelled) and per-action guards
+            # rather than aborting when Agent Bar hands focus back or a window
+            # transiently recreates its HWND during fullscreen transitions.
+            if job.target is None or getattr(job.target, "pid", None) == own_pid:
+                same_focus = True
+            else:
+                live = self.desktop.foreground()
+                same_focus = (
+                    live is None
+                    or live == job.target
+                    or getattr(live, "pid", None) == getattr(job.target, "pid", None)
+                )
+        elif (self.assistant.enabled and self.assistant.tasks
+              and (job.target is None or getattr(job.target, "pid", None) == own_pid)):
+            same_focus = True
+        else:
+            same_focus = self._same_window(job.target)
         return (self.request is job and not job.cancelled.is_set() and self.enabled
                 and self.clock() - job.started < 180
                 and (not job.deadline or self.clock() < job.deadline)
-                and self.host.client_enabled and (job.changing_window or self._same_window(job.target)))
+                and self.host.client_enabled and same_focus)
 
     def _select(self, job, text):
         """Parse locally first. Only explicit assistance prefixes cross the network."""

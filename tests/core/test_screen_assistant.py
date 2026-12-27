@@ -53,7 +53,15 @@ def test_ocr_coordinates_and_virtual_monitor():
     m = Mapping(960,540,-1920,0,1920,1080)
     assert m.to_global(100,20) == (-1719.,41.)
     assert normalize_absolute(-1920,0,-1920,0,3840,1080) == (0,0)
-    assert normalize_absolute(1919,1079,-1920,0,3840,1080) == (65535,65535)
+    dx, dy = normalize_absolute(1919,1079,-1920,0,3840,1080)
+    assert (dx * 3840) // 65536 - 1920 == 1919
+    assert (dy * 1080) // 65536 == 1079
+    # Verify exact zero-pixel inverse across 4480x1440 dual-monitor virtual screen (Display 1 + Display 2)
+    for px in (0, 10, 1280, 2559, 2560, 3000, 3875, 4479):
+        for py in (0, 10, 540, 878, 1079, 1439):
+            ax, ay = normalize_absolute(px, py, 0, 0, 4480, 1440)
+            assert (ax * 4480) // 65536 == px
+            assert (ay * 1440) // 65536 == py
 
 
 @pytest.mark.parametrize("cause", ["moved","covered","cancel","user"])

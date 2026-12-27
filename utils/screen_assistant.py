@@ -116,7 +116,7 @@ class ScreenAssistant:
             conv = getattr(c, "conversation", None)
             continuing_conv = bool(conv and (conv.pending_question or conv.paused_goal))
             provider = c.effective_task_provider() if hasattr(c, "effective_task_provider") else getattr(c, "task_provider", "")
-            if provider == "openai" or continuing_conv or (not sequence and requested(text)):
+            if provider == "openai" or self.vision or continuing_conv or (not sequence and requested(text)):
                 Runner(c, job, re.sub(r"^task[, ]+", "", text, flags=re.I)).run()
                 return True
         if sequence:
@@ -160,7 +160,14 @@ class ScreenAssistant:
             job.window_task = task
             c.title, c.phase, c.message = "Finding the target", "checking", "Reading visible controls…"
         if scope is not None:
-            rows = desktop_windows.find(scope, job.target, self.previous)
+            try:
+                rows = desktop_windows.find(scope, job.target, self.previous)
+            except Unavailable as exc:
+                if self.tasks and task is not None and "no matching window" in str(exc).casefold():
+                    from utils.desktop_tasks import Runner
+                    Runner(c, job, text).run()
+                    return True
+                raise
             if len(rows) > 1:
                 with c.lock:
                     if c._current(job):
