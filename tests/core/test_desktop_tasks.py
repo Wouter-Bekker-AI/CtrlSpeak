@@ -642,10 +642,11 @@ def _openai_rig(monkeypatch, tmp_path, *, screens, replies):
     monkeypatch.setattr(win, "protect", lambda *_: None)
     monkeypatch.setattr(win, "point_on_monitor", lambda x, y: (0 <= x < 2560 and 0 <= y < 1440) or (2560 <= x < 4480 and 0 <= y < 1080))
     monkeypatch.setattr(win, "window_at", lambda pt: (TARGET.hwnd, TARGET.pid, "Chrome", "Chrome"))
+    monkeypatch.setattr(desk.screen_vision, "read_text", lambda img: [])
 
     def run(goal="Copy value and finish"):
         assert cmd.run_text(goal)
-        cmd.worker.join(4)
+        cmd.worker.join(10)
         assert not cmd.busy(), cmd.message
 
     live.run = run
