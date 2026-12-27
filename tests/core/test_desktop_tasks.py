@@ -1355,10 +1355,13 @@ def test_hover_move_action_wake_nudge_and_no_spatial_click_conflict(monkeypatch,
     moved_points = []
     clicked_points = []
     with monkeypatch.context() as m:
+        m.setattr(win, "point_on_monitor", lambda x, y: True)
         m.setattr(win, "move_point", lambda pt, valid: moved_points.append(pt) or "Pointer moved")
         m.setattr(win, "click_point", lambda pt, valid, arrived, gesture: (arrived(pt), clicked_points.append((pt, gesture))) and "Click sent")
         m.setattr(win, "window_at", lambda pt: (123, 45, "Chrome", "Player"))
         m.setattr(desk.View, "check_pixels", lambda *a, **kw: None)
+        m.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (24, 24), "gray"))
+        m.setattr(desk.screen_vision, "read_text", lambda img: [])
 
         live = _openai_rig(
             m, tmp_path,
@@ -1447,6 +1450,7 @@ def test_visual_only_fullscreen_done_corroboration_drag_arrived_and_settle_trans
     assert "reports completion" in live.cmd.message
 
     # 2. Zero-mutation done with uncorroborated text is STILL rejected
+    monkeypatch.setattr(desk.screen_vision, "read_text", lambda img: [])
     v_only = _desktop_view(1, color="white", label="Blank")
     live2 = _openai_rig(
         monkeypatch, tmp_path,
