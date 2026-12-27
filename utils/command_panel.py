@@ -22,9 +22,211 @@ _IGNORED_FOREGROUND_CLASSES = frozenset({
     "NotifyIconOverflowWindow",
 })
 _GWL_EXSTYLE = -20
+_WS_EX_TRANSPARENT = 0x00000020
 _WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_LAYERED = 0x00080000
 _WS_EX_NOACTIVATE = 0x08000000
 _DWMWA_CLOAKED = 14
+
+
+def _ensure_click_through(window):
+    """Enforce Win32 WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE after show()."""
+    if sys.platform != "win32":
+        return False
+    try:
+        if QGuiApplication.platformName() == "offscreen":
+            return False
+        hwnd = int(window.winId() or 0)
+        if not hwnd:
+            return False
+        user32 = ctypes.windll.user32
+        handle = _win32_handle(hwnd)
+        exstyle = int(user32.GetWindowLongW(handle, _GWL_EXSTYLE) or 0)
+        desired = exstyle | _WS_EX_TRANSPARENT | _WS_EX_LAYERED | _WS_EX_NOACTIVATE
+        if desired != exstyle:
+            user32.SetWindowLongW(handle, _GWL_EXSTYLE, desired)
+        return True
+    except Exception:
+        return False
+
+
+def _exclude_annotations_from_capture(window):
+    """Apply WDA_EXCLUDEFROMCAPTURE unless explicit visual-test env flag disables it."""
+    if os.environ.get("CTRLSPEAK_TEST_CAPTURE_ANNOTATIONS") == "1":
+        return False
+    return _exclude_from_capture(window)
+
+
+def _win32_physical_monitors():
+    """Return [(device_name, left, top, width, height)] in physical virtual-desktop pixels."""
+    if sys.platform != "win32" or not hasattr(ctypes, "WINFUNCTYPE"):
+        return []
+    try:
+        if QGuiApplication.platformName() == "offscreen":
+            return []
+        from ctypes import wintypes as w
+
+        class _MonitorInfoEx(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", w.DWORD),
+                ("rcMonitor", w.RECT),
+                ("rcWork", w.RECT),
+                ("dwFlags", w.DWORD),
+                ("szDevice", w.WCHAR * 32),
+            ]
+
+        user32 = ctypes.windll.user32
+        monitors = []
+
+        @ctypes.WINFUNCTYPE(w.BOOL, w.HANDLE, w.HDC, ctypes.POINTER(w.RECT), w.LPARAM)
+        def collect(hmon, _hdc, _rect, _param):
+            info = _MonitorInfoEx()
+            info.cbSize = ctypes.sizeof(info)
+            if user32.GetMonitorInfoW(w.HANDLE(hmon), ctypes.byref(info)):
+                r = info.rcMonitor
+                monitors.append((
+                    str(info.szDevice or ""),
+                    int(r.left), int(r.top),
+                    max(1, int(r.right - r.left)), max(1, int(r.bottom - r.top)),
+                ))
+            return True
+
+        user32.EnumDisplayMonitors(None, None, collect, 0)
+        return monitors
+    except Exception:
+        return []
+
+
+def _resolve_screen_physical_rects(screens, physical_monitors=None):
+    """Map each QScreen to its physical virtual-desktop rect (left, top, width, height)."""
+    monitors = list(_win32_physical_monitors()) if physical_monitors is None else list(physical_monitors)
+    by_name = {name.lower(): rect for name, *rect in monitors if name}
+    used = set()
+    mapping = {}
+    for screen in screens:
+        geom = screen.geometry()
+        dpr = float(screen.devicePixelRatio() or 1.0)
+        name = str(screen.name() or "").lower()
+        matched = by_name.get(name)
+        if matched is not None and name not in used:
+            used.add(name)
+            mapping[screen] = tuple(matched)
+            continue
+        # Fallback match by closest top-left origin among unused physical monitors.
+        best_idx = None
+        best_dist = None
+        for idx, (_mname, ml, mt, mw, mh) in enumerate(monitors):
+            if idx in used:
+                continue
+            dist = abs(ml - geom.x()) + abs(mt - geom.y())
+            if best_dist is None or dist < best_dist:
+                best_dist = dist
+                best_idx = idx
+        if best_idx is not None and best_dist is not None and best_dist <= 8:
+            used.add(best_idx)
+            _, ml, mt, mw, mh = monitors[best_idx]
+            mapping[screen] = (ml, mt, mw, mh)
+            continue
+        mapping[screen] = (
+            int(geom.x()),
+            int(geom.y()),
+            max(1, round(geom.width() * dpr)),
+            max(1, round(geom.height() * dpr)),
+        )
+    return mapping
+
+
+def _mark_anchor_point(mark):
+    """Select the primary physical anchor point (x, y) used to route a mark to a monitor."""
+    end = mark.get("end")
+    if isinstance(end, (list, tuple)) and len(end) == 2:
+        return float(end[0]), float(end[1])
+    rect = mark.get("rect")
+    if isinstance(rect, (list, tuple)) and len(rect) == 4:
+        return float(rect[0]) + float(rect[2]) * 0.5, float(rect[1]) + float(rect[3]) * 0.5
+    start = mark.get("start")
+    if isinstance(start, (list, tuple)) and len(start) == 2:
+        return float(start[0]), float(start[1])
+    lr = mark.get("labelRect")
+    if isinstance(lr, (list, tuple)) and len(lr) == 4:
+        return float(lr[0]) + float(lr[2]) * 0.5, float(lr[1]) + float(lr[3]) * 0.5
+    return None
+
+
+def project_annotations_to_screens(annotations, screens, *, physical_monitors=None):
+    """Route physical-pixel annotations to each QScreen and convert into screen-local logical coords."""
+    if not annotations or not screens:
+        return {}
+    phys_by_screen = _resolve_screen_physical_rects(screens, physical_monitors=physical_monitors)
+    grouped = {}
+    for raw in annotations:
+        if not isinstance(raw, dict):
+            continue
+        kind = str(raw.get("kind") or "")
+        if kind not in ("box", "arrow", "callout"):
+            continue
+        anchor = _mark_anchor_point(raw)
+        target_screen = None
+        if anchor is not None:
+            ax, ay = anchor
+            for screen in screens:
+                pl, pt, pw, ph = phys_by_screen[screen]
+                if pl <= ax < pl + pw and pt <= ay < pt + ph:
+                    target_screen = screen
+                    break
+        if target_screen is None:
+            screen_num = raw.get("screen")
+            if isinstance(screen_num, int) and 1 <= screen_num <= len(screens):
+                target_screen = screens[screen_num - 1]
+        if target_screen is None and anchor is not None:
+            ax, ay = anchor
+            target_screen = min(
+                screens,
+                key=lambda s: (
+                    (phys_by_screen[s][0] + phys_by_screen[s][2] * 0.5 - ax) ** 2
+                    + (phys_by_screen[s][1] + phys_by_screen[s][3] * 0.5 - ay) ** 2
+                ),
+            )
+        if target_screen is None:
+            target_screen = screens[0]
+
+        pl, pt, pw, ph = phys_by_screen[target_screen]
+        geom = target_screen.geometry()
+        lw = max(1.0, float(geom.width()))
+        lh = max(1.0, float(geom.height()))
+        sx = lw / max(1.0, float(pw))
+        sy = lh / max(1.0, float(ph))
+
+        def _pt(pair):
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                return [round((float(pair[0]) - pl) * sx, 1), round((float(pair[1]) - pt) * sy, 1)]
+            return None
+
+        def _rect(box):
+            if isinstance(box, (list, tuple)) and len(box) == 4:
+                return [
+                    round((float(box[0]) - pl) * sx, 1),
+                    round((float(box[1]) - pt) * sy, 1),
+                    max(1.0, round(float(box[2]) * sx, 1)),
+                    max(1.0, round(float(box[3]) * sy, 1)),
+                ]
+            return None
+
+        projected = {
+            "id": str(raw.get("id") or ""),
+            "kind": kind,
+            "rect": _rect(raw.get("rect")),
+            "start": _pt(raw.get("start")),
+            "end": _pt(raw.get("end")),
+            "labelRect": _rect(raw.get("labelRect")),
+            "text": str(raw.get("text") or ""),
+            "color": str(raw.get("color") or "aurora"),
+            "placement": str(raw.get("placement") or "auto"),
+            "arrow": bool(raw.get("arrow", kind in ("arrow", "callout"))),
+            "curved": bool(raw.get("curved", False)),
+        }
+        grouped.setdefault(target_screen, []).append(projected)
+    return grouped
 
 
 def _exclude_from_capture(window):
@@ -228,7 +430,7 @@ def _restore_foreground_hwnd(hwnd):
         return False
 
 
-def view(name, passive=False):
+def view(name, passive=False, *, exclude_from_capture=True):
     window = QQuickView()
     window.setFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
                     Qt.WindowDoesNotAcceptFocus | (Qt.WindowTransparentForInput if passive else Qt.WindowFlags()))
@@ -237,7 +439,8 @@ def view(name, passive=False):
     window.setSource(QUrl.fromLocalFile(str(get_app_base_dir() / "ui/aurora" / name)))
     if window.status() == QQuickView.Error:
         raise RuntimeError(str(window.errors()))
-    _exclude_from_capture(window)
+    if exclude_from_capture:
+        _exclude_from_capture(window)
     return window
 
 
@@ -259,6 +462,7 @@ class CommandPanel:
         dock_root.requestFocus.connect(self._activate_dock_input)
         dock_root.dismissFocus.connect(self._dismiss_dock_input)
         dock_root.clearConversation.connect(self._clear_conversation)
+        dock_root.clearAnnotations.connect(self._clear_annotations)
         dock_root.copyReply.connect(self._copy_reply)
         dock_root.overrideListening.connect(self._override_listening_with_text)
         dock_root.startListeningFromInput.connect(self._start_listening_from_input)
@@ -277,6 +481,7 @@ class CommandPanel:
         self.ripple.setSingleShot(True)
         self.ripple.timeout.connect(self.pointer.hide)
         self.numbers = {}
+        self.annotations = {}
         self.last = None
         self.screen = None
         self._dock_screen = None
@@ -473,6 +678,13 @@ class CommandPanel:
                 cancel()
         self.refresh()
 
+    def _clear_annotations(self):
+        clearer = getattr(self.commands, "clear_annotations", None)
+        if callable(clearer):
+            clearer()
+        self._annotations([])
+        self.refresh()
+
     def _copy_reply(self, text):
         value = str(text or "")
         if not value:
@@ -568,6 +780,7 @@ class CommandPanel:
             self._set_dock_focusable(False, restore_prev=False)
             self.dock.hide()
             self._set_commands_attr("dock_rect", None)
+            self._annotations([])
             self.pointer.hide()
             self.tracker.stop()
             self.ripple.stop()
@@ -624,6 +837,33 @@ class CommandPanel:
             window.rootObject().setProperty("points", group)
             window.show()
 
+    def _annotations(self, items):
+        groups = project_annotations_to_screens(items or [], QGuiApplication.screens())
+        for screen in list(self.annotations.keys() - groups.keys()):
+            old = self.annotations.pop(screen)
+            old.rootObject().setProperty("marks", [])
+            old.hide()
+            old.deleteLater()
+        for screen, group in groups.items():
+            if screen not in self.annotations:
+                self.annotations[screen] = view("AssistantAnnotations.qml", True, exclude_from_capture=False)
+            window = self.annotations[screen]
+            window.setScreen(screen)
+            window.setGeometry(screen.geometry())
+            window.rootObject().setProperty("marks", group)
+            window.show()
+            _ensure_click_through(window)
+            _exclude_annotations_from_capture(window)
+
+    def grab_annotations(self):
+        """Capture rendered annotation overlay QImages per active screen (for visual tests)."""
+        frames = {}
+        for idx, (screen, window) in enumerate(self.annotations.items()):
+            if window.isVisible():
+                key = str(screen.name() or f"screen-{idx}")
+                frames[key] = window.grabWindow()
+        return frames
+
     def refresh(self):
         info = self.commands.snapshot()
         if info.get("assistant"):
@@ -662,6 +902,8 @@ class CommandPanel:
             return
         if info.get("numbers") != (self.last or {}).get("numbers"):
             self._numbers(info.get("numbers") or [])
+        if info.get("annotations") != (self.last or {}).get("annotations"):
+            self._annotations(info.get("annotations") or [])
         self.last = info
         self._assistant(info)
         if toggled:
@@ -708,6 +950,7 @@ class CommandPanel:
         self._set_dock_focusable(False, restore_prev=False)
         self._set_commands_attr("dock_rect", None)
         self._numbers([])
+        self._annotations([])
         self.ripple.stop()
         self.tracker.stop()
         for window in (self.panel, self.outline, self.dock, self.pointer):

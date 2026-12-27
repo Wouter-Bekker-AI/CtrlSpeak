@@ -1533,3 +1533,56 @@ def test_visual_only_fullscreen_done_corroboration_drag_arrived_and_settle_trans
     assert res is v2
     assert observed_after == [v1.target]
     assert fake_job.changing_window is False
+
+
+def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema(monkeypatch, tmp_path):
+    from utils import task_openai
+
+    # OpenAI strict schema requires annotations array & rejects extra properties
+    assert "annotations" in task_openai.RESPONSE_SCHEMA["required"]
+    assert task_openai.RESPONSE_SCHEMA["additionalProperties"] is False
+    assert task_openai.ANNOTATION_ITEM_SCHEMA["additionalProperties"] is False
+    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v4"
+
+    # 1. Single-turn annotations + reply "..." (zero-mutation visual pointing)
+    v1 = _desktop_view(1, color="white", label="Play")
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1],
+        replies=[
+            {
+                "action": 'reply "The Play button is highlighted on Display 1."',
+                "expect": "Show highlight and callout",
+                "review": False,
+                "annotations": [
+                    {"kind": "box", "id": "b1", "element": 1, "x": None, "y": None, "w": None, "h": None,
+                     "x2": None, "y2": None, "text": "Play button", "placement": "above", "color": "aurora",
+                     "arrow": False, "curved": False},
+                    {"kind": "callout", "id": "c1", "element": None, "x": 300, "y": 400, "w": None, "h": None,
+                     "x2": None, "y2": None, "text": "Click here to start", "placement": "auto", "color": "cyan",
+                     "arrow": True, "curved": True},
+                ],
+            }
+        ],
+    )
+    live.run("Point to the play button and explain it")
+    snap = live.cmd.snapshot()
+    assert len(snap["annotations"]) == 2
+    assert snap["annotations"][0]["kind"] == "box" and snap["annotations"][0]["text"] == "Play button"
+    assert snap["annotations"][1]["kind"] == "callout" and snap["annotations"][1]["arrow"] is True
+
+    # 2. Zero-mutation done "..." after drawing annotations succeeds without corroboration failure,
+    #    and Freefall draw-line fallback (`arrow ...`) works seamlessly.
+    live2 = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, v1],
+        replies=[
+            answer('arrow 200 200 350 350 "Target"'),
+            answer('done "Highlighted the target on screen"'),
+        ],
+    )
+    live2.run("Draw an arrow pointing to the target")
+    assert "reports completion" in live2.cmd.message
+    snap2 = live2.cmd.snapshot()
+    assert len(snap2["annotations"]) == 1
+    assert snap2["annotations"][0]["kind"] == "arrow" and snap2["annotations"][0]["text"] == "Target"

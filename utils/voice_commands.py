@@ -110,6 +110,8 @@ class Commands:
         self.worker = None
         self.panel = None
         self.rect = None
+        self.annotations = []
+        self.annotations_until = 0.0
         self.phase, self.title, self.message = "idle", "Ready", ""
         self.until = 0
         self.history = deque(maxlen=8)
@@ -139,6 +141,7 @@ class Commands:
                 self.decision.configure("", 1, False)
                 self.planner = ""
                 self.conversation.clear()
+                self.clear_annotations()
 
     def set_decision(self, key, cap, labels, *, remember=False):
         with self.lock:
@@ -231,6 +234,18 @@ class Commands:
     def agent_reply(self) -> str:
         with self.lock:
             return self.conversation.last_reply
+
+    def set_annotations(self, marks, *, ttl=45.0):
+        """Publish resolved physical-pixel visual annotations to the overlay."""
+        with self.lock:
+            cleaned = [dict(m) for m in (marks or ()) if isinstance(m, dict)]
+            self.annotations = cleaned
+            self.annotations_until = (self.clock() + max(1.0, float(ttl))) if cleaned else 0.0
+
+    def clear_annotations(self):
+        with self.lock:
+            self.annotations = []
+            self.annotations_until = 0.0
 
     def clear_conversation(self) -> None:
         with self.lock:
@@ -330,7 +345,9 @@ class Commands:
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
                         tasks=self.assistant.tasks, runningTask=running_task,
                         numberPage=self.assistant.page+1, numberPages=len(self.assistant.pages),
-                        numbers=self.assistant.points(), choices=[h.caption for h in job.choices] if job else [],
+                        numbers=self.assistant.points(),
+                        annotations=[dict(m) for m in self.annotations],
+                        choices=[h.caption for h in job.choices] if job else [],
                         number=self.serial, busy=self.busy(), history=list(self.history),
                         steps=list(job.steps) if job else [], index=job.index if job else 0,
                         source=job.source if job else "",
@@ -365,6 +382,7 @@ class Commands:
         with self.lock:
             self.assistant.live = False
             self.assistant.clear_numbers()
+            self.clear_annotations()
             job = self.request
             if not job:
                 self.heard = self.task_detail = ""
@@ -772,6 +790,8 @@ class Commands:
 
     def poll(self, healthy=True):
         with self.lock:
+            if self.annotations and self.annotations_until and self.clock() >= self.annotations_until:
+                self.clear_annotations()
             if self.assistant.badges and (not healthy or self.clock() >= self.assistant.expires or
                                           not self._same_window(self.assistant.badge_window)):
                 self.assistant.clear_numbers()

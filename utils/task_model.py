@@ -134,9 +134,19 @@ def next_turn(commands, goal, history, view, valid, *, notes=()):
         answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
     if not valid():
         raise Unavailable("Window changed while planning.")
-    if (not isinstance(answer, dict) or set(answer) != {"action", "expect", "review"}
+    if (not isinstance(answer, dict)
+            or not {"action", "expect", "review"} <= set(answer)
+            or not set(answer) <= {"action", "expect", "review", "annotations"}
             or not isinstance(answer["review"], bool) or not isinstance(answer["action"], str)
             or not isinstance(answer["expect"], str) or not 0 < len(answer["action"]) <= 2200
             or len(answer["expect"]) > 240 or not answer["action"].isprintable()):
         raise Unavailable("Unexpected action format. Task stopped.")
+    if "annotations" in answer:
+        from utils.annotations import validate_raw_annotations
+        try:
+            answer = dict(answer, annotations=validate_raw_annotations(answer["annotations"]))
+        except ValueError:
+            raise Unavailable("Unexpected annotation format. Task stopped.") from None
+    else:
+        answer = dict(answer, annotations=[])
     return answer

@@ -8,9 +8,10 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from utils import command_desktop, screen_vision, screen_windows as win, task_desktop as desk, task_model
+from utils import annotations as ann, command_desktop, screen_vision, screen_windows as win, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
 from utils.freefall.commands import Command, NORM1000, PIXELS, _unquote, model_space, parse_all
+from utils.freefall.draw import DrawBudget
 from utils.freefall.observation import diff_box
 from utils.screen_targets import Hit, Query
 from utils.window_intents import window_command
@@ -86,7 +87,7 @@ def parse_action(answer, view):
     allowed = {
         "open", "el_press", "el_focus", "el_type", "press", "move", "click", "double", "point",
         "scroll", "wait", "drag", "say", "done", "inspect", "type", "note",
-    }
+    } | ann.FREEFALL_DRAW_VERBS
     if not isinstance(cmd, Command) or cmd.verb not in allowed:
         raise Unavailable("No usable action on this screen. Task stopped.")
     if cmd.verb == "note":
@@ -94,7 +95,8 @@ def parse_action(answer, view):
         if not note_text or len(note_text) > MAX_NOTE_CHARS:
             raise Unavailable("Note text is missing or too long (max 400 characters).")
         cmd.args["text"] = note_text
-    if cmd.verb in ("move", "click", "double", "drag", "inspect", "type") and not image_size[0]:
+    if cmd.verb in ("move", "click", "double", "drag", "inspect", "type",
+                    "box", "highlight", "arrow", "label", "card", "text") and not image_size[0]:
         raise Unavailable("A visual point needs a current image.")
     return cmd
 
@@ -165,6 +167,8 @@ class Runner:
         self.recent_points = []
         self.spatial_clicks = Counter()
         self.verified_outcomes = []
+        self.draw_budget = DrawBudget()
+        self.drew_annotations = False
         self.last_field = None
         self.last_changed = False
         self.last_visual_delta = 0.0
@@ -530,11 +534,26 @@ class Runner:
             outcomes.append(f"Window geometry updated for {after.target.app}")
         return outcomes
 
+    def _apply_annotations(self, view, items):
+        if not items:
+            return ""
+        existing = list(getattr(self.c, "annotations", ()))
+        updated, summary = ann.apply_annotations(existing, items, view, budget=self.draw_budget)
+        if hasattr(self.c, "set_annotations"):
+            self.c.set_annotations(updated, ttl=ann.ANNOTATION_TTL_SECONDS)
+        if summary:
+            self.verified_outcomes.append(summary)
+            if updated:
+                self.drew_annotations = True
+        return summary
+
     def run(self):
         job = self.job
         with self.c.lock:
             if not self.valid():
                 raise Unavailable("Enable autonomous tasks first.")
+            if hasattr(self.c, "clear_annotations"):
+                self.c.clear_annotations()
             if self.full_desktop and (job.target is None or getattr(job.target, "pid", None) == os.getpid()):
                 live_fg = self.c.desktop.foreground()
                 if live_fg and getattr(live_fg, "pid", None) != os.getpid():
@@ -562,6 +581,16 @@ class Runner:
                                          observed=f"Invalid action (no input sent): {exc} Return one valid single-line action.",
                                          screen_changed=False))
                 continue
+            ann_summary = self._apply_annotations(current, answer.get("annotations") or ())
+            if cmd.verb in ann.FREEFALL_DRAW_VERBS:
+                try:
+                    draw_item = ann.from_freefall_command(cmd, current)
+                    obs = self._apply_annotations(current, [draw_item]) or "Updated on-screen annotations"
+                except ValueError as exc:
+                    obs = f"Invalid annotation (no input sent): {exc}"
+                self.history.append(dict(action=cmd.as_written, expected=answer["expect"],
+                                         observed=obs, screen_changed=True))
+                continue
             if cmd.verb == "say":
                 return self.finish("Task paused · More information needed", cmd.args["text"], reply_kind="question")
             if cmd.verb == "reply":
@@ -581,12 +610,17 @@ class Runner:
                 visual_only_ok = bool(
                     not strict_ok
                     and self.autonomous
-                    and self.mutations > 0
-                    and self.last_changed
                     and evidence
-                    and (self.last_structural_change or self.last_visual_delta >= 0.015)
+                    and (
+                        self.drew_annotations
+                        or (
+                            self.mutations > 0
+                            and self.last_changed
+                            and (self.last_structural_change or self.last_visual_delta >= 0.015)
+                        )
+                    )
                 )
-                if (self.mutations and not self.last_changed) or not (strict_ok or visual_only_ok):
+                if (self.mutations and not self.last_changed and not self.drew_annotations) or not (strict_ok or visual_only_ok):
                     if self.autonomous and self.recoveries < 3 and self.valid() and turn < LIMIT:
                         self.recoveries += 1
                         self.ocr = True

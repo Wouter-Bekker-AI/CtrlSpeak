@@ -20,6 +20,7 @@ Item {
     signal requestFocus()
     signal dismissFocus()
     signal clearConversation()
+    signal clearAnnotations()
     signal copyReply(string text)
     signal overrideListening(string initialText)
     signal startListeningFromInput()
@@ -73,6 +74,7 @@ Item {
                                                 : taskProvider === "gemini" ? "Gemini"
                                                 : taskModel
     readonly property bool hasNumbers: !!(info.numbers && info.numbers.length > 0)
+    readonly property bool hasAnnotations: !!(info.annotations && info.annotations.length > 0)
     readonly property bool hasResultBanner: !working && (
         hasNumbers || persistentCard || info.phase === "result"
         || (!!info.visible && (!!info.message || !!info.heard || agentReply.length > 0))
@@ -179,6 +181,11 @@ Item {
     }
 
     Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Escape && dock.hasAnnotations) {
+            event.accepted = true
+            dock.clearAnnotations()
+            return
+        }
         if (dock.hearing && event.text && event.text.length > 0
                 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
                 && event.key !== Qt.Key_Escape && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) {
@@ -328,7 +335,10 @@ Item {
                                     mouse.accepted = false
                                 }
                             }
-                            Keys.onEscapePressed: dock.dismissFocus()
+                            Keys.onEscapePressed: {
+                                if (dock.hasAnnotations) dock.clearAnnotations()
+                                dock.dismissFocus()
+                            }
                             onAccepted: dock.triggerSubmit()
                             onTextEdited: {
                                 if (dock.hearing && promptField.text.length > 0)
@@ -435,6 +445,34 @@ Item {
                         verticalAlignment: Text.AlignVCenter
                     }
                     onClicked: dock.overrideListening("")
+                }
+
+                Button {
+                    id: clearMarksBtn
+                    objectName: "dockClearAnnotationsButton"
+                    visible: dock.hasAnnotations && !dock.working
+                    implicitHeight: 32
+                    implicitWidth: clearMarksLabel.implicitWidth + 22
+                    hoverEnabled: true
+                    text: "Clear marks"
+                    Accessible.name: "Clear on-screen annotations"
+                    background: Rectangle {
+                        radius: 16
+                        color: clearMarksBtn.down ? "#CDE3FF" : clearMarksBtn.hovered ? "#DFEEFF" : "#EAF3FF"
+                        border.width: 1
+                        border.color: "#8EB8FA"
+                    }
+                    contentItem: Text {
+                        id: clearMarksLabel
+                        text: "Clear marks"
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        color: "#1242A8"
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: dock.clearAnnotations()
                 }
 
                 Button {

@@ -511,6 +511,57 @@ def main() -> int:
                 if output:
                     assert dry.pointer.grabWindow().save(str(output / "assistant-pointer.png"))
                     screenshot_names.append("assistant-pointer.png")
+                # Verify per-monitor Skydive-style visual annotations overlay (box, curved arrow, callout).
+                prim = app.primaryScreen()
+                pgeom = prim.geometry()
+                pdpr = float(prim.devicePixelRatio() or 1.0)
+                px0, py0 = pgeom.x(), pgeom.y()
+                fixture.update(
+                    phase="idle", visible=False, choices=[],
+                    annotations=[
+                        {
+                            "id": "v_box", "kind": "box", "screen": 1,
+                            "rect": [px0 + round(80 * pdpr), py0 + round(120 * pdpr), round(220 * pdpr), round(84 * pdpr)],
+                            "start": None, "end": None,
+                            "labelRect": [px0 + round(80 * pdpr), py0 + round(68 * pdpr), round(220 * pdpr), round(38 * pdpr)],
+                            "text": "Play / Pause control", "color": "aurora",
+                            "placement": "above", "arrow": False, "curved": False,
+                        },
+                        {
+                            "id": "v_arrow", "kind": "arrow", "screen": 1,
+                            "rect": None,
+                            "start": [px0 + round(450 * pdpr), py0 + round(230 * pdpr)],
+                            "end": [px0 + round(308 * pdpr), py0 + round(162 * pdpr)],
+                            "labelRect": [px0 + round(440 * pdpr), py0 + round(238 * pdpr), round(200 * pdpr), round(38 * pdpr)],
+                            "text": "Curved pointer arrow", "color": "amber",
+                            "placement": "below", "arrow": True, "curved": True,
+                        },
+                        {
+                            "id": "v_callout", "kind": "callout", "screen": 1,
+                            "rect": None,
+                            "start": [px0 + round(210 * pdpr), py0 + round(360 * pdpr)],
+                            "end": [px0 + round(280 * pdpr), py0 + round(440 * pdpr)],
+                            "labelRect": [px0 + round(84 * pdpr), py0 + round(310 * pdpr), round(240 * pdpr), round(42 * pdpr)],
+                            "text": "Click Fullscreen here", "color": "cyan",
+                            "placement": "above", "arrow": True, "curved": False,
+                        },
+                    ],
+                )
+                dry.refresh()
+                QTest.qWait(220)
+                ann_frames = dry.grab_annotations()
+                assert ann_frames, "Annotations overlay did not render"
+                ann_img = next(iter(ann_frames.values()))
+                assert not ann_img.isNull() and any(b != 0 for b in bytes(ann_img.constBits()))
+                if output:
+                    assert ann_img.save(str(output / "assistant-annotations.png"))
+                    screenshot_names.append("assistant-annotations.png")
+                    assert dry.dock.grabWindow().save(str(output / "assistant-dock-marks.png"))
+                    screenshot_names.append("assistant-dock-marks.png")
+                fixture.update(annotations=[])
+                dry.refresh()
+                QTest.qWait(60)
+                assert not dry.annotations
             finally:
                 dry.dispose()
             from utils.qt_gui import QtTrayFlyout

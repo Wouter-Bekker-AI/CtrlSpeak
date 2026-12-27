@@ -853,6 +853,37 @@ def test_window_command_miss_falls_back_to_runner_and_full_desktop_survives_focu
     assert c._current(job_fd) is False
 
 
+def test_annotations_lifecycle_ttl_expiry_and_cancel_clear(rig):
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+    mark = {
+        "id": "m1", "kind": "callout", "screen": 1, "rect": None,
+        "start": [100, 100], "end": [150, 150], "labelRect": [60, 60, 120, 36],
+        "text": "Here", "color": "aurora", "placement": "above", "arrow": True, "curved": True,
+    }
+    c.set_annotations([mark], ttl=45.0)
+    assert len(c.snapshot()["annotations"]) == 1
+
+    # Persists before 45s TTL
+    rig.now += 20.0
+    c.poll()
+    assert len(c.snapshot()["annotations"]) == 1
+
+    # Auto-expires after 45s TTL
+    rig.now += 26.0
+    c.poll()
+    assert c.snapshot()["annotations"] == []
+
+    # Cleared immediately on clear_annotations() and cancel()
+    c.set_annotations([mark], ttl=45.0)
+    c.clear_annotations()
+    assert c.snapshot()["annotations"] == []
+
+    c.set_annotations([mark], ttl=45.0)
+    c.cancel()
+    assert c.snapshot()["annotations"] == []
+
+
 @pytest.mark.parametrize(
     ("category", "expected_fragment"),
     [

@@ -24,7 +24,7 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-6.2-sol",
     "gpt-6.3-astra",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v3"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v4"
 _TRANSIENT_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
 _SSL_CONTEXT = ssl.create_default_context()
 _UNSUPPORTED_OPTIONS: dict[str, set[str]] = {}
@@ -179,18 +179,79 @@ ACTIONS (return exactly ONE single-line action, straight double quotes around st
                               Quote a short visible substring from the screen, control label,
                               window title, or verified action outcome.
 
-Return JSON with keys: action (one line), expect (brief observable outcome), review (boolean).
+ON-SCREEN VISUAL ANNOTATIONS (`annotations` array, 0 to 8 items per turn, default `[]`):
+- Whenever the user asks you to point to, show, highlight, label, circle, call out, or explain
+  something on screen (or when visual callouts make an answer clearer), populate `annotations`
+  directly in the SAME turn alongside `reply "..."`, `done "..."`, or an action (no extra turn needed!).
+- Each item in `annotations` supports 4 kinds (set unused fields to `null`):
+  1. `kind: "box"` — Highlight the bounding box of a UI element (`element: #N` from
+     `current_screen.controls`) OR visual region (`x, y, w, h` on the 0-1000 grid), with optional
+     non-covering `text` caption placed outside the box.
+  2. `kind: "callout"` — Floating text pill placed relative to a target (`element: #N` or `x, y`)
+     with `placement: "auto"|"above"|"below"|"left"|"right"` and an automatic connector arrow
+     (`arrow: true`, default) pointing to the target without covering it; set `arrow: false` for
+     a pure floating text label without an arrow.
+  3. `kind: "arrow"` — Explicit directional arrow from tail (`x, y`) to tip (`x2, y2` or `element: #N`)
+     with optional `text` near the tail and `curved: true|false`.
+  4. `kind: "clear"` — Clear previous on-screen annotations.
+- `color`: `"aurora" | "blue" | "cyan" | "green" | "amber" | "red" | "purple"` (default `"aurora"`).
+- Never put passwords, PINs, or verification-code requests inside annotation text.
+- For pure visual-pointing requests (e.g., "point to the play button", "highlight X and label it"),
+  set `annotations` with the requested box/arrow/callout marks AND return `reply "..."` (or `done "..."`)
+  with `review: false` in ONE single turn.
+
+Return JSON with keys: action (one line), expect (brief observable outcome), review (boolean),
+annotations (array of visual annotation objects, or `[]` when no marks are needed).
 Never repeat the exact same failing action; if a step fails or does not change the screen,
 adjust your approach (e.g. focus first, use inspect to zoom in, use a shortcut, or click visually)."""
+
+ANNOTATION_ITEM_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "kind", "id", "element", "x", "y", "w", "h", "x2", "y2",
+        "text", "placement", "color", "arrow", "curved",
+    ],
+    "properties": {
+        "kind": {"type": "string", "enum": ["box", "arrow", "callout", "clear"]},
+        "id": {"type": ["string", "null"]},
+        "element": {"type": ["integer", "null"]},
+        "x": {"type": ["number", "null"]},
+        "y": {"type": ["number", "null"]},
+        "w": {"type": ["number", "null"]},
+        "h": {"type": ["number", "null"]},
+        "x2": {"type": ["number", "null"]},
+        "y2": {"type": ["number", "null"]},
+        "text": {"type": ["string", "null"]},
+        "placement": {
+            "anyOf": [
+                {"type": "string", "enum": ["auto", "above", "below", "left", "right"]},
+                {"type": "null"},
+            ]
+        },
+        "color": {
+            "anyOf": [
+                {"type": "string", "enum": ["aurora", "blue", "cyan", "green", "amber", "red", "purple"]},
+                {"type": "null"},
+            ]
+        },
+        "arrow": {"type": ["boolean", "null"]},
+        "curved": {"type": ["boolean", "null"]},
+    },
+}
 
 RESPONSE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["action", "expect", "review"],
+    "required": ["action", "expect", "review", "annotations"],
     "properties": {
         "action": {"type": "string"},
         "expect": {"type": "string"},
         "review": {"type": "boolean"},
+        "annotations": {
+            "type": "array",
+            "items": ANNOTATION_ITEM_SCHEMA,
+        },
     },
 }
 

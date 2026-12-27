@@ -1,0 +1,620 @@
+"""Skydive-style on-screen visual annotations: schema, safety, and placement geometry.
+
+Pure-Python coordinate resolver and 4-side collision-free callout layout engine
+(adapted from OpenSky's label.js + Freefall's draw.py safety guards). Produces
+physical virtual-desktop pixel dicts consumed by CommandPanel & AssistantAnnotations.qml.
+"""
+from __future__ import annotations
+
+import math
+import re
+import time
+from typing import Any, Mapping, Sequence
+
+from utils.freefall.draw import DrawBudget, asks_for_secret, strip_links
+
+
+ANNOTATION_KINDS = ("box", "arrow", "callout", "clear")
+ANNOTATION_COLORS = ("aurora", "blue", "cyan", "green", "amber", "red", "purple")
+ANNOTATION_PLACEMENTS = ("auto", "above", "below", "left", "right")
+ANNOTATION_TTL_SECONDS = 45.0
+MAX_ANNOTATIONS_PER_TURN = 8
+MAX_ACTIVE_ANNOTATIONS = 12
+MAX_TEXT_CHARS = 160
+
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+_COLOR_ALIASES = {
+    "aurora": "aurora",
+    "default": "aurora",
+    "blue": "blue",
+    "indigo": "blue",
+    "cyan": "cyan",
+    "teal": "cyan",
+    "mint": "cyan",
+    "green": "green",
+    "amber": "amber",
+    "orange": "amber",
+    "yellow": "amber",
+    "red": "red",
+    "pink": "purple",
+    "purple": "purple",
+    "violet": "purple",
+}
+
+FREEFALL_DRAW_VERBS = frozenset({
+    "box", "highlight", "arrow", "label", "card", "text", "clear",
+    "el_box", "el_highlight", "el_arrow", "el_label", "el_card",
+})
+
+
+def normalize_color(value: object) -> str:
+    if not isinstance(value, str):
+        return "aurora"
+    return _COLOR_ALIASES.get(value.strip().lower(), "aurora")
+
+
+def normalize_placement(value: object) -> str:
+    if not isinstance(value, str):
+        return "auto"
+    cleaned = value.strip().lower()
+    return cleaned if cleaned in ANNOTATION_PLACEMENTS else "auto"
+
+
+def sanitize_text(value: object) -> str:
+    """Strip markdown links, collapse control chars, bound length, and refuse secret prompts."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("Annotation text must be a string.")
+    cleaned = strip_links(value).replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = " ".join(part.strip() for part in cleaned.splitlines() if part.strip())
+    cleaned = "".join(ch for ch in cleaned if ch.isprintable()).strip()
+    if len(cleaned) > MAX_TEXT_CHARS:
+        cleaned = cleaned[: MAX_TEXT_CHARS - 1].rstrip() + "…"
+    if cleaned and asks_for_secret(cleaned):
+        raise ValueError("Annotations may never ask for passwords, PINs, or verification codes.")
+    return cleaned
+
+
+def _coerce_num(value: object) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and math.isfinite(float(value)):
+        return float(value)
+    return None
+
+
+def _view_monitors(view: Any) -> list[dict[str, Any]]:
+    prompt = getattr(view, "prompt", None) or {}
+    raw_monitors = prompt.get("monitors") or ()
+    out: list[dict[str, Any]] = []
+    for idx, mon in enumerate(raw_monitors, start=1):
+        if isinstance(mon, Mapping):
+            rect = mon.get("rect")
+            if isinstance(rect, (list, tuple)) and len(rect) == 4:
+                out.append({
+                    "number": int(mon.get("number") or idx),
+                    "rect": [int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])],
+                })
+    if out:
+        return out
+    bounds = getattr(view, "bounds", None) or ()
+    if len(bounds) == 4:
+        l, t, r, b = (int(v) for v in bounds)
+        return [{"number": 1, "rect": [l, t, max(l + 1, r), max(t + 1, b)]}]
+    return [{"number": 1, "rect": [0, 0, 1920, 1080]}]
+
+
+def _monitor_for_point(px: int, py: int, monitors: Sequence[Mapping[str, Any]]) -> tuple[int, tuple[int, int, int, int]]:
+    for mon in monitors:
+        ml, mt, mr, mb = mon["rect"]
+        if ml <= px < mr and mt <= py < mb:
+            return int(mon["number"]), (ml, mt, mr, mb)
+    # Nearest monitor fallback if point sits on a border or slightly outside.
+    best = monitors[0]
+    best_dist = float("inf")
+    for mon in monitors:
+        ml, mt, mr, mb = mon["rect"]
+        cx = max(ml, min(mr, px))
+        cy = max(mt, min(mb, py))
+        dist = (px - cx) ** 2 + (py - cy) ** 2
+        if dist < best_dist:
+            best_dist = dist
+            best = mon
+    ml, mt, mr, mb = best["rect"]
+    return int(best["number"]), (ml, mt, mr, mb)
+
+
+def _grid_point_to_physical(view: Any, gx: float, gy: float) -> tuple[int, int]:
+    bounds = getattr(view, "bounds", None) or (0, 0, 1920, 1080)
+    l, t, r, b = (int(v) for v in bounds)
+    gx_c = max(0.0, min(1000.0, float(gx)))
+    gy_c = max(0.0, min(1000.0, float(gy)))
+    px = l + round(gx_c * max(1, r - l) / 1000.0)
+    py = t + round(gy_c * max(1, b - t) / 1000.0)
+    return max(l, min(r - 1, px)), max(t, min(b - 1, py))
+
+
+def _grid_rect_to_physical(view: Any, gx: float, gy: float, gw: float, gh: float) -> list[int]:
+    bounds = getattr(view, "bounds", None) or (0, 0, 1920, 1080)
+    l, t, r, b = (int(v) for v in bounds)
+    span_w = max(1, r - l)
+    span_h = max(1, b - t)
+    x1 = l + round(max(0.0, min(1000.0, float(gx))) * span_w / 1000.0)
+    y1 = t + round(max(0.0, min(1000.0, float(gy))) * span_h / 1000.0)
+    w = max(12, round(max(0.0, min(1000.0, float(gw))) * span_w / 1000.0))
+    h = max(12, round(max(0.0, min(1000.0, float(gh))) * span_h / 1000.0))
+    if x1 + w > r:
+        w = max(12, r - x1)
+    if y1 + h > b:
+        h = max(12, b - y1)
+    return [int(x1), int(y1), int(w), int(h)]
+
+
+def _element_physical_rect(view: Any, elem_id: int) -> list[int] | None:
+    hits = getattr(view, "hits", None) or {}
+    hit = hits.get(int(elem_id))
+    if hit is None or not getattr(hit, "rect", None) or len(hit.rect) != 4:
+        return None
+    x, y, w, h = (int(v) for v in hit.rect)
+    return [x, y, max(12, w), max(12, h)]
+
+
+def _estimate_pill_size(text: str) -> tuple[int, int]:
+    """Estimate compact physical dimensions for an Aurora Glass callout pill."""
+    max_w = 300
+    chars_per_line = 34
+    length = max(1, len(text))
+    lines = max(1, min(5, math.ceil(length / chars_per_line)))
+    if lines == 1:
+        width = max(84, min(max_w, round(length * 8.2) + 28))
+    else:
+        avg_chars = min(chars_per_line, math.ceil(length / lines) + 2)
+        width = max(140, min(max_w, round(avg_chars * 8.0) + 28))
+    height = max(36, lines * 21 + 16)
+    return int(width), int(height)
+
+
+def _rects_overlap(a: Sequence[int], b: Sequence[int], pad: int = 6) -> bool:
+    ax1, ay1, aw, ah = a
+    bx1, by1, bw, bh = b
+    return not (
+        ax1 + aw + pad <= bx1
+        or bx1 + bw + pad <= ax1
+        or ay1 + ah + pad <= by1
+        or by1 + bh + pad <= ay1
+    )
+
+
+def _clamp_rect(x: int, y: int, w: int, h: int, mon_rect: tuple[int, int, int, int], margin: int = 12) -> list[int]:
+    ml, mt, mr, mb = mon_rect
+    w_fit = min(w, max(40, (mr - ml) - 2 * margin))
+    h_fit = min(h, max(28, (mb - mt) - 2 * margin))
+    cx = max(ml + margin, min(mr - w_fit - margin, x))
+    cy = max(mt + margin, min(mb - h_fit - margin, y))
+    return [int(cx), int(cy), int(w_fit), int(h_fit)]
+
+
+def _place_pill_relative(
+    target_rect: Sequence[int],
+    pill_w: int,
+    pill_h: int,
+    mon_rect: tuple[int, int, int, int],
+    placement: str,
+    occupied: Sequence[Sequence[int]],
+    *,
+    gap: int = 34,
+) -> tuple[list[int], str]:
+    """4-side collision-free placement (OpenSky label.js pattern)."""
+    tx, ty, tw, th = (int(v) for v in target_rect)
+    tcx = tx + tw // 2
+    tcy = ty + th // 2
+    ml, mt, mr, mb = mon_rect
+    margin = 12
+
+    default_order = ("above", "below", "right", "left")
+    if placement in default_order:
+        order = (placement,) + tuple(side for side in default_order if side != placement)
+    else:
+        order = default_order
+
+    def raw_pos(side: str) -> tuple[int, int]:
+        if side == "above":
+            return tcx - pill_w // 2, ty - gap - pill_h
+        if side == "below":
+            return tcx - pill_w // 2, ty + th + gap
+        if side == "right":
+            return tx + tw + gap, tcy - pill_h // 2
+        return tx - gap - pill_w, tcy - pill_h // 2
+
+    best_rect = None
+    best_side = order[0]
+    best_score = float("inf")
+
+    for rank, side in enumerate(order):
+        rx, ry = raw_pos(side)
+        fits_unclamped = (
+            rx >= ml + margin
+            and ry >= mt + margin
+            and rx + pill_w <= mr - margin
+            and ry + pill_h <= mb - margin
+        )
+        cand = _clamp_rect(rx, ry, pill_w, pill_h, mon_rect, margin=margin)
+        covers_target = _rects_overlap(cand, target_rect, pad=4)
+        occ_hits = sum(1 for occ in occupied if _rects_overlap(cand, occ, pad=6))
+        score = (
+            (1000 if covers_target else 0)
+            + (200 * occ_hits)
+            + (40 if not fits_unclamped else 0)
+            + rank
+        )
+        if score < best_score:
+            best_score = score
+            best_rect = cand
+            best_side = side
+            if score == rank:
+                break
+
+    assert best_rect is not None
+    return best_rect, best_side
+
+
+def _connector_endpoints(pill_rect: Sequence[int], target_rect: Sequence[int]) -> tuple[list[int], list[int]]:
+    """Compute crisp connector line from nearest pill edge midpoint to target point/edge."""
+    px, py, pw, ph = (int(v) for v in pill_rect)
+    tx, ty, tw, th = (int(v) for v in target_rect)
+    pcx, pcy = px + pw // 2, py + ph // 2
+    tcx, tcy = tx + tw // 2, ty + th // 2
+
+    # Nearest edge of pill facing the target center
+    dx = tcx - pcx
+    dy = tcy - pcy
+    if abs(dx) * ph > abs(dy) * pw:
+        sx = px + pw if dx > 0 else px
+        sy = max(py + 8, min(py + ph - 8, tcy))
+    else:
+        sx = max(px + 12, min(px + pw - 12, tcx))
+        sy = py + ph if dy > 0 else py
+
+    # For point-sized targets, land right on (tcx, tcy); for boxes, land on nearest edge.
+    if tw <= 10 and th <= 10:
+        ex, ey = tcx, tcy
+    else:
+        edx = sx - tcx
+        edy = sy - tcy
+        if abs(edx) * th > abs(edy) * tw:
+            ex = tx + tw if edx > 0 else tx
+            ey = max(ty + 4, min(ty + th - 4, sy))
+        else:
+            ex = max(tx + 4, min(tx + tw - 4, sx))
+            ey = ty + th if edy > 0 else ty
+    return [int(sx), int(sy)], [int(ex), int(ey)]
+
+
+def validate_raw_annotations(raw: object) -> list[dict[str, Any]]:
+    """Lightweight schema check for model output before view resolution."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("annotations must be a list.")
+    if len(raw) > MAX_ANNOTATIONS_PER_TURN:
+        raise ValueError(f"At most {MAX_ANNOTATIONS_PER_TURN} annotations allowed per turn.")
+    cleaned: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            raise ValueError("Each annotation must be an object.")
+        kind = str(item.get("kind") or "").strip().lower()
+        if kind not in ANNOTATION_KINDS:
+            raise ValueError(f"Unsupported annotation kind: {kind!r}")
+        cleaned.append(dict(item, kind=kind))
+    return cleaned
+
+
+def from_freefall_command(cmd: Any, view: Any) -> dict[str, Any]:
+    """Adapt a parsed Freefall draw Command (box/highlight/arrow/label/card/text/clear) to our schema."""
+    verb = str(getattr(cmd, "verb", "") or "").lower()
+    args = dict(getattr(cmd, "args", None) or {})
+    if verb == "clear":
+        return {"kind": "clear"}
+
+    img_size = (getattr(view, "prompt", None) or {}).get("image_size") or ()
+    iw = max(1, int(img_size[0])) if len(img_size) == 2 else 1000
+    ih = max(1, int(img_size[1])) if len(img_size) == 2 else 1000
+
+    def to_grid_x(val: object) -> float | None:
+        n = _coerce_num(val)
+        return None if n is None else (n * 1000.0 / iw)
+
+    def to_grid_y(val: object) -> float | None:
+        n = _coerce_num(val)
+        return None if n is None else (n * 1000.0 / ih)
+
+    elem_id = args.get("el") if verb.startswith("el_") else None
+    base = verb[3:] if verb.startswith("el_") else verb
+    common: dict[str, Any] = {
+        "id": args.get("id"),
+        "color": args.get("color", "aurora"),
+        "text": args.get("label") or args.get("text") or "",
+        "element": elem_id,
+        "placement": "auto",
+    }
+
+    if base in ("box", "highlight"):
+        return {
+            **common,
+            "kind": "box",
+            "x": to_grid_x(args.get("x")),
+            "y": to_grid_y(args.get("y")),
+            "w": to_grid_x(args.get("w")),
+            "h": to_grid_y(args.get("h")),
+            "arrow": False,
+            "curved": False,
+        }
+    if base == "arrow":
+        return {
+            **common,
+            "kind": "arrow",
+            "x": to_grid_x(args.get("x1")),
+            "y": to_grid_y(args.get("y1")),
+            "x2": to_grid_x(args.get("x2")),
+            "y2": to_grid_y(args.get("y2")),
+            "arrow": True,
+            "curved": not bool(args.get("straight")),
+        }
+    if base in ("label", "card", "text"):
+        return {
+            **common,
+            "kind": "callout",
+            "x": to_grid_x(args.get("x")),
+            "y": to_grid_y(args.get("y")),
+            "arrow": base != "text",
+            "curved": True,
+        }
+    raise ValueError(f"Unsupported draw verb: {verb}")
+
+
+def resolve_annotation(
+    raw: Mapping[str, Any],
+    view: Any,
+    *,
+    occupied_pills: Sequence[Sequence[int]] = (),
+    auto_id: str = "m1",
+) -> dict[str, Any] | None:
+    """Resolve one model annotation dict into physical virtual-desktop pixel coordinates."""
+    kind = str(raw.get("kind") or "").strip().lower()
+    if kind == "clear":
+        return None
+    if kind not in ("box", "arrow", "callout"):
+        raise ValueError(f"Unsupported annotation kind: {kind!r}")
+
+    raw_id = raw.get("id")
+    if isinstance(raw_id, str) and raw_id.strip():
+        mark_id = raw_id.strip()
+        if not _ID_RE.fullmatch(mark_id):
+            mark_id = auto_id
+    else:
+        mark_id = auto_id
+
+    text = sanitize_text(raw.get("text"))
+    color = normalize_color(raw.get("color"))
+    placement = normalize_placement(raw.get("placement"))
+    monitors = _view_monitors(view)
+
+    elem_raw = raw.get("element")
+    elem_rect: list[int] | None = None
+    if isinstance(elem_raw, int) and not isinstance(elem_raw, bool) and elem_raw > 0:
+        elem_rect = _element_physical_rect(view, elem_raw)
+
+    gx, gy = _coerce_num(raw.get("x")), _coerce_num(raw.get("y"))
+    gw, gh = _coerce_num(raw.get("w")), _coerce_num(raw.get("h"))
+    gx2, gy2 = _coerce_num(raw.get("x2")), _coerce_num(raw.get("y2"))
+
+    if kind == "box":
+        if elem_rect is not None:
+            rect = elem_rect
+        elif gx is not None and gy is not None and gw is not None and gh is not None and gw > 0 and gh > 0:
+            rect = _grid_rect_to_physical(view, gx, gy, gw, gh)
+        else:
+            raise ValueError("Box annotation needs element #N or x, y, w, h.")
+        cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
+        screen_num, mon_rect = _monitor_for_point(cx, cy, monitors)
+        label_rect = None
+        start = end = None
+        want_arrow = bool(raw.get("arrow")) if raw.get("arrow") is not None else False
+        placed_side = placement
+        if text:
+            pw, ph = _estimate_pill_size(text)
+            label_rect, placed_side = _place_pill_relative(
+                rect, pw, ph, mon_rect, placement, occupied_pills, gap=14
+            )
+            if want_arrow:
+                start, end = _connector_endpoints(label_rect, rect)
+        return {
+            "id": mark_id,
+            "kind": "box",
+            "screen": screen_num,
+            "rect": rect,
+            "start": start,
+            "end": end,
+            "labelRect": label_rect,
+            "text": text,
+            "color": color,
+            "placement": placed_side,
+            "arrow": bool(want_arrow and start is not None and end is not None),
+            "curved": bool(raw.get("curved")) if raw.get("curved") is not None else False,
+        }
+
+    if kind == "arrow":
+        if elem_rect is not None:
+            ex, ey = elem_rect[0] + elem_rect[2] // 2, elem_rect[1] + elem_rect[3] // 2
+            if gx is not None and gy is not None:
+                sx, sy = _grid_point_to_physical(view, gx, gy)
+            else:
+                sx, sy = ex - 90, ey - 70
+        elif gx is not None and gy is not None and gx2 is not None and gy2 is not None:
+            sx, sy = _grid_point_to_physical(view, gx, gy)
+            ex, ey = _grid_point_to_physical(view, gx2, gy2)
+        else:
+            raise ValueError("Arrow annotation needs (x, y) and (x2, y2) or element #N.")
+        screen_num, mon_rect = _monitor_for_point(ex, ey, monitors)
+        ml, mt, mr, mb = mon_rect
+        sx = max(ml + 8, min(mr - 8, sx))
+        sy = max(mt + 8, min(mb - 8, sy))
+        ex = max(ml + 4, min(mr - 4, ex))
+        ey = max(mt + 4, min(mb - 4, ey))
+        label_rect = None
+        placed_side = placement
+        if text:
+            pw, ph = _estimate_pill_size(text)
+            # Place optional text near the tail (sx, sy) away from the tip (ex, ey).
+            tail_hint = placement
+            if tail_hint == "auto":
+                if abs(sx - ex) >= abs(sy - ey):
+                    tail_hint = "left" if sx < ex else "right"
+                else:
+                    tail_hint = "above" if sy < ey else "below"
+            tip_guard = list(occupied_pills) + [[ex - 16, ey - 16, 32, 32]]
+            label_rect, placed_side = _place_pill_relative(
+                [sx - 4, sy - 4, 8, 8], pw, ph, mon_rect, tail_hint, tip_guard, gap=12
+            )
+        curved = True if raw.get("curved") is None else bool(raw.get("curved"))
+        return {
+            "id": mark_id,
+            "kind": "arrow",
+            "screen": screen_num,
+            "rect": None,
+            "start": [int(sx), int(sy)],
+            "end": [int(ex), int(ey)],
+            "labelRect": label_rect,
+            "text": text,
+            "color": color,
+            "placement": placed_side,
+            "arrow": True,
+            "curved": curved,
+        }
+
+    # kind == "callout" (floating text or relative callout with optional arrow)
+    if not text:
+        raise ValueError("Callout annotation requires non-empty text.")
+    if elem_rect is not None:
+        target_rect = elem_rect
+        tcx, tcy = elem_rect[0] + elem_rect[2] // 2, elem_rect[1] + elem_rect[3] // 2
+    elif gx is not None and gy is not None:
+        tcx, tcy = _grid_point_to_physical(view, gx, gy)
+        target_rect = [tcx - 3, tcy - 3, 6, 6]
+    else:
+        raise ValueError("Callout annotation needs element #N or (x, y).")
+
+    screen_num, mon_rect = _monitor_for_point(tcx, tcy, monitors)
+    pw, ph = _estimate_pill_size(text)
+    want_arrow = True if raw.get("arrow") is None else bool(raw.get("arrow"))
+    curved = True if raw.get("curved") is None else bool(raw.get("curved"))
+
+    if not want_arrow and elem_rect is None and placement == "auto":
+        # Pure floating text anchored neatly near (tcx, tcy) without an arrow.
+        cand = _clamp_rect(tcx - pw // 2, tcy - ph // 2, pw, ph, mon_rect, margin=12)
+        if any(_rects_overlap(cand, occ, pad=6) for occ in occupied_pills):
+            cand, placed_side = _place_pill_relative(
+                target_rect, pw, ph, mon_rect, "auto", occupied_pills, gap=14
+            )
+        else:
+            placed_side = "auto"
+        return {
+            "id": mark_id,
+            "kind": "callout",
+            "screen": screen_num,
+            "rect": None,
+            "start": None,
+            "end": None,
+            "labelRect": cand,
+            "text": text,
+            "color": color,
+            "placement": placed_side,
+            "arrow": False,
+            "curved": False,
+        }
+
+    label_rect, placed_side = _place_pill_relative(
+        target_rect,
+        pw,
+        ph,
+        mon_rect,
+        placement,
+        occupied_pills,
+        gap=36 if want_arrow else 14,
+    )
+    start, end = _connector_endpoints(label_rect, target_rect) if want_arrow else (None, None)
+    return {
+        "id": mark_id,
+        "kind": "callout",
+        "screen": screen_num,
+        "rect": None,
+        "start": start,
+        "end": end,
+        "labelRect": label_rect,
+        "text": text,
+        "color": color,
+        "placement": placed_side,
+        "arrow": want_arrow,
+        "curved": curved if want_arrow else False,
+    }
+
+
+def apply_annotations(
+    existing: Sequence[Mapping[str, Any]],
+    raw_items: Sequence[Mapping[str, Any]],
+    view: Any,
+    *,
+    budget: DrawBudget | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Apply a batch of annotation specs to existing marks, returning (marks, summary)."""
+    items = validate_raw_annotations(list(raw_items))
+    marks: list[dict[str, Any]] = [dict(m) for m in existing]
+    if not items:
+        return marks, ""
+
+    if budget is not None:
+        budget.new_turn()
+
+    cleared = False
+    added = 0
+    seq = len(marks)
+    now = time.monotonic()
+    for item in items:
+        if item["kind"] == "clear":
+            marks.clear()
+            if budget is not None:
+                budget.cleared()
+            cleared = True
+            continue
+        occupied = [m["labelRect"] for m in marks if m.get("labelRect")]
+        seq += 1
+        try:
+            resolved = resolve_annotation(item, view, occupied_pills=occupied, auto_id=f"m{seq}")
+        except ValueError:
+            continue
+        if resolved is None:
+            continue
+        if budget is not None:
+            fake_cmd = type("_Cmd", (), {"verb": resolved["kind"], "args": {"id": resolved["id"]}})()
+            if budget.check(fake_cmd, now) is not None:
+                break
+        # Update in-place if an existing mark shares the same id.
+        replaced = False
+        for idx, prev in enumerate(marks):
+            if prev.get("id") == resolved["id"]:
+                marks[idx] = resolved
+                replaced = True
+                break
+        if not replaced:
+            if len(marks) >= MAX_ACTIVE_ANNOTATIONS:
+                marks.pop(0)
+            marks.append(resolved)
+        added += 1
+
+    if added:
+        unit = "mark" if added == 1 else "marks"
+        return marks, f"Verified · Placed {added} on-screen {unit}"
+    if cleared:
+        return marks, "Verified · Cleared on-screen annotations"
+    return marks, ""

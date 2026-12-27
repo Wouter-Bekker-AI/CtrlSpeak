@@ -4,6 +4,15 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.19 — 2026-12-27
+
+- Add **Skydive-style on-screen visual annotations** (`utils/annotations.py`, `ui/aurora/AssistantAnnotations.qml`) rendered as passive, click-through, capture-excluded Aurora Glass overlays across single and mixed-DPI dual-monitor desktops:
+  - **Floating labels & smart relative callouts** (`callout` with optional connector arrow and 4-side collision-free auto-placement so labels never cover the target they describe).
+  - **Directional arrows** (`arrow`, straight or curved, with double-pass white contrast halos and filled arrowheads pointing directly to any UI coordinate or `#N` element).
+  - **Element & region bounding-box highlights** (`box` with translucent glow, white contrast halo, and optional outside caption).
+- Extend OpenAI Vision strict schema (`RESPONSE_SCHEMA` `annotations` array, up to 8 coordinated marks per turn alongside `reply`, `done`, `say`, or desktop actions) and Freefall draw-verb fallback parity (`box`, `highlight`, `arrow`, `label`, `card`, `text`, `clear`), reusing Freefall's `asks_for_secret`, `strip_links`, and `DrawBudget` safety guards.
+- Add automatic 45s annotation lifecycle with immediate dismissal on new tasks, `Esc`, stopping the assistant, or the new compact **`Clear marks`** pill in the floating Agent Bar.
+
 ## 0.15.18 — 2026-12-27
 
 - Prioritize **OpenAI Vision (`gpt-6.1-terra`)** first under Auto (`task_provider == ""`) whenever an OpenAI key is saved in Windows Credential Manager (so users who also have a legacy Gemini key never silently fall back off OpenAI Vision), route natural-language requests to the autonomous vision runner whenever vision/tasks are enabled, and fall back to the runner if a local window command finds no exact title match.

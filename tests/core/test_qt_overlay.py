@@ -696,3 +696,175 @@ def test_set_dock_focusable_reapplies_capture_exclusion_after_show_and_restores_
         panel.dispose()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
+
+
+def test_project_annotations_to_screens_handles_mixed_dpi_dual_monitors():
+    from PySide6.QtCore import QRect
+    from utils.command_panel import project_annotations_to_screens
+
+    class FakeScreen:
+        def __init__(self, name, geom, dpr):
+            self._name = name
+            self._geom = geom
+            self._dpr = dpr
+
+        def name(self):
+            return self._name
+
+        def geometry(self):
+            return self._geom
+
+        def devicePixelRatio(self):
+            return self._dpr
+
+    # Display 1: 2560x1440 physical at 125% DPI (2048x1152 logical)
+    # Display 2: 1920x1080 physical at 100% DPI (1920x1080 logical) at x=2560
+    d1 = FakeScreen("DISPLAY1", QRect(0, 0, 2048, 1152), 1.25)
+    d2 = FakeScreen("DISPLAY2", QRect(2560, 0, 1920, 1080), 1.0)
+    phys = [
+        ("DISPLAY1", 0, 0, 2560, 1440),
+        ("DISPLAY2", 2560, 0, 1920, 1080),
+    ]
+    marks = [
+        {
+            "id": "m1", "kind": "box", "screen": 1,
+            "rect": [1280, 720, 250, 100], "start": None, "end": None,
+            "labelRect": [1280, 660, 200, 40], "text": "Primary action",
+            "color": "aurora", "placement": "above", "arrow": False, "curved": False,
+        },
+        {
+            "id": "m2", "kind": "callout", "screen": 2,
+            "rect": None, "start": [3600, 700], "end": [3875, 878],
+            "labelRect": [3460, 650, 220, 42], "text": "Fullscreen button",
+            "color": "cyan", "placement": "above", "arrow": True, "curved": True,
+        },
+    ]
+    grouped = project_annotations_to_screens(marks, [d1, d2], physical_monitors=phys)
+    assert set(grouped.keys()) == {d1, d2}
+    # D1 125% DPI: (1280, 720) -> (1024.0, 576.0), (250, 100) -> (200.0, 80.0)
+    assert grouped[d1][0]["rect"] == [1024.0, 576.0, 200.0, 80.0]
+    assert grouped[d1][0]["labelRect"] == [1024.0, 528.0, 160.0, 32.0]
+    # D2 100% DPI: (3875, 878) -> screen-local (1315.0, 878.0)
+    assert grouped[d2][0]["end"] == [1315.0, 878.0]
+    assert grouped[d2][0]["start"] == [1040.0, 700.0]
+    assert grouped[d2][0]["labelRect"] == [900.0, 650.0, 220.0, 42.0]
+
+
+def test_command_panel_annotations_overlay_renders_pixels_and_dock_clear_marks(qt_app, monkeypatch):
+    from PySide6.QtCore import QMetaObject, qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+    import utils.command_panel as panel_mod
+
+    screen = QGuiApplication.primaryScreen()
+    geom = screen.geometry()
+    dpr = float(screen.devicePixelRatio() or 1.0)
+    ox, oy = geom.x(), geom.y()
+
+    sample_marks = [
+        {
+            "id": "b1", "kind": "box", "screen": 1,
+            "rect": [ox + round(120 * dpr), oy + round(120 * dpr), round(220 * dpr), round(84 * dpr)],
+            "start": None, "end": None,
+            "labelRect": [ox + round(120 * dpr), oy + round(66 * dpr), round(210 * dpr), round(38 * dpr)],
+            "text": "Highlighted target region",
+            "color": "aurora", "placement": "above", "arrow": False, "curved": False,
+        },
+        {
+            "id": "a1", "kind": "arrow", "screen": 1,
+            "rect": None,
+            "start": [ox + round(440 * dpr), oy + round(240 * dpr)],
+            "end": [ox + round(340 * dpr), oy + round(162 * dpr)],
+            "labelRect": [ox + round(430 * dpr), oy + round(246 * dpr), round(180 * dpr), round(38 * dpr)],
+            "text": "Direct arrow pointer",
+            "color": "amber", "placement": "below", "arrow": True, "curved": True,
+        },
+        {
+            "id": "c1", "kind": "callout", "screen": 1,
+            "rect": None,
+            "start": [ox + round(200 * dpr), oy + round(360 * dpr)],
+            "end": [ox + round(260 * dpr), oy + round(430 * dpr)],
+            "labelRect": [ox + round(90 * dpr), oy + round(312 * dpr), round(230 * dpr), round(40 * dpr)],
+            "text": "Click here to continue",
+            "color": "green", "placement": "above", "arrow": True, "curved": False,
+        },
+    ]
+
+    fixture = dict(
+        number=30, assistant=True, enabled=True, key="f8", rect=None, visible=False,
+        phase="idle", title="Ready", message="", steps=[], seconds=0,
+        taskProvider="openai", taskModel="gpt-6.1-terra",
+        taskModels=["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
+        openaiTasksReady=True, tasks=True, runningTask=False, step=0, maxSteps=24,
+        handsFree=False, numbers=[], choices=[], annotations=[],
+    )
+    cleared = []
+
+    def clear_annotations():
+        cleared.append(True)
+        fixture["annotations"] = []
+
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture), approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None, clear_annotations=clear_annotations,
+        key="f8", task_detail="", heard="",
+    )
+
+    qml_errors = []
+    prev_handler = qInstallMessageHandler(
+        lambda _kind, _ctx, msg: qml_errors.append(str(msg))
+        if (".qml:" in str(msg) or "Binding loop" in str(msg)) else None
+    )
+    win32_calls = []
+    monkeypatch.setattr(panel_mod, "_ensure_click_through", lambda w: win32_calls.append("click_through") or True)
+    monkeypatch.setattr(panel_mod, "_exclude_from_capture", lambda w: win32_calls.append("exclude") or True)
+    monkeypatch.delenv("CTRLSPEAK_TEST_CAPTURE_ANNOTATIONS", raising=False)
+
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(40)
+        dock_root = panel.dock.rootObject()
+        clear_btn = dock_root.findChild(QQuickItem, "dockClearAnnotationsButton")
+        assert clear_btn is not None and not clear_btn.isVisible()
+        assert not panel.annotations
+
+        # Show annotations -> creates passive per-screen overlay, enforces click-through + capture exclusion.
+        fixture["annotations"] = sample_marks
+        panel.refresh()
+        QTest.qWait(120)
+        assert len(panel.annotations) == 1
+        overlay = next(iter(panel.annotations.values()))
+        assert overlay.isVisible()
+        assert overlay.flags() & Qt.WindowTransparentForInput
+        assert overlay.flags() & Qt.WindowDoesNotAcceptFocus
+        assert "click_through" in win32_calls and "exclude" in win32_calls
+        assert clear_btn.isVisible()
+
+        # Verify non-empty rendered pixels via grab_annotations().
+        frames = panel.grab_annotations()
+        assert len(frames) == 1
+        img = next(iter(frames.values()))
+        assert not img.isNull() and img.width() > 0 and img.height() > 0
+        raw = bytes(img.constBits())
+        assert any(b != 0 for b in raw), "Annotation overlay rendered completely blank"
+
+        # Test CTRLSPEAK_TEST_CAPTURE_ANNOTATIONS=1 skips WDA_EXCLUDEFROMCAPTURE even on fresh overlay creation.
+        panel._annotations([])
+        win32_calls.clear()
+        monkeypatch.setenv("CTRLSPEAK_TEST_CAPTURE_ANNOTATIONS", "1")
+        panel._annotations(sample_marks)
+        assert "click_through" in win32_calls
+        assert "exclude" not in win32_calls
+
+        # Clicking "Clear marks" in AssistantDock clears annotations and hides overlay.
+        assert QMetaObject.invokeMethod(clear_btn, "click")
+        QTest.qWait(60)
+        assert cleared == [True]
+        assert not panel.annotations
+        assert not clear_btn.isVisible()
+        assert not qml_errors, qml_errors
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+        qInstallMessageHandler(prev_handler)

@@ -123,6 +123,7 @@ common_hiddenimports = [
     'pynput',
     'requests',
     'utils.audio_cues',
+    'utils.annotations',
     'utils.dictation_modes',
     'utils.dictation_runtime',
     'utils.dictation_integration',
