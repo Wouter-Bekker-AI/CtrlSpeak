@@ -658,7 +658,17 @@ class CommandPanel:
                 if fallback and fallback != prev:
                     _restore_foreground_hwnd(fallback)
 
+    def _prepare_capture(self):
+        prep = getattr(self.commands, "prepare_capture", None)
+        if callable(prep):
+            try:
+                prep()
+            except Exception:
+                pass
+
     def _activate_dock_input(self):
+        if not self._dock_focusable:
+            self._prepare_capture()
         self._set_dock_focusable(True)
 
     def _dismiss_dock_input(self):
@@ -759,6 +769,7 @@ class CommandPanel:
         if phase in HIDE_DOCK_PHASES:
             return False
         if phase == "listening":
+            self._prepare_capture()
             self._override_listening_with_text("")
             return True
         if self.dock.isVisible() and self._dock_focusable:
@@ -768,6 +779,7 @@ class CommandPanel:
             self._reposition_dock(prefer_cursor=True)
             self.dock.show()
             return True
+        self._prepare_capture()
         self._set_dock_focusable(True)
         return True
 
@@ -888,6 +900,10 @@ class CommandPanel:
                 info.setdefault("persistentCard", info["replyKind"] in ("question", "reply", "paused"))
                 info.setdefault("hasConversation", bool(info["persistentCard"]))
             info["heard"] = getattr(self.commands, "task_detail", "") or getattr(self.commands, "heard", "")
+            info["batchStep"] = int(info.get("batchStep") or 0)
+            info["batchTotal"] = int(info.get("batchTotal") or 0)
+            info["batchLabel"] = str(info.get("batchLabel") or "")
+            info["elevatedNotice"] = str(info.get("elevatedNotice") or "")
             if info["phase"] == "listening" and info["heard"] and info.get("history"):
                 info["message"] = info["history"][0]["result"]
         if info.get("assistant") and info["phase"] == "listening":

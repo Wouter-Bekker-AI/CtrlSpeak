@@ -427,13 +427,18 @@ def main() -> int:
                 fixture.update(
                     phase="checking", visible=True, runningTask=True, step=3, maxSteps=24,
                     title="Task · Step 3 of 24", message="Inspecting your screens…",
+                    batchStep=2, batchTotal=3, batchLabel="Typing",
+                    elevatedNotice="Task Manager is running as Administrator — click it yourself to continue.",
                 )
                 dry.refresh()
                 QTest.qWait(110)
                 assert dry.dock.isVisible() and (dry.dock.flags() & Qt.WindowDoesNotAcceptFocus)
+                assert dry.dock.rootObject().findChild(QObject, "dockStatusLabel").property("text") == "Step 3 · Action 2/3 · Typing…"
+                assert dry.dock.rootObject().findChild(QObject, "dockElevatedNoticeCard").property("visible") is True
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-working.png"))
                     screenshot_names.append("assistant-working.png")
+                fixture.update(batchStep=0, batchTotal=0, batchLabel="", elevatedNotice="")
                 mock_commands.task_detail = "Calculated 47 × 13 = 611 in Calculator and copied to Notepad."
                 fixture.update(
                     phase="result", visible=True, runningTask=False, step=0,

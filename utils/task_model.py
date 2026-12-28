@@ -136,7 +136,7 @@ def next_turn(commands, goal, history, view, valid, *, notes=()):
         raise Unavailable("Window changed while planning.")
     if (not isinstance(answer, dict)
             or not {"action", "expect", "review"} <= set(answer)
-            or not set(answer) <= {"action", "expect", "review", "annotations"}
+            or not set(answer) <= {"action", "expect", "review", "annotations", "steps"}
             or not isinstance(answer["review"], bool) or not isinstance(answer["action"], str)
             or not isinstance(answer["expect"], str) or not 0 < len(answer["action"]) <= 2200
             or len(answer["expect"]) > 240 or not answer["action"].isprintable()):
@@ -149,4 +149,12 @@ def next_turn(commands, goal, history, view, valid, *, notes=()):
             raise Unavailable("Unexpected annotation format. Task stopped.") from None
     else:
         answer = dict(answer, annotations=[])
+    if "steps" in answer:
+        raw_steps = answer["steps"]
+        if (not isinstance(raw_steps, list) or len(raw_steps) > 5
+                or not all(isinstance(s, str) and 0 < len(s) <= 2200 and s.isprintable() for s in raw_steps)):
+            raise Unavailable("Unexpected batch steps format. Task stopped.")
+        answer = dict(answer, steps=list(raw_steps))
+    else:
+        answer = dict(answer, steps=[])
     return answer

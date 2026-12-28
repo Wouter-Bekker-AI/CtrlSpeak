@@ -112,6 +112,10 @@ class Commands:
         self.rect = None
         self.annotations = []
         self.annotations_until = 0.0
+        self.batch_step = 0
+        self.batch_total = 0
+        self.batch_label = ""
+        self.elevated_notice = ""
         self.phase, self.title, self.message = "idle", "Ready", ""
         self.until = 0
         self.history = deque(maxlen=8)
@@ -135,6 +139,10 @@ class Commands:
             self.phase, self.title, self.message = "idle", "Ready", ""
             self.rect = self.panel = None
             self.until = 0
+            self.batch_step = 0
+            self.batch_total = 0
+            self.batch_label = ""
+            self.elevated_notice = ""
             if not self.enabled:
                 self.assistant.off()
                 self.history.clear()
@@ -247,10 +255,35 @@ class Commands:
             self.annotations = []
             self.annotations_until = 0.0
 
+    def set_batch_progress(self, step: int, total: int, label: str = "") -> None:
+        with self.lock:
+            self.batch_step = max(0, int(step))
+            self.batch_total = max(0, int(total))
+            self.batch_label = str(label or "").strip()[:48]
+
+    def set_elevated_notice(self, notice: str = "") -> None:
+        with self.lock:
+            self.elevated_notice = " ".join(str(notice or "").split())[:220]
+
+    def prepare_capture(self) -> bool:
+        """Warm-capture full desktop ahead of Turn 1 (Agent Bar open or voice command)."""
+        with self.lock:
+            if not (self.enabled and self.assistant.enabled and self.assistant.tasks) or self.busy():
+                return False
+            provider = self.effective_task_provider()
+        if provider != "openai":
+            return False
+        try:
+            from utils import task_desktop
+            return bool(task_desktop.prefetch_desktop())
+        except Exception:
+            return False
+
     def clear_conversation(self) -> None:
         with self.lock:
             self.conversation.clear()
             self.task_detail = ""
+            self.elevated_notice = ""
             if not self.request:
                 self.heard = ""
                 self.until = 0
@@ -336,6 +369,10 @@ class Commands:
                         taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
                         openaiTasksReady=self.openai_tasks_ready(),
                         step=step, maxSteps=TASK_LIMIT,
+                        batchStep=self.batch_step,
+                        batchTotal=self.batch_total,
+                        batchLabel=self.batch_label,
+                        elevatedNotice=self.elevated_notice,
                         awaitingReply=conv.reply_kind == "question",
                         pausedTask=conv.reply_kind == "paused",
                         replyKind=conv.reply_kind,
@@ -363,6 +400,9 @@ class Commands:
                 self.assistant.live = False
             self.listen_after = self.clock() + .45
             self.rect, self.panel = outline, None
+            self.batch_step = 0
+            self.batch_total = 0
+            self.batch_label = ""
             self.outline_target = job.target
             self.phase, self.message = "result", message
             self.until = self.clock() + (10 if job.task else 5 if self.assistant.enabled else 4 if outline else 3)
@@ -383,6 +423,10 @@ class Commands:
             self.assistant.live = False
             self.assistant.clear_numbers()
             self.clear_annotations()
+            self.batch_step = 0
+            self.batch_total = 0
+            self.batch_label = ""
+            self.elevated_notice = ""
             job = self.request
             if not job:
                 self.heard = self.task_detail = ""
@@ -457,25 +501,40 @@ class Commands:
                         not self.host.client_enabled or not text.strip() or len(text) > 600):
                     return False
                 self.serial += 1
+                self.elevated_notice = ""
+                self.batch_step = self.batch_total = 0
+                self.batch_label = ""
                 job = self.request = Request(self.serial, self.clock(), self.desktop.foreground(), route="Typed")
                 self.phase, self.title, self.message = "checking", "Finding the target", ""
                 self._spawn(job, lambda request: self.propose(request, text))
                 return True
 
     def start(self, *, continuing=False):
+        prefetch_target = None
         with self.lock:
             if not self.enabled or self.busy() or not self.host.client_enabled:
                 return False
             self.serial += 1
+            self.elevated_notice = ""
+            self.batch_step = self.batch_total = 0
+            self.batch_label = ""
             job = self.request = Request(self.serial, self.clock(), self.desktop.foreground())
             self.rect = self.panel = None
             self.phase, self.title = "listening", "Listening for a command"
             if self.assistant.enabled:
                 self.message = "Hands-free · Esc pauses" if continuing else "Release to act · Tap for hands-free"
+                if self.assistant.tasks and self.effective_task_provider() == "openai":
+                    prefetch_target = job.target
             else:
                 self.message = "Release " + self.key.upper() + " to preview  ·  Esc cancels"
             self._spawn(job, self._listen)
-            return True
+        if prefetch_target is not None:
+            try:
+                from utils import task_desktop
+                task_desktop.prefetch_desktop(prefetch_target)
+            except Exception:
+                pass
+        return True
 
     def release(self):
         with self.lock:
@@ -805,6 +864,7 @@ class Commands:
                 self.heard = ""
                 if not self.conversation.persistent():
                     self.task_detail = ""
+                    self.elevated_notice = ""
             if not job:
                 if self.rect and (self.clock() >= self.until or
                                   self.desktop.foreground() != self.outline_target):

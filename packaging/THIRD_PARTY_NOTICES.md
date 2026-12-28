@@ -99,10 +99,12 @@ SOFTWARE.
 
 ## OpenSky
 
-https://github.com/saadkamal/opensky/tree/910c29d84147333782562e6d37d8ab99e618a82f
-CtrlSpeak adapts the C# UI Automation state and invocation code in app/controls/windows.js
-and ports the number selection and layout from app/controls/numbers.js and scroll
-verification from app/controls/outcome.js to Python and Qt.
+https://github.com/saadkamal/opensky/tree/20b21ac (and earlier revision 910c29d84147333782562e6d37d8ab99e618a82f)
+CtrlSpeak adapts the C# UI Automation state and invocation code in app/controls/windows.js,
+ports the number selection and layout from app/controls/numbers.js and scroll verification
+from app/controls/outcome.js, and adapts pre-batch action validation, lively-surface pixel
+guarding, and non-covering callout placement/contrast halos from app/commands.js,
+app/controls/guard.js, app/label.js, and app/label.css to Python and Qt.
 
 MIT License
 

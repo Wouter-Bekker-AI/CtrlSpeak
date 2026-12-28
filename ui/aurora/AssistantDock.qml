@@ -75,6 +75,12 @@ Item {
                                                 : taskModel
     readonly property bool hasNumbers: !!(info.numbers && info.numbers.length > 0)
     readonly property bool hasAnnotations: !!(info.annotations && info.annotations.length > 0)
+    readonly property int batchStep: Number(info.batchStep || 0)
+    readonly property int batchTotal: Number(info.batchTotal || 0)
+    readonly property string batchLabel: String(info.batchLabel || "").trim()
+    readonly property bool hasBatch: batchTotal > 1 && batchStep > 0
+    readonly property string elevatedNotice: String(info.elevatedNotice || "").trim()
+    readonly property bool hasElevatedNotice: elevatedNotice.length > 0
     readonly property bool hasResultBanner: !working && (
         hasNumbers || persistentCard || info.phase === "result"
         || (!!info.visible && (!!info.message || !!info.heard || agentReply.length > 0))
@@ -84,6 +90,13 @@ Item {
         var msg = String(info.message || "").trim()
         var stepNum = Number(info.step || 0)
         var maxSteps = Number(info.maxSteps || 0)
+        if (hasBatch) {
+            var lbl = batchLabel
+            if (lbl.length > 0 && lbl.charAt(lbl.length - 1) !== "…" && lbl.charAt(lbl.length - 1) !== ".")
+                lbl = lbl + "…"
+            var batchPart = "Action " + batchStep + "/" + batchTotal + (lbl ? " · " + lbl : "")
+            return stepNum > 0 ? ("Step " + stepNum + " · " + batchPart) : batchPart
+        }
         if (stepNum > 0 && maxSteps > 0) {
             var prefix = "Step " + stepNum + " of " + maxSteps
             return msg ? prefix + " · " + msg : prefix
@@ -742,6 +755,61 @@ Item {
                         text: dock.taskProvider === "openai"
                               ? "Save OpenAI key in System"
                               : "Configure in Commands → Google AI"
+                    }
+                }
+            }
+
+            Rectangle {
+                id: elevatedNoticeCard
+                objectName: "dockElevatedNoticeCard"
+                visible: dock.hasElevatedNotice
+                Layout.fillWidth: true
+                implicitHeight: Math.ceil(elevatedNoticeRow.implicitHeight) + 14
+                radius: 13
+                color: "#FFF6E5"
+                border.width: 1.2
+                border.color: "#E8BA6B"
+
+                RowLayout {
+                    id: elevatedNoticeRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 11
+                    spacing: 8
+
+                    Rectangle {
+                        implicitHeight: 20
+                        implicitWidth: adminBadgeText.implicitWidth + 14
+                        radius: 10
+                        color: "#FBE0AE"
+                        border.width: 1
+                        border.color: "#E7B966"
+                        Text {
+                            id: adminBadgeText
+                            anchors.centerIn: parent
+                            text: "ADMIN"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 0.6
+                            color: "#8A4F04"
+                        }
+                    }
+
+                    Label {
+                        objectName: "dockElevatedNoticeText"
+                        Layout.fillWidth: true
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: "#6B3C04"
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        text: dock.elevatedNotice
                     }
                 }
             }

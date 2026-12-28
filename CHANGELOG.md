@@ -4,6 +4,15 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.20 — 2026-12-29
+
+- Add **safe multi-action batching** (`utils/task_batch.py`, `utils/task_openai.py`, `utils/desktop_tasks.py`, `ui/aurora/AssistantDock.qml`): OpenAI Vision can chain up to 6 validated actions in a single turn (such as `type #N -> press enter` or `click X Y -> type`), guarded by OpenSky-style pre-batch stale-coordinate validation, solo-only review/`done`/`reply`/`say` isolation, mid-batch focus/cancellation checks without auto-retry, and live `"Step N · Action k/m"` Agent Bar narration — cutting multi-step task wall times by **>2x** on live dual-monitor workflows.
+- Add **speculative Turn-1 desktop capture** (`utils/task_desktop.py`, `utils/voice_commands.py`, `utils/command_panel.py`): warm background capture begins as soon as the Agent Bar opens or voice listening starts (`2.5s` TTL with HWND & display validation), cutting Turn-1 observation latency from `~328 ms` to `~62 ms`.
+- Fix **multi-clause & locale-decimal completion corroboration** (`utils/task_desktop.py`): `View.corroborates()` now verifies salient facts, hyphenated codes, and `.` ↔ `,` locale decimals (e.g. `437,6` vs `437.6`) across `controls + local_ocr + open_windows + verified_outcomes` while remaining fail-closed, eliminating false `done` rejections.
+- Add **read-only Administrator / UIPI window awareness** (`utils/desktop_windows.py`, `utils/task_desktop.py`, `ui/aurora/AssistantDock.qml`): ordinary input stays strictly fail-closed while read-only `elevated_windows` metadata lets the assistant explain elevated-window blocks cleanly with an amber `ADMIN` guidance card in the Agent Bar.
+- Polish **on-screen annotation arrowheads** (`utils/annotations.py`): arrows targeting UIA `#N` controls or compact buttons now snap ~5px outside the nearest bounding edge so arrowheads never obscure button text.
+- Fix Windows Guide verification event-loop starvation (`scripts/verify_assistant_aurora.py`) and update MIT attribution in `packaging/THIRD_PARTY_NOTICES.md`.
+
 ## 0.15.19 — 2026-12-27
 
 - Add **Skydive-style on-screen visual annotations** (`utils/annotations.py`, `ui/aurora/AssistantAnnotations.qml`) rendered as passive, click-through, capture-excluded Aurora Glass overlays across single and mixed-DPI dual-monitor desktops:

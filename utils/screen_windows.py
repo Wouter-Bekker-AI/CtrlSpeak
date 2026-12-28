@@ -52,8 +52,10 @@ def _default_input_desktop():
 
 
 def protect(window, *, allow_minimized=False):
-    if not window or not _default_input_desktop() or not _ordinary_process(window.pid):
+    if not window or not _default_input_desktop():
         raise Unavailable("Select an ordinary Windows app.")
+    if not _ordinary_process(window.pid):
+        raise Unavailable("Administrator (elevated) window is protected by Windows UIPI. Select an ordinary Windows app.")
     pid = w.DWORD()
     user = ctypes.windll.user32
     user.GetWindowThreadProcessId(w.HWND(window.hwnd), ctypes.byref(pid))
@@ -644,7 +646,7 @@ def click_point(point, valid, arrived, gesture="click"):
             raise Unavailable("Protected desktop. No action taken.")
         owner = window_at(dest)
         if owner and not _ordinary_process(owner[1]):
-            raise Unavailable("Cannot click an elevated or protected window.")
+            raise Unavailable("Cannot click an elevated Administrator window (protected by Windows UIPI).")
     if not valid():
         raise Unavailable("Cancelled.")
     glide(dest, valid)
@@ -673,7 +675,7 @@ def move_point(point, valid):
             raise Unavailable("Protected desktop. No action taken.")
         owner = window_at(dest)
         if owner and not _ordinary_process(owner[1]):
-            raise Unavailable("Cannot hover over an elevated or protected window.")
+            raise Unavailable("Cannot hover over an elevated Administrator window (protected by Windows UIPI).")
     if not valid():
         raise Unavailable("Cancelled.")
     # If already within 2 px of dest, nudge 3 px first so HTML5/Chrome fires WM_MOUSEMOVE

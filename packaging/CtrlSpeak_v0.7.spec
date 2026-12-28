@@ -124,6 +124,7 @@ common_hiddenimports = [
     'requests',
     'utils.audio_cues',
     'utils.annotations',
+    'utils.task_batch',
     'utils.dictation_modes',
     'utils.dictation_runtime',
     'utils.dictation_integration',

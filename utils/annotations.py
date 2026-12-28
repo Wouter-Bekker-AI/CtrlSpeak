@@ -259,6 +259,52 @@ def _place_pill_relative(
     return best_rect, best_side
 
 
+def _containing_compact_control(view: Any, px: int, py: int) -> list[int] | None:
+    """Return the smallest compact UIA control rect (<=420x160) containing (px, py)."""
+    hits = getattr(view, "hits", None) or {}
+    best_rect: list[int] | None = None
+    best_area = float("inf")
+    for hit in hits.values():
+        rect = getattr(hit, "rect", None)
+        if not rect or len(rect) != 4:
+            continue
+        x, y, w, h = (int(v) for v in rect)
+        if not (12 <= w <= 420 and 12 <= h <= 160):
+            continue
+        if x <= px <= x + w and y <= py <= y + h:
+            area = w * h
+            if area < best_area:
+                best_area = area
+                best_rect = [x, y, w, h]
+    return best_rect
+
+
+def _snap_point_to_box_edge(
+    start_pt: Sequence[int],
+    target_rect: Sequence[int],
+    *,
+    margin: int = 5,
+) -> list[int]:
+    """Snap an arrow tip onto the nearest edge of target_rect (+margin px outward)."""
+    sx, sy = float(start_pt[0]), float(start_pt[1])
+    tx, ty, tw, th = (float(v) for v in target_rect)
+    tcx, tcy = tx + tw / 2.0, ty + th / 2.0
+    half_w = tw / 2.0 + float(margin)
+    half_h = th / 2.0 + float(margin)
+    dx, dy = sx - tcx, sy - tcy
+    if abs(dx) < 1e-3 and abs(dy) < 1e-3:
+        return [int(round(tcx)), int(round(ty - margin))]
+    t_x = (half_w / abs(dx)) if abs(dx) > 1e-3 else float("inf")
+    t_y = (half_h / abs(dy)) if abs(dy) > 1e-3 else float("inf")
+    t = min(t_x, t_y)
+    # If start_pt is already inside the expanded box, clamp to the nearest outer edge.
+    if t > 1.0:
+        if t_x <= t_y:
+            return [int(round(tcx + (half_w if dx >= 0 else -half_w))), int(round(tcy))]
+        return [int(round(tcx)), int(round(tcy + (half_h if dy >= 0 else -half_h)))]
+    return [int(round(tcx + dx * t)), int(round(tcy + dy * t))]
+
+
 def _connector_endpoints(pill_rect: Sequence[int], target_rect: Sequence[int]) -> tuple[list[int], list[int]]:
     """Compute crisp connector line from nearest pill edge midpoint to target point/edge."""
     px, py, pw, ph = (int(v) for v in pill_rect)
@@ -276,18 +322,12 @@ def _connector_endpoints(pill_rect: Sequence[int], target_rect: Sequence[int]) -
         sx = max(px + 12, min(px + pw - 12, tcx))
         sy = py + ph if dy > 0 else py
 
-    # For point-sized targets, land right on (tcx, tcy); for boxes, land on nearest edge.
+    # For point-sized targets, land right on (tcx, tcy); for controls/boxes,
+    # snap cleanly 5 px outside the nearest bounding edge so arrowheads never cover text.
     if tw <= 10 and th <= 10:
         ex, ey = tcx, tcy
     else:
-        edx = sx - tcx
-        edy = sy - tcy
-        if abs(edx) * th > abs(edy) * tw:
-            ex = tx + tw if edx > 0 else tx
-            ey = max(ty + 4, min(ty + th - 4, sy))
-        else:
-            ex = max(tx + 4, min(tx + tw - 4, sx))
-            ey = ty + th if edy > 0 else ty
+        ex, ey = _snap_point_to_box_edge((sx, sy), target_rect, margin=5)
     return [int(sx), int(sy)], [int(ex), int(ey)]
 
 
@@ -445,7 +485,9 @@ def resolve_annotation(
         }
 
     if kind == "arrow":
+        snap_box: list[int] | None = None
         if elem_rect is not None:
+            snap_box = elem_rect
             ex, ey = elem_rect[0] + elem_rect[2] // 2, elem_rect[1] + elem_rect[3] // 2
             if gx is not None and gy is not None:
                 sx, sy = _grid_point_to_physical(view, gx, gy)
@@ -454,8 +496,11 @@ def resolve_annotation(
         elif gx is not None and gy is not None and gx2 is not None and gy2 is not None:
             sx, sy = _grid_point_to_physical(view, gx, gy)
             ex, ey = _grid_point_to_physical(view, gx2, gy2)
+            snap_box = _containing_compact_control(view, ex, ey)
         else:
             raise ValueError("Arrow annotation needs (x, y) and (x2, y2) or element #N.")
+        if snap_box is not None:
+            ex, ey = _snap_point_to_box_edge((sx, sy), snap_box, margin=5)
         screen_num, mon_rect = _monitor_for_point(ex, ey, monitors)
         ml, mt, mr, mb = mon_rect
         sx = max(ml + 8, min(mr - 8, sx))
@@ -496,19 +541,20 @@ def resolve_annotation(
     # kind == "callout" (floating text or relative callout with optional arrow)
     if not text:
         raise ValueError("Callout annotation requires non-empty text.")
+    want_arrow = True if raw.get("arrow") is None else bool(raw.get("arrow"))
+    curved = True if raw.get("curved") is None else bool(raw.get("curved"))
     if elem_rect is not None:
         target_rect = elem_rect
         tcx, tcy = elem_rect[0] + elem_rect[2] // 2, elem_rect[1] + elem_rect[3] // 2
     elif gx is not None and gy is not None:
         tcx, tcy = _grid_point_to_physical(view, gx, gy)
-        target_rect = [tcx - 3, tcy - 3, 6, 6]
+        matched_ctrl = _containing_compact_control(view, tcx, tcy) if want_arrow else None
+        target_rect = matched_ctrl if matched_ctrl is not None else [tcx - 3, tcy - 3, 6, 6]
     else:
         raise ValueError("Callout annotation needs element #N or (x, y).")
 
     screen_num, mon_rect = _monitor_for_point(tcx, tcy, monitors)
     pw, ph = _estimate_pill_size(text)
-    want_arrow = True if raw.get("arrow") is None else bool(raw.get("arrow"))
-    curved = True if raw.get("curved") is None else bool(raw.get("curved"))
 
     if not want_arrow and elem_rect is None and placement == "auto":
         # Pure floating text anchored neatly near (tcx, tcy) without an arrow.

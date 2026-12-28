@@ -116,8 +116,45 @@ def test_box_highlight_and_explicit_directional_arrow():
     assert arrow["kind"] == "arrow"
     assert arrow["screen"] == 2
     assert arrow["arrow"] is True and arrow["curved"] is True
-    assert arrow["end"] == [3232, 524]  # Center of element #1 (3200+32, 500+24)
+    # Arrowhead snaps ~5px outside element #1 [3200, 500, 64, 48] so it never covers button text
+    ex, ey = arrow["end"]
+    assert not (3200 <= ex <= 3264 and 500 <= ey <= 548)
+    assert min(abs(ex - 3200), abs(ex - 3264), abs(ey - 500), abs(ey - 548)) <= 6
     assert arrow["labelRect"] is not None
+
+
+def test_arrow_and_callout_edge_snapping_for_raw_coords_inside_compact_control():
+    view = _dual_monitor_view()
+    # Add a huge background panel hit (should NOT trigger compact-control snapping)
+    bg_hit = Hit(view.target, "pane", "Document", (2600, 60, 1800, 900), "bg_pane", raw_name="Document")
+    view.hits[3] = bg_hit
+
+    # 1. Raw arrow (x2, y2) aimed at the center of compact Play button #1 [3200, 500, 64, 48]
+    #    snaps outside the button edge instead of obscuring the label.
+    raw_arrow = ann.resolve_annotation(
+        {"kind": "arrow", "x": 680, "y": 250, "x2": 721, "y2": 364, "text": "Click Play"},
+        view,
+    )
+    ex, ey = raw_arrow["end"]
+    assert not (3200 <= ex <= 3264 and 500 <= ey <= 548)
+    assert min(abs(ex - 3200), abs(ex - 3264), abs(ey - 500), abs(ey - 548)) <= 6
+
+    # 2. Raw arrow targeting an empty area inside the huge background pane stays at the exact target point
+    bg_arrow = ann.resolve_annotation(
+        {"kind": "arrow", "x": 620, "y": 150, "x2": 800, "y2": 600, "text": "Background"},
+        view,
+    )
+    expected_x2 = round(800 * 4480 / 1000)
+    expected_y2 = round(600 * 1440 / 1000)
+    assert bg_arrow["end"] == [expected_x2, expected_y2]
+
+    # 3. Callout arrow targeting element #1 also stops outside the control box
+    callout = ann.resolve_annotation(
+        {"kind": "callout", "element": 1, "text": "Resume playback", "placement": "above", "arrow": True},
+        view,
+    )
+    cx, cy = callout["end"]
+    assert not (3200 <= cx <= 3264 and 500 <= cy <= 548)
 
 
 def test_secret_prompt_blocked_links_stripped_id_update_clear_and_freefall_parity():

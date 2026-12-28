@@ -200,6 +200,199 @@ _FAST_PASTE_APPS = frozenset({"Notepad", "Visual Studio Code", "Word", "Chrome",
 _START_APPS_LOCK = threading.Lock()
 _START_APPS_CACHE: list[dict] | None = None
 
+SPECULATIVE_TTL_S = 2.5
+_PREFETCH_LOCK = threading.Lock()
+_PREFETCH_STATE: dict | None = None
+_PREFETCH_INFLIGHT = False
+_ORIG_INVENTORY = desktop_windows.inventory
+_ORIG_CAPTURE_DESKTOP = screen_vision.capture_desktop
+
+_CORROBORATE_STOPWORDS = frozenset({
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "to", "of", "in", "on", "at", "by", "for", "with", "from", "as", "into",
+    "and", "or", "but", "now", "has", "have", "had", "that", "this", "it", "its",
+    "both", "shows", "showing", "shown", "contains", "containing", "contained",
+    "displays", "displaying", "displayed", "visible", "verified", "matching",
+    "matches", "matched", "successfully", "confirmed", "currently",
+})
+_SINGLE_WORD_KNOWN_APPS = frozenset(
+    name for name in (*BUILTIN_APPS.keys(), *APP_PATHS.keys()) if " " not in name and len(name) >= 4
+)
+_HARD_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?:"
+    r"[A-Za-z0-9]+(?:[-_/][A-Za-z0-9]+)+"
+    r"|[A-Za-z]+\d[A-Za-z0-9]*"
+    r"|\d+[A-Za-z][A-Za-z0-9]*"
+    r"|\d+(?:[.,]\d+)*"
+    r")"
+    r"(?![A-Za-z0-9])"
+)
+
+
+def _canonical_numeric_forms(token: str) -> set[str]:
+    """Normalize locale decimal & thousands separators (e.g. '437,6' <-> '437.6')."""
+    forms: set[str] = set()
+
+    def _trim_decimal(val: str) -> str:
+        if "." in val:
+            whole, frac = val.split(".", 1)
+            frac = frac.rstrip("0")
+            return f"{whole}.{frac}" if frac else whole
+        return val
+
+    if "," in token and "." in token:
+        if token.rfind(".") > token.rfind(","):
+            # US/UK grouped decimal: 1,234.56 -> 1234.56
+            forms.add(_trim_decimal(token.replace(",", "")))
+        else:
+            # EU grouped decimal: 1.234,56 -> 1234.56
+            forms.add(_trim_decimal(token.replace(".", "").replace(",", ".")))
+    elif "," in token:
+        if re.fullmatch(r"\d{1,3}(?:,\d{3})+", token):
+            # Could be English thousands (1,000 -> 1000) or EU 3-decimal (1,250 -> 1.25).
+            forms.add(token.replace(",", ""))
+        if token.count(",") == 1:
+            forms.add(_trim_decimal(token.replace(",", ".")))
+    elif "." in token:
+        if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", token):
+            forms.add(token.replace(".", ""))
+        if token.count(".") == 1:
+            forms.add(_trim_decimal(token))
+    else:
+        forms.add(token)
+    return forms
+
+
+def _extract_hard_tokens(text: str) -> list[tuple[str, set[str], bool]]:
+    """Extract numbers, locale decimals, and alphanumeric codes (e.g. 437.6, 7842-K)."""
+    results: list[tuple[str, set[str], bool]] = []
+    seen: set[str] = set()
+    for match in _HARD_TOKEN_RE.finditer(text or ""):
+        raw = match.group(0)
+        if not any(ch.isdigit() for ch in raw):
+            continue
+        key = raw.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        if re.fullmatch(r"\d+(?:[.,]\d+)*", raw):
+            forms = _canonical_numeric_forms(raw)
+            strong = (len(raw) >= 3) or ("." in raw) or ("," in raw)
+        else:
+            forms = {key}
+            strong = True
+        results.append((raw, forms, strong))
+    return results
+
+
+def _inventory_for_observe(target):
+    """Fetch (ordinary, elevated, displays) while honoring monkeypatched desktop_windows.inventory."""
+    if desktop_windows.inventory is _ORIG_INVENTORY and hasattr(desktop_windows, "inventory_with_elevated"):
+        return desktop_windows.inventory_with_elevated(target)
+    ordinary, displays = desktop_windows.inventory(target)
+    return ordinary, [], displays
+
+
+def _clear_prefetched() -> None:
+    global _PREFETCH_STATE
+    with _PREFETCH_LOCK:
+        _PREFETCH_STATE = None
+
+
+def prefetch_desktop(active_target=None, *, sync: bool = False) -> bool:
+    """Warm-capture full-desktop screenshot + downscale + window inventory off the UI thread."""
+    global _PREFETCH_INFLIGHT, _PREFETCH_STATE
+    if sys.platform != "win32" and screen_vision.capture_desktop is _ORIG_CAPTURE_DESKTOP:
+        return False
+    with _PREFETCH_LOCK:
+        if _PREFETCH_INFLIGHT:
+            return False
+        now = time.monotonic()
+        if _PREFETCH_STATE is not None and (now - _PREFETCH_STATE["captured_at"]) < 0.4:
+            return False
+        _PREFETCH_INFLIGHT = True
+
+    def _worker():
+        global _PREFETCH_INFLIGHT, _PREFETCH_STATE
+        try:
+            from PIL import Image
+            fg = active_target if active_target is not None else command_desktop.foreground()
+            apps, elevated, _displays = _inventory_for_observe(fg)
+            raw, dbox = screen_vision.capture_desktop(apps)
+            img = downscale(raw, 2048, resample=Image.Resampling.BICUBIC)
+            mon_rects = tuple(
+                (int(m["number"]), tuple(int(v) for v in m["rect"]))
+                for m in win.display_rects()
+                if isinstance(m, dict) and len(m.get("rect") or ()) == 4
+            )
+            state = {
+                "captured_at": time.monotonic(),
+                "fg_hwnd": getattr(fg, "hwnd", None),
+                "fg_pid": getattr(fg, "pid", None),
+                "apps": list(apps),
+                "elevated": list(elevated),
+                "raw": raw,
+                "dbox": dbox,
+                "img": img,
+                "mon_rects": mon_rects,
+            }
+            with _PREFETCH_LOCK:
+                _PREFETCH_STATE = state
+        except Exception:
+            pass
+        finally:
+            with _PREFETCH_LOCK:
+                _PREFETCH_INFLIGHT = False
+
+    if sync:
+        _worker()
+        with _PREFETCH_LOCK:
+            return _PREFETCH_STATE is not None
+    try:
+        threading.Thread(target=_worker, daemon=True, name="CtrlSpeakPrefetch").start()
+        return True
+    except RuntimeError:
+        with _PREFETCH_LOCK:
+            _PREFETCH_INFLIGHT = False
+        return False
+
+
+def consume_prefetched(target, *, ttl: float = SPECULATIVE_TTL_S) -> dict | None:
+    """Consume a fresh speculative full-desktop capture if monitors & foreground still match."""
+    global _PREFETCH_STATE
+    with _PREFETCH_LOCK:
+        state = _PREFETCH_STATE
+        _PREFETCH_STATE = None
+    if not state:
+        return None
+    if (time.monotonic() - state["captured_at"]) > max(0.1, float(ttl)):
+        return None
+    if state["mon_rects"]:
+        try:
+            current_rects = tuple(
+                (int(m["number"]), tuple(int(v) for v in m["rect"]))
+                for m in win.display_rects()
+                if isinstance(m, dict) and len(m.get("rect") or ()) == 4
+            )
+        except Exception:
+            return None
+        if current_rects != state["mon_rects"]:
+            return None
+    own_pid = os.getpid()
+    fg_hwnd = state.get("fg_hwnd")
+    fg_pid = state.get("fg_pid")
+    fg_ok = (
+        fg_hwnd in (None, 0)
+        or fg_pid == own_pid
+        or target is None
+        or getattr(target, "pid", None) == own_pid
+        or getattr(target, "hwnd", None) == fg_hwnd
+    )
+    if not fg_ok:
+        return None
+    return state
+
 
 def same(a, b):
     return bool(a and b and (a.pid, a.hwnd) == (b.pid, b.hwnd))
@@ -252,12 +445,18 @@ class View:
         return diff_box(self.image, other.image, threshold=threshold)[0] > limit
 
     def corroborates(self, evidence, *, verified_outcomes=()):
-        """Require a quotation in the last observation before reporting a result."""
+        """Require on-screen corroboration before reporting a result.
+
+        Supports exact substring matches plus fail-closed multi-clause and
+        locale-decimal matching (e.g. '437,6' <-> '437.6', '7842-K').
+        """
         def words(text):
-            return " ".join(re.findall(r"[^\W_]+", text.casefold()))
+            return " ".join(re.findall(r"[^\W_]+", str(text or "").casefold()))
+
         needle = words(evidence)
         if not needle:
             return False
+
         labels = [self.prompt.get("app", ""), *self.prompt.get("local_ocr", []), *verified_outcomes]
         labels.extend(el["label"] for el in self.prompt["controls"]
                       if el["role"] != "tabitem" or el.get("selected_or_on") is not False)
@@ -274,11 +473,53 @@ class View:
             labels.append("fullscreen full screen")
         elif state == "maximized":
             labels.append("maximized")
-        def contains(label):
-            return " " + needle + " " in " " + words(label) + " "
-        if any(map(contains, labels)):
-            return True
-        if self.prompt.get("local_ocr") and contains(" ".join(self.prompt["local_ocr"])):
+
+        ev_hard = _extract_hard_tokens(evidence)
+        ev_words = needle.split()
+        hard_word_pieces = set()
+        for raw_tok, _forms, _strong in ev_hard:
+            hard_word_pieces.update(words(raw_tok).split())
+        salient_words = [
+            w for w in ev_words
+            if w not in _CORROBORATE_STOPWORDS and w not in hard_word_pieces and not w.isdigit()
+        ]
+        mentioned_apps = [w for w in ev_words if w in _SINGLE_WORD_KNOWN_APPS]
+
+        def _matches_chunks(chunks, *, allow_joined_exact=False):
+            padded_needle = " " + needle + " "
+            if any(padded_needle in (" " + words(c) + " ") for c in chunks):
+                return True
+            joined_text = " ".join(str(c or "") for c in chunks)
+            joined_words_str = " " + words(joined_text) + " "
+            if allow_joined_exact and padded_needle in joined_words_str:
+                return True
+            corpus_words = set(joined_words_str.split())
+            if mentioned_apps and not all(app in corpus_words for app in mentioned_apps):
+                return False
+            if ev_hard:
+                corpus_hard: set[str] = set()
+                for _raw, forms, _strong in _extract_hard_tokens(joined_text):
+                    corpus_hard.update(forms)
+                for raw_tok, forms, _strong in ev_hard:
+                    if forms & corpus_hard:
+                        continue
+                    tok_words = words(raw_tok)
+                    if tok_words and (" " + tok_words + " ") in joined_words_str:
+                        continue
+                    return False
+                has_strong = any(strong for _raw, _forms, strong in ev_hard)
+                if salient_words:
+                    if has_strong:
+                        return any(w in corpus_words for w in salient_words)
+                    return all(w in corpus_words for w in salient_words)
+                return True
+            # Pure descriptive / multi-clause evidence without numbers or codes:
+            # require every salient non-stopword token to appear in the corpus.
+            if len(ev_words) >= 2 and salient_words:
+                return all(w in corpus_words for w in salient_words)
+            return False
+
+        if _matches_chunks(labels, allow_joined_exact=bool(self.prompt.get("local_ocr"))):
             return True
         if self.image is not None and self.prompt.get("image_size"):
             ocr_targets = []
@@ -288,10 +529,12 @@ class View:
                     ocr_targets.append(native)
             if "local_ocr" not in self.prompt or not ocr_targets:
                 ocr_targets.append(self.image)
+            accumulated = list(labels)
             for candidate in ocr_targets:
                 try:
                     ocr_lines = [" ".join(w["text"] for w in line) for line in screen_vision.read_text(candidate)]
-                    if any(map(contains, ocr_lines)) or contains(" ".join(ocr_lines)):
+                    accumulated.extend(ocr_lines)
+                    if _matches_chunks(ocr_lines, allow_joined_exact=True) or _matches_chunks(accumulated, allow_joined_exact=True):
                         return True
                 except Unavailable:
                     pass
@@ -525,15 +768,43 @@ def _window_summary(apps, target, view_box=None, *, monitors=None, bounds_out=No
     return rows
 
 
-def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_desktop=False, zoom_box=None):
+def _elevated_summary(elevated, view_box=None):
+    rows = []
+    for row in elevated[:12]:
+        app = row.target.app
+        title = "" if BLOCKED.search(app) or BLOCKED.search(row.title) else row.title[:80]
+        entry = dict(
+            app=app,
+            title=title,
+            screen=row.display.number,
+            minimized=row.minimized,
+            elevated=True,
+        )
+        if view_box and not row.minimized and not BLOCKED.search(app):
+            try:
+                entry["grid"] = _grid_rect(win.bounds(row.target), view_box)
+            except Unavailable:
+                pass
+        rows.append(entry)
+    return rows
+
+
+def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_desktop=False, zoom_box=None, use_prefetch=False):
     if not valid():
         raise Unavailable("Task interrupted.")
-    apps, _ = desktop_windows.inventory(target)
+    prefetched = consume_prefetched(target) if (full_desktop and use_prefetch and zoom_box is None) else None
+    if prefetched is not None:
+        apps = prefetched["apps"]
+        elevated = prefetched["elevated"]
+    else:
+        apps, elevated, _ = _inventory_for_observe(target)
     names = list(dict.fromkeys(row.target.app for row in apps))[:36]
     if full_desktop:
         from PIL import Image
 
         def _capture_and_scale():
+            if prefetched is not None:
+                return prefetched["raw"], prefetched["dbox"], prefetched["img"], prefetched["dbox"], "desktop"
             raw, dbox = screen_vision.capture_desktop(apps)
             if zoom_box:
                 is_monitor = (zoom_box[2] - zoom_box[0]) >= 1200 and (zoom_box[3] - zoom_box[1]) >= 700
@@ -552,12 +823,16 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
             except Unavailable:
                 return target.app, (), None
 
-        # Hide capture + resize latency behind the active-window UIA scan.
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            cap_future = pool.submit(_capture_and_scale)
-            uia_future = pool.submit(_read_uia)
-            raw_image, desktop_box, image, view_box, scope = cap_future.result()
-            active_app, target_bounds, uia_rows = uia_future.result()
+        if prefetched is not None:
+            raw_image, desktop_box, image, view_box, scope = _capture_and_scale()
+            active_app, target_bounds, uia_rows = _read_uia()
+        else:
+            # Hide capture + resize latency behind the active-window UIA scan.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                cap_future = pool.submit(_capture_and_scale)
+                uia_future = pool.submit(_read_uia)
+                raw_image, desktop_box, image, view_box, scope = cap_future.result()
+                active_app, target_bounds, uia_rows = uia_future.result()
 
         lines, hits = [], {}
         if uia_rows is not None and target_bounds:
@@ -593,6 +868,8 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
             image_size=list(image.size),
             zoomed=(scope == "zoom"),
         )
+        if elevated:
+            prompt["elevated_windows"] = _elevated_summary(elevated, view_box=desktop_box)
         if scope == "zoom":
             prompt["zoom_box"] = list(view_box)
         if ocr:

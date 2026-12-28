@@ -953,3 +953,48 @@ def test_assistant_vad_calibrates_ambient_hum_and_ignores_steady_fan(rig, monkey
         c.worker.join(2)
     assert endpoints_seen and endpoints_seen[0] > 0
     assert rig.calls == [hit.center]
+
+
+def test_v01520_snapshot_batch_narration_uipi_notice_and_prepare_capture(rig, monkeypatch):
+    from utils import credential_store, task_desktop
+
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+    snap0 = c.snapshot()
+    assert snap0["batchStep"] == 0
+    assert snap0["batchTotal"] == 0
+    assert snap0["batchLabel"] == ""
+    assert snap0["elevatedNotice"] == ""
+
+    c.set_batch_progress(2, 3, "Typing")
+    c.set_elevated_notice("Task Manager runs as Administrator (Windows UIPI).")
+    snap1 = c.snapshot()
+    assert snap1["batchStep"] == 2
+    assert snap1["batchTotal"] == 3
+    assert snap1["batchLabel"] == "Typing"
+    assert "Administrator" in snap1["elevatedNotice"]
+
+    c.clear_conversation()
+    assert c.snapshot()["elevatedNotice"] == ""
+
+    c.set_elevated_notice("Admin window active")
+    c.cancel()
+    snap2 = c.snapshot()
+    assert snap2["batchStep"] == 0 and snap2["batchTotal"] == 0 and snap2["elevatedNotice"] == ""
+
+    # prepare_capture() triggers task_desktop.prefetch_desktop() only when OpenAI autonomous tasks are active & idle
+    calls = []
+    monkeypatch.setattr(task_desktop, "prefetch_desktop", lambda active_target=None: calls.append(active_target) or True)
+    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: "sk-test-key")
+    monkeypatch.setattr("utils.transcription_backend.get_session_openai_api_key", lambda: None)
+
+    assert c.prepare_capture() is False  # assistant/tasks off
+    c.assistant.enabled = True
+    c.assistant.tasks = True
+    c.task_provider = "gemini"
+    c.set_decision("synthetic-gemini", 1, False)
+    assert c.prepare_capture() is False  # non-OpenAI provider
+
+    c.set_task_provider("openai")
+    assert c.prepare_capture() is True
+    assert len(calls) == 1

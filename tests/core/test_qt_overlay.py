@@ -868,3 +868,84 @@ def test_command_panel_annotations_overlay_renders_pixels_and_dock_clear_marks(q
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
         qInstallMessageHandler(prev_handler)
+
+
+def test_agent_bar_batch_narration_uipi_notice_and_speculative_prefetch(qt_app):
+    from PySide6.QtCore import qInstallMessageHandler
+
+    fixture = dict(
+        number=40, assistant=True, enabled=True, key="f8", rect=None, visible=False,
+        phase="idle", title="Ready", message="", steps=[], seconds=0,
+        taskProvider="openai", taskModel="gpt-6.1-terra",
+        taskModels=["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
+        openaiTasksReady=True, tasks=True, runningTask=False, step=0, maxSteps=24,
+        handsFree=False, numbers=[], choices=[], annotations=[],
+        batchStep=0, batchTotal=0, batchLabel="", elevatedNotice="",
+    )
+    prefetches = []
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture), approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None,
+        prepare_capture=lambda: prefetches.append(True),
+        key="f8", task_detail="", heard="",
+    )
+    qml_errors = []
+    prev_handler = qInstallMessageHandler(
+        lambda _kind, _ctx, msg: qml_errors.append(str(msg))
+        if (".qml:" in str(msg) or "Binding loop" in str(msg)) else None
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(40)
+        dock_root = panel.dock.rootObject()
+        status_label = dock_root.findChild(QQuickItem, "dockStatusLabel")
+        uipi_card = dock_root.findChild(QQuickItem, "dockElevatedNoticeCard")
+        uipi_text = dock_root.findChild(QQuickItem, "dockElevatedNoticeText")
+        assert status_label is not None and uipi_card is not None and uipi_text is not None
+        assert not uipi_card.isVisible()
+
+        # 1. Opening Agent Bar triggers speculative Turn-1 capture; closing does not.
+        assert panel.toggle_agent_bar() is True
+        assert len(prefetches) == 1
+        assert panel.toggle_agent_bar() is True  # closes focus
+        assert len(prefetches) == 1
+        # Clicking input also triggers speculative prefetch when unfocused.
+        dock_root.requestFocus.emit()
+        QTest.qWait(30)
+        assert len(prefetches) == 2
+
+        # 2. Live multi-action batch readout shows concise "Step N · Action k/m · <label>…".
+        fixture.update(
+            phase="running", visible=True, runningTask=True, step=2, maxSteps=24,
+            title="Task", message="Running batch",
+            batchStep=2, batchTotal=3, batchLabel="Typing",
+        )
+        panel.refresh()
+        QTest.qWait(40)
+        assert status_label.property("text") == "Step 2 · Action 2/3 · Typing…"
+
+        # Single-step fallback when batchTotal <= 1 restores normal step readout.
+        fixture.update(batchStep=0, batchTotal=0, batchLabel="", message="Inspecting your screens…")
+        panel.refresh()
+        QTest.qWait(30)
+        assert status_label.property("text") == "Step 2 of 24 · Inspecting your screens…"
+
+        # 3. Elevated / Admin (UIPI) guidance pill appears cleanly and hides when cleared.
+        notice = "Task Manager is running as Administrator — click it yourself to continue."
+        fixture.update(phase="idle", visible=False, runningTask=False, step=0, elevatedNotice=notice)
+        panel.refresh()
+        QTest.qWait(40)
+        assert uipi_card.isVisible()
+        assert uipi_text.property("text") == notice
+
+        fixture.update(elevatedNotice="")
+        panel.refresh()
+        QTest.qWait(30)
+        assert not uipi_card.isVisible()
+        assert not qml_errors, qml_errors
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+        qInstallMessageHandler(prev_handler)

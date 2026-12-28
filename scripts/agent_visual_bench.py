@@ -877,8 +877,8 @@ def execute_live_runner(
         return ans
 
     class BenchRunner(desktop_tasks.Runner):
-        def observe(self):
-            view = super().observe()
+        def observe(self, **kwargs):
+            view = super().observe(**kwargs)
             if self.seq == 1 and view.raw_image is not None:
                 init_path = out_dir / "turn_00_init.png"
                 img = annotate_desktop_frame(
@@ -906,7 +906,7 @@ def execute_live_runner(
                 raise Unavailable(f"Unexpected review pause: {description}")
             return super().review(description, hit)
 
-        def act(self, view, cmd, answer):
+        def act(self, view, cmd, answer, **kwargs):
             turn_counter["n"] += 1
             idx = turn_counter["n"]
             target_pt, drag_end, target_box = _compute_action_geometry(view, cmd)
@@ -914,7 +914,7 @@ def execute_live_runner(
             err_msg = ""
             result = ""
             try:
-                result = super().act(view, cmd, answer)
+                result = super().act(view, cmd, answer, **kwargs)
                 return result
             except Exception as exc:
                 err_msg = str(exc)

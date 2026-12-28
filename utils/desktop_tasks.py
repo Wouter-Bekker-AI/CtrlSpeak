@@ -8,7 +8,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from utils import annotations as ann, command_desktop, screen_vision, screen_windows as win, task_desktop as desk, task_model
+from utils import annotations as ann, command_desktop, desktop_windows, screen_vision, screen_windows as win, task_batch, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
 from utils.freefall.commands import Command, NORM1000, PIXELS, _unquote, model_space, parse_all
 from utils.freefall.draw import DrawBudget
@@ -37,7 +37,9 @@ RECOVERABLE_ERRORS = (
     "covered", "outside", "changed", "focus", "unique", "missing", "ambiguous",
     "unsupported shortcut", "editable field", "declined", "matching",
     "window command", "usable action", "https", "scroll", "zoom", "corroborate",
+    "administrator", "elevated", "uipi", "batch", "bundled", "alone", "coordinates",
 )
+_UIPI_TOKENS = ("administrator", "elevated", "uipi")
 _SMART_QUOTES = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
 _WINDOW_LINE = re.compile(r'^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?window\s+"([^"\r\n]{1,200})"`?\s*$', re.I)
 _MONITOR_INSPECT = re.compile(
@@ -46,6 +48,36 @@ _MONITOR_INSPECT = re.compile(
 )
 _REPLY_LINE = re.compile(r'^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?reply\s*:?\s*(".*")`?\s*$', re.I)
 _FAST_LOCAL_APPS = frozenset({"notepad", "calculator", "file explorer", "settings", "paint"})
+
+
+class _BatchStepAbort(Exception):
+    """Stop remaining steps in a multi-action batch without retrying."""
+
+
+def _is_uipi_error(text: str) -> bool:
+    low = str(text or "").casefold()
+    return any(tok in low for tok in _UIPI_TOKENS)
+
+
+def _format_uipi_notice(message: str) -> str:
+    clean = " ".join(str(message or "").split())
+    if "administrator" in clean.casefold() or "uipi" in clean.casefold():
+        return clean[:220]
+    return f"{clean} Windows blocks automated input to Administrator windows (UIPI).".strip()[:220]
+
+
+def _matches_opened_app(requested_name: str, active_app: str) -> bool:
+    req = str(requested_name or "").strip().casefold()
+    app = str(active_app or "").strip()
+    if not req or not app:
+        return False
+    req = {"google chrome": "chrome", "microsoft edge": "edge", "mozilla firefox": "firefox"}.get(req, req)
+    app_key = desktop_windows._key(app)
+    expected = desk._KNOWN_APP_KEYS.get(req)
+    if expected is not None:
+        return app_key in expected
+    req_key = desktop_windows._key(req)
+    return bool(req_key) and (app_key == req_key or req_key in app_key or app_key in req_key)
 
 
 def requested(text):
@@ -224,8 +256,12 @@ class Runner:
         zoom = self.zoom_box
         self.zoom_box = None
         if self.full_desktop:
-            view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid,
-                                ocr=self.ocr, full_desktop=True, zoom_box=zoom)
+            if self.seq == 1 and zoom is None:
+                view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid,
+                                    ocr=self.ocr, full_desktop=True, zoom_box=zoom, use_prefetch=True)
+            else:
+                view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid,
+                                    ocr=self.ocr, full_desktop=True, zoom_box=zoom)
         else:
             view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid, ocr=self.ocr)
         self.ocr = False
@@ -275,20 +311,22 @@ class Runner:
         is_browser = bool(before.target and before.target.app in win.BROWSER_APPS.values())
         if cmd.verb == "move":
             initial_wait = .24
+        elif self.autonomous and cmd.verb == "window":
+            initial_wait = .06
         elif self.autonomous and is_browser and cmd.verb in ("click", "double", "press"):
-            initial_wait = .28
+            initial_wait = .26
         elif self.autonomous and app_low in _FAST_LOCAL_APPS and cmd.verb != "open":
-            initial_wait = .08
+            initial_wait = .07
         elif self.autonomous and cmd.verb in ("type", "el_type"):
-            initial_wait = .14
+            initial_wait = .12
         else:
-            initial_wait = .18
+            initial_wait = .16
         until = time.monotonic() + (3.5 if cmd.verb == "open" else .65)
         opened_new = False
         while True:
             if self.job.cancelled.wait(initial_wait) or not self.valid():
                 raise Unavailable("Task stopped.")
-            initial_wait = .14
+            initial_wait = .12
             current = self.c.desktop.foreground()
             if current and (cmd.verb != "open" or not desk.same(current, before.target)):
                 opened_new = cmd.verb == "open" and not desk.same(current, before.target)
@@ -300,7 +338,12 @@ class Runner:
         if opened_new:
             # Give newly launched/switched windows (especially UWP XAML apps) time to finish first-paint.
             app_name = (getattr(current, "app", "") or "").casefold()
-            paint_wait = .45 if app_name in ("calculator", "settings") else .32
+            if app_name in ("calculator", "settings"):
+                paint_wait = .42
+            elif app_name in _FAST_LOCAL_APPS:
+                paint_wait = .18
+            else:
+                paint_wait = .28
             if self.job.cancelled.wait(paint_wait) or not self.valid():
                 raise Unavailable("Task stopped.")
             current = self.c.desktop.foreground() or current
@@ -322,7 +365,7 @@ class Runner:
             self.job.target = current
         return self.observe()
 
-    def target(self, view, cmd, *, allow_lively=False):
+    def target(self, view, cmd, *, allow_lively=False, after_hover=False):
         if cmd.verb.startswith("el_"):
             return view.hits[cmd.args["el"]]
         if cmd.verb in ("click", "double", "drag"):
@@ -330,8 +373,13 @@ class Runner:
                 view.check_pixels((cmd.args["x1"], cmd.args["y1"]), (cmd.args["x2"], cmd.args["y2"]))
                 x, y = view.pixel(cmd.args["x1"], cmd.args["y1"])
             else:
-                view.check_pixels((cmd.args["x"], cmd.args["y"]), allow_lively=allow_lively)
-                x, y = view.pixel(cmd.args["x"], cmd.args["y"])
+                if after_hover and view.scope in ("desktop", "zoom"):
+                    x, y = view.pixel(cmd.args["x"], cmd.args["y"])
+                    if not view._same_window_and_bounds(x, y):
+                        raise win.StaleTarget("The visual target changed.")
+                else:
+                    view.check_pixels((cmd.args["x"], cmd.args["y"]), allow_lively=allow_lively)
+                    x, y = view.pixel(cmd.args["x"], cmd.args["y"])
             if view.scope == "window":
                 if not win.visible(view.target, (x, y)):
                     raise Unavailable("The visual target is covered.")
@@ -356,7 +404,7 @@ class Runner:
             return options[0]
         return None
 
-    def act(self, view, cmd, answer):
+    def act(self, view, cmd, answer, *, after_hover=False):
         if cmd.verb == "wait":
             if self.job.cancelled.wait(min(cmd.args["ms"], 2500)/1000):
                 raise Unavailable("Task stopped.")
@@ -391,7 +439,7 @@ class Runner:
             and cmd.verb in ("click", "double")
             and view.scope in ("desktop", "zoom")
         )
-        hit = self.target(view, cmd, allow_lively=allow_lively)
+        hit = self.target(view, cmd, allow_lively=allow_lively, after_hover=after_hover)
         if (answer["review"] or review_needed(cmd, self.goal, hit, self.last_field, autonomous=self.autonomous)):
             detail = cmd.raw + (" · " + hit.caption if hit else "")
             if len(detail) > 220:
@@ -547,6 +595,193 @@ class Runner:
                 self.drew_annotations = True
         return summary
 
+    def _set_batch_progress(self, step: int, total: int, label: str = "") -> None:
+        if hasattr(self.c, "set_batch_progress"):
+            self.c.set_batch_progress(step, total, label)
+
+    def _set_uipi_notice(self, message: str) -> None:
+        if hasattr(self.c, "set_elevated_notice"):
+            self.c.set_elevated_notice(_format_uipi_notice(message))
+
+    def _finalize_post_settle(self, current, after, primary_verb, action_text, expected_text, observed_text, *, verified=False):
+        changed = current.changed(after)
+        if (self.autonomous and not changed and not verified
+                and not observed_text.startswith("Shortcut sent · Clipboard")
+                and primary_verb not in ("wait", "inspect", "note", "move") and self.valid()):
+            # One bounded late-settle re-observe for async page/app rendering.
+            if not self.job.cancelled.wait(.30) and self.valid():
+                after = self.observe()
+                changed = current.changed(after)
+        structural = self._structural_outcomes(current, after)
+        if structural:
+            self.verified_outcomes.extend(structural)
+        self.last_structural_change = bool(structural)
+        if (current.image is not None and after.image is not None
+                and current.image.size == after.image.size):
+            self.last_visual_delta = diff_box(current.image, after.image, threshold=18)[0]
+        else:
+            self.last_visual_delta = 1.0 if structural else 0.0
+        if structural and not changed:
+            changed = True
+        if changed or verified:
+            self.recent.clear()
+            self.recent_points.clear()
+        if primary_verb != "wait" or changed:
+            self.last_changed = changed or verified
+        self.history.append(dict(action=action_text, expected=expected_text, observed=observed_text,
+                                 screen_changed=changed))
+        return after
+
+    def _run_batch(self, current, batch_cmds, answer):
+        """Execute a pre-validated multi-step batch with per-step guards and zero auto-retry."""
+        total = len(batch_cmds)
+        batch_view = current
+        completed_cmds = []
+        completed_results = []
+        last_cmd = None
+        last_mutating_cmd = None
+        aborted_msg = ""
+        hover_revealed = False
+        any_verified = False
+
+        try:
+            for idx, step_cmd in enumerate(batch_cmds):
+                self._set_batch_progress(idx + 1, total, task_batch.action_label(step_cmd))
+                if idx > 0:
+                    if not self.valid() or not win._wait_free(self.valid):
+                        raise Unavailable("Task stopped.")
+                    if last_cmd is not None and last_cmd.verb == "open":
+                        requested_name = last_cmd.args.get("text", "")
+                        is_url = bool(desk.link(requested_name))
+                        poll_until = time.monotonic() + 1.8
+                        live_fg = self.c.desktop.foreground()
+                        while time.monotonic() < poll_until:
+                            if self.job.cancelled.wait(.10) or not self.valid():
+                                raise Unavailable("Task stopped.")
+                            live_fg = self.c.desktop.foreground()
+                            if live_fg and (
+                                (not desk.same(live_fg, batch_view.target))
+                                or (not is_url and _matches_opened_app(requested_name, live_fg.app))
+                            ):
+                                break
+                        if not live_fg:
+                            aborted_msg = (
+                                f"Ran 1..{idx} ({'; '.join(c.as_written for c in completed_cmds)}); "
+                                f"skipped {idx + 1} ({step_cmd.as_written}): No active window after open."
+                            )
+                            break
+                        if not is_url and not _matches_opened_app(requested_name, live_fg.app):
+                            aborted_msg = (
+                                f"Ran 1..{idx} ({'; '.join(c.as_written for c in completed_cmds)}); "
+                                f"skipped {idx + 1} ({step_cmd.as_written}): Active window did not switch to {requested_name} yet."
+                            )
+                            break
+                        app_low = (live_fg.app or "").casefold()
+                        paint_wait = .40 if app_low in ("calculator", "settings") else .20
+                        if self.job.cancelled.wait(paint_wait) or not self.valid():
+                            raise Unavailable("Task stopped.")
+                        live_fg = self.c.desktop.foreground() or live_fg
+                    elif last_cmd is not None and last_cmd.verb in ("window", "click", "double", "el_press", "el_focus"):
+                        settle_pause = .12
+                        if self.job.cancelled.wait(settle_pause) or not self.valid():
+                            raise Unavailable("Task stopped.")
+                        live_fg = self.c.desktop.foreground()
+                    elif last_cmd is not None and last_cmd.verb in ("press", "type", "el_type"):
+                        if self.job.cancelled.wait(.06) or not self.valid():
+                            raise Unavailable("Task stopped.")
+                        live_fg = self.c.desktop.foreground()
+                    else:
+                        live_fg = self.c.desktop.foreground()
+
+                    if live_fg:
+                        if desk.BLOCKED.search(live_fg.app):
+                            aborted_msg = (
+                                f"Ran 1..{idx} ({'; '.join(c.as_written for c in completed_cmds)}); "
+                                f"skipped {idx + 1} ({step_cmd.as_written}): Protected password manager window took focus."
+                            )
+                            break
+                        if (step_cmd.verb in ("type", "press")
+                                and last_cmd is not None
+                                and last_cmd.verb in ("type", "press", "wait", "note")
+                                and batch_view.target is not None
+                                and live_fg.hwnd != batch_view.target.hwnd
+                                and live_fg.pid != batch_view.target.pid):
+                            aborted_msg = (
+                                f"Ran 1..{idx} ({'; '.join(c.as_written for c in completed_cmds)}); "
+                                f"skipped {idx + 1} ({step_cmd.as_written}): Foreground window changed unexpectedly."
+                            )
+                            break
+                        with self.c.lock:
+                            self.job.delivered = None
+                            self.job.changing_window = False
+                            self.job.target = live_fg
+                        if not desk.same(live_fg, batch_view.target):
+                            batch_view = desk.View(
+                                live_fg, batch_view.bounds, batch_view.table, {},
+                                batch_view.prompt, batch_view.image, batch_view.windows,
+                                scope=batch_view.scope, raw_image=batch_view.raw_image,
+                                raw_bounds=batch_view.raw_bounds, target_bounds=batch_view.target_bounds,
+                                window_bounds=batch_view.window_bounds,
+                            )
+
+                if step_cmd.verb == "note":
+                    if len(self.notes) < MAX_NOTES:
+                        self.notes.append(step_cmd.args["text"])
+                        res = f"Saved note ({len(self.notes)}/{MAX_NOTES})"
+                    else:
+                        res = f"Scratchpad full ({MAX_NOTES}/{MAX_NOTES})"
+                else:
+                    try:
+                        res = self.act(batch_view, step_cmd, answer, after_hover=hover_revealed)
+                    except (win.StaleTarget, Unavailable, _BatchStepAbort) as exc:
+                        with self.c.lock:
+                            self.job.changing_window = False
+                        if _is_uipi_error(str(exc)):
+                            self._set_uipi_notice(str(exc))
+                        if idx == 0 and not completed_cmds:
+                            raise
+                        if not self.valid():
+                            raise Unavailable("Task stopped.") from None
+                        aborted_msg = (
+                            f"Ran 1..{idx} ({'; '.join(c.as_written for c in completed_cmds)}); "
+                            f"skipped {idx + 1} ({step_cmd.as_written}): {exc}"
+                        )
+                        break
+
+                completed_cmds.append(step_cmd)
+                completed_results.append(res)
+                last_cmd = step_cmd
+                if step_cmd.verb == "move":
+                    hover_revealed = True
+                elif step_cmd.verb not in ("wait", "note"):
+                    hover_revealed = False
+                if step_cmd.verb not in ("wait", "inspect", "move", "note"):
+                    self.mutations += 1
+                    last_mutating_cmd = step_cmd
+                if res.startswith("Verified · "):
+                    self.verified_outcomes.append(res)
+                    any_verified = True
+        finally:
+            self._set_batch_progress(0, 0, "")
+
+        action_text = " ; ".join(c.as_written for c in batch_cmds)
+        if aborted_msg:
+            observed_text = aborted_msg
+        else:
+            observed_text = f"Ran {total}/{total} steps: " + " → ".join(completed_results)
+
+        settle_cmd = last_mutating_cmd or (completed_cmds[-1] if completed_cmds else None)
+        if settle_cmd is None or settle_cmd.verb == "note":
+            self.history.append(dict(action=action_text, expected=answer["expect"],
+                                     observed=observed_text, screen_changed=False))
+            return current
+
+        after = self.settle(settle_cmd, current)
+        return self._finalize_post_settle(
+            current, after, settle_cmd.verb, action_text, answer["expect"], observed_text,
+            verified=any_verified,
+        )
+
     def run(self):
         job = self.job
         with self.c.lock:
@@ -554,6 +789,10 @@ class Runner:
                 raise Unavailable("Enable autonomous tasks first.")
             if hasattr(self.c, "clear_annotations"):
                 self.c.clear_annotations()
+            if hasattr(self.c, "set_batch_progress"):
+                self.c.set_batch_progress(0, 0, "")
+            if hasattr(self.c, "set_elevated_notice"):
+                self.c.set_elevated_notice("")
             if self.full_desktop and (job.target is None or getattr(job.target, "pid", None) == os.getpid()):
                 live_fg = self.c.desktop.foreground()
                 if live_fg and getattr(live_fg, "pid", None) != os.getpid():
@@ -569,18 +808,117 @@ class Runner:
                 answer = task_model.next_turn(self.c, self.goal, self.history, current, self.valid, notes=self.notes)
             else:
                 answer = task_model.next_turn(self.c, self.goal, self.history, current, self.valid)
+            raw_steps = list(answer.get("steps") or ())
+            raw_lines = [answer["action"], *raw_steps]
             try:
-                cmd = parse_action(answer, current)
+                batch_cmds = task_batch.validate_batch(
+                    raw_lines,
+                    current,
+                    self.goal,
+                    parse_action,
+                    review_needed,
+                    autonomous=self.autonomous,
+                    answer_review=bool(answer.get("review")),
+                    last_field=self.last_field,
+                    key_resolver=desk.resolve_keys,
+                    valid_text_fn=desk._valid_type_text,
+                    draw_verbs=ann.FREEFALL_DRAW_VERBS,
+                )
             except Unavailable as exc:
                 msg = str(exc).casefold()
                 if (not self.autonomous or self.recoveries >= 3 or not self.valid()
-                        or not any(token in msg for token in RECOVERABLE_ERRORS)):
+                        or (len(raw_lines) == 1 and not any(token in msg for token in RECOVERABLE_ERRORS))):
                     raise
                 self.recoveries += 1
-                self.history.append(dict(action=answer.get("action", ""), expected=answer.get("expect", ""),
-                                         observed=f"Invalid action (no input sent): {exc} Return one valid single-line action.",
-                                         screen_changed=False))
+                self.history.append(dict(
+                    action=" ; ".join(str(x) for x in raw_lines if str(x or "").strip()),
+                    expected=answer.get("expect", ""),
+                    observed=(
+                        f"Invalid batch (no input sent): {exc} Return either a safe batch "
+                        "(no pre-batch coordinates after layout changes) or one single-line action."
+                        if len(raw_lines) > 1
+                        else f"Invalid action (no input sent): {exc} Return one valid single-line action."
+                    ),
+                    screen_changed=False,
+                ))
                 continue
+
+            if len(batch_cmds) > 1:
+                if turn == LIMIT:
+                    break
+                self._apply_annotations(current, answer.get("annotations") or ())
+                identity = (current.target.pid, current.target.hwnd) if current.target else None
+                batch_sig = (identity, "batch", tuple((c.verb, c.raw.casefold()) for c in batch_cmds))
+                if self.recent[batch_sig] >= 1 or self.attempts[batch_sig] >= 2:
+                    if self.autonomous and self.recoveries < 3 and self.valid():
+                        self.recoveries += 1
+                        after = self.observe()
+                        self.history.append(dict(
+                            action=" ; ".join(c.as_written for c in batch_cmds),
+                            expected=answer["expect"],
+                            observed="Already performed that batch earlier (no input sent). Proceed to the next uncompleted step.",
+                            screen_changed=False,
+                        ))
+                        current = after
+                        continue
+                    return self.finish("Task stopped · Repeated step without progress")
+                first_cmd = batch_cmds[0]
+                if first_cmd.verb in ("click", "double") and current.image is not None:
+                    pt = (current.scope, current.bounds, first_cmd.verb, first_cmd.args.get("button", "left"),
+                          first_cmd.args["x"], first_cmd.args["y"])
+                    near_count = sum(1 for sc, bnd, v, btn, px, py in self.recent_points
+                                     if (sc, bnd, v, btn) == pt[:4] and max(abs(px - pt[4]), abs(py - pt[5])) <= 24)
+                    cell = (current.scope, current.bounds, first_cmd.verb, first_cmd.args.get("button", "left"),
+                            first_cmd.args["x"] // 12, first_cmd.args["y"] // 12)
+                    if near_count >= 2 or self.spatial_clicks[cell] >= 5:
+                        return self.finish("Task stopped · Repeated click without progress")
+                    self.recent_points.append(pt)
+                    self.spatial_clicks[cell] += 1
+                self.recent[batch_sig] += 1
+                self.attempts[batch_sig] += 1
+                try:
+                    current = self._run_batch(current, batch_cmds, answer)
+                except win.StaleTarget:
+                    with self.c.lock:
+                        self.job.changing_window = False
+                    if self.refreshes >= 2 or not self.valid():
+                        raise
+                    self.refreshes += 1
+                    after = self.observe()
+                    changed = current.changed(after)
+                    self.history.append(dict(
+                        action=" ; ".join(c.as_written for c in batch_cmds),
+                        expected=answer["expect"],
+                        observed="Target moved before batch started. No action sent. Reassess the new screen.",
+                        screen_changed=changed,
+                    ))
+                    if changed:
+                        self.recent.clear()
+                        self.recent_points.clear()
+                        self.attempts[batch_sig] -= 1
+                    current = after
+                except Unavailable as exc:
+                    with self.c.lock:
+                        self.job.changing_window = False
+                    msg = str(exc).casefold()
+                    if _is_uipi_error(msg):
+                        self._set_uipi_notice(str(exc))
+                    if (not self.autonomous or self.job.delivered is not None
+                            or self.recoveries >= 3 or not self.valid()
+                            or not any(token in msg for token in RECOVERABLE_ERRORS)):
+                        raise
+                    self.recoveries += 1
+                    after = self.observe()
+                    self.history.append(dict(
+                        action=" ; ".join(c.as_written for c in batch_cmds),
+                        expected=answer["expect"],
+                        observed=f"Error before batch started (no input sent): {exc} Try a different approach.",
+                        screen_changed=False,
+                    ))
+                    current = after
+                continue
+
+            cmd = batch_cmds[0]
             ann_summary = self._apply_annotations(current, answer.get("annotations") or ())
             if cmd.verb in ann.FREEFALL_DRAW_VERBS:
                 try:
@@ -592,8 +930,12 @@ class Runner:
                                          observed=obs, screen_changed=True))
                 continue
             if cmd.verb == "say":
+                if current.prompt.get("elevated_windows") and _is_uipi_error(cmd.args["text"]):
+                    self._set_uipi_notice(cmd.args["text"])
                 return self.finish("Task paused · More information needed", cmd.args["text"], reply_kind="question")
             if cmd.verb == "reply":
+                if current.prompt.get("elevated_windows") and _is_uipi_error(cmd.args["text"]):
+                    self._set_uipi_notice(cmd.args["text"])
                 return self.finish(f"{self.route} replied", cmd.args["text"], reply_kind="reply")
             if cmd.verb == "note":
                 if len(self.notes) < MAX_NOTES:
@@ -707,6 +1049,8 @@ class Runner:
                 # errors (such as a dead-zone point or unfocusable control) so
                 # the planner can choose a different strategy on the next turn.
                 msg = str(exc).casefold()
+                if _is_uipi_error(msg):
+                    self._set_uipi_notice(str(exc))
                 if (not self.autonomous or self.job.delivered is not None
                         or self.recoveries >= 3 or not self.valid()
                         or not any(token in msg for token in RECOVERABLE_ERRORS)):
@@ -729,31 +1073,8 @@ class Runner:
                 current = after
                 continue
             after = self.settle(cmd, current)
-            changed = current.changed(after)
-            if (self.autonomous and not changed and not result.startswith("Verified · ")
-                    and not result.startswith("Shortcut sent · Clipboard")
-                    and cmd.verb not in ("wait", "inspect", "note", "move") and self.valid()):
-                # One bounded late-settle re-observe for async page/app rendering.
-                if not self.job.cancelled.wait(.30) and self.valid():
-                    after = self.observe()
-                    changed = current.changed(after)
-            structural = self._structural_outcomes(current, after)
-            if structural:
-                self.verified_outcomes.extend(structural)
-            self.last_structural_change = bool(structural)
-            if (current.image is not None and after.image is not None
-                    and current.image.size == after.image.size):
-                self.last_visual_delta = diff_box(current.image, after.image, threshold=18)[0]
-            else:
-                self.last_visual_delta = 1.0 if structural else 0.0
-            if structural and not changed:
-                changed = True
-            if changed or result.startswith("Verified · "):
-                self.recent.clear()
-                self.recent_points.clear()
-            if cmd.verb != "wait" or changed:
-                self.last_changed = changed or result.startswith("Verified · ")
-            self.history.append(dict(action=cmd.as_written, expected=answer["expect"], observed=result,
-                                     screen_changed=changed))
-            current = after
+            current = self._finalize_post_settle(
+                current, after, cmd.verb, cmd.as_written, answer["expect"], result,
+                verified=result.startswith("Verified · "),
+            )
         self.finish("Task stopped · Step limit reached")

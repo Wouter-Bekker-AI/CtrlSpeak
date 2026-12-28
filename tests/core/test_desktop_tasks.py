@@ -1540,9 +1540,10 @@ def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema
 
     # OpenAI strict schema requires annotations array & rejects extra properties
     assert "annotations" in task_openai.RESPONSE_SCHEMA["required"]
+    assert "steps" in task_openai.RESPONSE_SCHEMA["required"]
     assert task_openai.RESPONSE_SCHEMA["additionalProperties"] is False
     assert task_openai.ANNOTATION_ITEM_SCHEMA["additionalProperties"] is False
-    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v4"
+    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v5"
 
     # 1. Single-turn annotations + reply "..." (zero-mutation visual pointing)
     v1 = _desktop_view(1, color="white", label="Play")
@@ -1586,3 +1587,239 @@ def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema
     snap2 = live2.cmd.snapshot()
     assert len(snap2["annotations"]) == 1
     assert snap2["annotations"][0]["kind"] == "arrow" and snap2["annotations"][0]["text"] == "Target"
+
+
+def test_v01520_multi_action_batch_execution_and_mid_batch_stop_without_retry(monkeypatch, tmp_path):
+    # 1. Happy path: 3-step batch (click -> type -> press enter) executes in ONE model turn
+    #    with live batchStep/batchTotal/batchLabel narration and clean reset.
+    v1 = _desktop_view(1, color="white", label="Search")
+    v2 = _desktop_view(2, color="green", label="Weather results")
+    events = []
+    progress_log = []
+
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, v2],
+        replies=[
+            {
+                "action": "click 200 200",
+                "steps": ['type "weather forecast"', "press enter"],
+                "expect": "Search weather in one turn",
+                "review": False,
+                "annotations": [],
+            },
+            answer('done "Weather results"'),
+        ],
+    )
+    orig_set_batch = live.cmd.set_batch_progress
+
+    def spy_batch(step, total, label=""):
+        progress_log.append((step, total, label))
+        orig_set_batch(step, total, label)
+
+    monkeypatch.setattr(live.cmd, "set_batch_progress", spy_batch)
+    monkeypatch.setattr(v1, "check_pixels", lambda *a, **kw: None)
+    monkeypatch.setattr(win, "point_on_monitor", lambda x, y: True)
+    monkeypatch.setattr(win, "window_at", lambda pt: (TARGET.hwnd, TARGET.pid, TARGET.app, "Chrome"))
+    monkeypatch.setattr(win, "_wait_free", lambda valid, timeout=.25: True)
+    monkeypatch.setattr(win, "click_point", lambda pt, valid, arrived, g: (arrived(pt), events.append(("click", g))) and "Clicked")
+    monkeypatch.setattr(desk, "type_focused", lambda text, valid, arrived: (arrived((10, 10)), events.append(("type", text))) and "Text sent to focused field")
+    monkeypatch.setattr(tasks.command_desktop, "_send", lambda keys, valid: events.append(("press", keys)))
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (32, 32), "white"))
+
+    live.run("Search for weather forecast")
+    assert events == [("click", "click"), ("type", "weather forecast"), ("press", (13,))]
+    assert (1, 3, "Clicking") in progress_log
+    assert (2, 3, "Typing") in progress_log
+    assert (3, 3, "Pressing Enter") in progress_log
+    assert progress_log[-1] == (0, 0, "")
+    assert "reports completion" in live.cmd.message
+    assert live.cmd.snapshot()["batchTotal"] == 0
+
+    # 2. Mid-batch failure: Step 1 (click) runs, Step 2 (type) fails, Step 3 (press enter) is NEVER run
+    #    and Step 2 is NEVER retried.
+    events2 = []
+    seen_histories = []
+    v_a = _desktop_view(1, color="white", label="Search")
+    v_b = _desktop_view(2, color="green", label="Recovered")
+    live2 = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v_a, v_b],
+        replies=[
+            {
+                "action": "click 200 200",
+                "steps": ['type "hello"', "press enter"],
+                "expect": "Click and type",
+                "review": False,
+                "annotations": [],
+            },
+            answer('done "Recovered"'),
+        ],
+    )
+    orig_next_turn = tasks.task_model.next_turn
+
+    def spy_next_turn(commands, goal, history, view, valid, **kw):
+        seen_histories.append(list(history))
+        return orig_next_turn(commands, goal, history, view, valid, **kw)
+
+    monkeypatch.setattr(tasks.task_model, "next_turn", spy_next_turn)
+    monkeypatch.setattr(v_a, "check_pixels", lambda *a, **kw: None)
+    monkeypatch.setattr(win, "click_point", lambda pt, valid, arrived, g: (arrived(pt), events2.append("click")) and "Clicked")
+
+    def fail_type(text, valid, arrived):
+        events2.append("type-attempt")
+        raise Unavailable("Focus an ordinary desktop window before typing.")
+
+    monkeypatch.setattr(desk, "type_focused", fail_type)
+    monkeypatch.setattr(tasks.command_desktop, "_send", lambda keys, valid: events2.append("press-should-not-run"))
+    live2.run("Type hello in field")
+    assert events2 == ["click", "type-attempt"]
+    assert len(seen_histories) == 2
+    assert "Ran 1..1" in seen_histories[1][0]["observed"]
+    assert "skipped 2" in seen_histories[1][0]["observed"]
+
+    # 3. Pre-batch stale-coordinate rejection sends ZERO clicks and self-corrects next turn.
+    clicks3 = []
+    v_c = _desktop_view(1, color="white", label="Ready")
+    live3 = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v_c],
+        replies=[
+            {
+                "action": "click 100 100",
+                "steps": ["click 200 200"],
+                "expect": "Two clicks",
+                "review": False,
+                "annotations": [],
+            },
+            answer('reply "Stopped unsafe batch"'),
+        ],
+    )
+    monkeypatch.setattr(win, "click_point", lambda *a, **kw: clicks3.append(a))
+    live3.run("Try two clicks")
+    assert clicks3 == []
+    assert "replied" in live3.cmd.message
+
+
+def test_v01520_corroborates_multi_clause_and_locale_decimals_fail_closed():
+    img = Image.new("RGB", (64, 32), "white")
+    view_both = desk.View(
+        TARGET, (0, 0, 4480, 1440), None, {},
+        {
+            "app": "Notepad",
+            "local_ocr": ["Display is 437,6", "437.6"],
+            "controls": [],
+            "open_windows": [
+                {"app": "Calculator", "title": "Calculator", "screen": 1, "active": False},
+                {"app": "Notepad", "title": "Untitled - Notepad", "screen": 2, "active": True},
+            ],
+        },
+        img, (), scope="desktop",
+    )
+    assert view_both.corroborates("Calculator shows 437.6, and Notepad contains 437.6.") is True
+    assert view_both.corroborates("Calculator shows 437,6") is True
+    # Value mismatch stays fail-closed
+    assert view_both.corroborates("Calculator shows 999.9, and Notepad contains 437.6.") is False
+
+    # Premature multi-app claim when Notepad is NOT open stays fail-closed
+    view_calc_only = desk.View(
+        TARGET, (0, 0, 4480, 1440), None, {},
+        {
+            "app": "Calculator",
+            "local_ocr": ["Display is 437,6"],
+            "controls": [],
+            "open_windows": [{"app": "Calculator", "title": "Calculator", "screen": 1, "active": True}],
+        },
+        img, (), scope="desktop",
+    )
+    assert view_calc_only.corroborates("Calculator shows 437.6, and Notepad contains 437.6.") is False
+
+    # Hyphenated alphanumeric code with explanatory commentary corroborates cleanly
+    view_code = desk.View(
+        TARGET, (0, 0, 4480, 1440), None, {},
+        {
+            "app": "Notepad",
+            "local_ocr": ["7842-K"],
+            "controls": [],
+            "open_windows": [{"app": "Notepad", "title": "Notes - Notepad", "screen": 1, "active": True}],
+        },
+        img, (), scope="desktop",
+    )
+    assert view_code.corroborates("Notepad contains 7842-K, matching the verified peak index code.") is True
+    assert view_code.corroborates("Notepad contains 9999-Z, matching the verified peak index code.") is False
+
+    # Unrelated screen stays strictly fail-closed
+    view_connecting = desk.View(
+        TARGET, (0, 0, 4480, 1440), None, {},
+        {"app": "Chrome", "local_ocr": ["Connecting"], "controls": []},
+        img, (), scope="desktop",
+    )
+    assert view_connecting.corroborates("Houses in Pretoria") is False
+
+
+def test_v01520_speculative_turn1_prefetch_and_uipi_elevated_visibility(monkeypatch, tmp_path):
+    import os
+    from utils import desktop_windows as dw
+
+    desk._clear_prefetched()
+    d1 = dw.Display(1, (0, 0, 2560, 1400), True)
+    ordinary_row = dw.Window(TARGET, "Chrome", d1, False)
+    admin_row = dw.Window(desktop.Target(999, 888, 0, "Taskmgr"), "Task Manager", d1, False)
+    capture_calls = []
+    mon_rects = [{"number": 1, "primary": True, "rect": [0, 0, 2560, 1440]}]
+
+    def fake_capture_desktop(apps):
+        capture_calls.append(len(apps))
+        return Image.new("RGB", (640, 360), "white"), (0, 0, 2560, 1440)
+
+    monkeypatch.setattr(dw, "inventory_with_elevated", lambda active: ([ordinary_row], [admin_row], [d1]))
+    monkeypatch.setattr(desk.screen_vision, "capture_desktop", fake_capture_desktop)
+    monkeypatch.setattr(win, "display_rects", lambda: list(mon_rects))
+    monkeypatch.setattr(win, "bounds", lambda t: (0, 0, 800, 600))
+    monkeypatch.setattr(win, "elements", lambda t: [])
+    monkeypatch.setattr(win, "visible", lambda t, pt: True)
+
+    # Prefetch while CtrlSpeak's own PID has foreground (e.g. Agent Bar Ctrl+Space)
+    own_target = desktop.Target(555, os.getpid(), 0, "ctrlspeak")
+    assert desk.prefetch_desktop(active_target=own_target, sync=True) is True
+    assert len(capture_calls) == 1
+
+    # Turn-1 observe(..., use_prefetch=True) reuses prefetched capture (0 extra capture_desktop calls)
+    # and exposes read-only elevated_windows in prompt.
+    view = desk.observe(1, TARGET, "Inspect screen", True, lambda: True, full_desktop=True, use_prefetch=True)
+    assert len(capture_calls) == 1
+    assert "elevated_windows" in view.prompt
+    assert view.prompt["elevated_windows"][0]["app"] == "Taskmgr"
+    assert view.prompt["elevated_windows"][0]["elevated"] is True
+
+    # Monitor geometry change invalidates prefetched capture
+    assert desk.prefetch_desktop(active_target=TARGET, sync=True) is True
+    mon_rects.append({"number": 2, "primary": False, "rect": [2560, 0, 4480, 1080]})
+    assert desk.consume_prefetched(TARGET) is None
+
+    # UIPI elevated click error populates elevatedNotice on Commands and recovers cleanly
+    v_uipi = _desktop_view(1, color="white", label="Task Manager")
+    v_uipi.prompt["elevated_windows"] = [{"app": "Taskmgr", "title": "Task Manager", "screen": 1, "elevated": True}]
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v_uipi, v_uipi],
+        replies=[
+            answer("click 200 200"),
+            answer('reply "Task Manager runs as Administrator, so Windows blocks automated clicks."'),
+        ],
+    )
+    monkeypatch.setattr(v_uipi, "check_pixels", lambda *a, **kw: None)
+    monkeypatch.setattr(win, "point_on_monitor", lambda x, y: True)
+    monkeypatch.setattr(win, "window_at", lambda pt: (999, 888, "Taskmgr", "Task Manager"))
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (32, 32), "white"))
+    monkeypatch.setattr(
+        win, "click_point",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            Unavailable("Cannot click an elevated Administrator window (Windows UIPI). Select an ordinary Windows app.")
+        ),
+    )
+    live.run("Click End Task in Task Manager")
+    snap = live.cmd.snapshot()
+    assert "Administrator" in snap["elevatedNotice"] or "UIPI" in snap["elevatedNotice"]
+    assert "replied" in live.cmd.message
+    desk._clear_prefetched()

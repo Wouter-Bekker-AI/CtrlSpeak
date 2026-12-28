@@ -182,12 +182,18 @@ def _cloaked(hwnd):
             ctypes.sizeof(flag)) == 0 and bool(flag.value))
 
 
-def inventory(active):
+def inventory_with_elevated(active):
+    """Return (ordinary_windows, elevated_windows, displays).
+
+    Elevated/Administrator windows are exposed read-only for UIPI awareness;
+    execution paths remain strictly fail-closed via ``_ordinary_process``.
+    """
     from utils.windows_input import get_window_process_name, get_class_name
     if sys.platform != "win32":
-        return [], []
+        return [], [], []
     screens = monitors()
-    result = []
+    ordinary = []
+    elevated = []
     u = ctypes.windll.user32
 
     @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
@@ -201,9 +207,10 @@ def inventory(active):
         if not title or not u.GetWindowThreadProcessId(handle, ctypes.byref(pid)) or _cloaked(hwnd):
             return True
         screen = screens.get(_monitor(hwnd))
-        if not screen or not win._ordinary_process(pid.value):
+        if not screen:
             return True
-        if active and hwnd == active.hwnd and pid.value == active.pid:
+        is_ordinary = win._ordinary_process(pid.value)
+        if active and hwnd == active.hwnd and pid.value == active.pid and is_ordinary:
             target = active
         else:
             exe = get_window_process_name(hwnd)
@@ -216,12 +223,21 @@ def inventory(active):
                       "calculatorapp.exe": "Calculator", "code.exe": "Visual Studio Code"}.get(
                           exe, exe.removesuffix(".exe"))
             target = Target(hwnd, pid.value, 0, app or "Application")
-        result.append(Window(target, title, screen, bool(u.IsIconic(handle))))
+        row = Window(target, title, screen, bool(u.IsIconic(handle)))
+        if is_ordinary:
+            ordinary.append(row)
+        else:
+            elevated.append(row)
         return True
 
     if not u.EnumWindows(collect, 0):
         raise Unavailable("Windows could not list your applications.")
-    return result, sorted(screens.values(), key=lambda d: d.number)
+    return ordinary, elevated, sorted(screens.values(), key=lambda d: d.number)
+
+
+def inventory(active):
+    ordinary, _elevated, displays = inventory_with_elevated(active)
+    return ordinary, displays
 
 
 def find(scope, active, previous):

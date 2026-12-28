@@ -159,3 +159,61 @@ def test_spoken_app_name_and_relative_size():
     x, y, right, bottom = desktop.relative_bounds((-1000, 0, 0, 800), left.work, task.placement)
     assert x < -1000 and right == 0 and bottom-y > 800
     assert desktop.relative_bounds((0, 0, 800, 640), main.work, "narrower") == (48, 0, 752, 640)
+
+
+def test_inventory_with_elevated_separates_ordinary_and_admin_windows(monkeypatch):
+    import sys
+
+    # Non-win32 returns empty 3-tuple safely
+    with monkeypatch.context() as m:
+        m.setattr(desktop.sys, "platform", "linux")
+        assert desktop.inventory_with_elevated(None) == ([], [], [])
+
+    if sys.platform != "win32":
+        return
+
+    # On Win32, ordinary PIDs stay in ordinary list and elevated PIDs are exposed read-only in elevated list
+    fake_windows = [
+        (101, 10, "Notes - Notepad", "notepad.exe"),
+        (202, 20, "Task Manager", "taskmgr.exe"),
+    ]
+    by_hwnd = {hwnd: (pid, title, exe) for hwnd, pid, title, exe in fake_windows}
+
+    class FakeUser32:
+        def EnumWindows(self, cb, lparam):
+            for hwnd, _pid, _title, _exe in fake_windows:
+                cb(hwnd, lparam)
+            return 1
+
+        def IsWindowVisible(self, h):
+            return 1
+
+        def GetWindowLongW(self, h, idx):
+            return 0
+
+        def GetWindowThreadProcessId(self, h, pid_ptr):
+            pid_ptr._obj.value = by_hwnd[int(h.value)][0]
+            return 1
+
+        def IsIconic(self, h):
+            return 0
+
+    from utils import windows_input
+    monkeypatch.setattr(desktop.ctypes, "windll", SimpleNamespace(user32=FakeUser32()), raising=False)
+    monkeypatch.setattr(desktop, "monitors", lambda: {1: main})
+    monkeypatch.setattr(desktop, "_monitor", lambda hwnd: 1)
+    monkeypatch.setattr(desktop, "_title", lambda hwnd: by_hwnd[int(hwnd)][1])
+    monkeypatch.setattr(desktop, "_cloaked", lambda hwnd: False)
+    monkeypatch.setattr(windows_input, "get_class_name", lambda hwnd: "AppClass")
+    monkeypatch.setattr(windows_input, "get_window_process_name", lambda hwnd: by_hwnd[int(hwnd)][2])
+    monkeypatch.setattr(win, "_ordinary_process", lambda pid: pid == 10)
+
+    ordinary, elevated, disp = desktop.inventory_with_elevated(None)
+    assert [r.target.app for r in ordinary] == ["Notepad"]
+    assert [r.target.app for r in elevated] == ["taskmgr"]
+    assert disp == [main]
+
+    # Legacy inventory() continues returning ONLY ordinary windows (fail-closed!)
+    legacy_windows, legacy_disp = desktop.inventory(None)
+    assert [r.target.app for r in legacy_windows] == ["Notepad"]
+    assert legacy_disp == [main]

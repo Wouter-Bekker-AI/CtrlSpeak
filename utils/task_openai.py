@@ -24,7 +24,7 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-6.2-sol",
     "gpt-6.3-astra",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v4"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v5"
 _TRANSIENT_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
 _SSL_CONTEXT = ssl.create_default_context()
 _UNSUPPORTED_OPTIONS: dict[str, set[str]] = {}
@@ -200,8 +200,26 @@ ON-SCREEN VISUAL ANNOTATIONS (`annotations` array, 0 to 8 items per turn, defaul
   set `annotations` with the requested box/arrow/callout marks AND return `reply "..."` (or `done "..."`)
   with `review: false` in ONE single turn.
 
-Return JSON with keys: action (one line), expect (brief observable outcome), review (boolean),
-annotations (array of visual annotation objects, or `[]` when no marks are needed).
+MULTI-ACTION BATCHING (`steps` array, 0 to 5 extra action lines after `action`, default `[]`):
+- Batch safe follow-up actions in `steps` to complete predictable sequences in ONE turn instead of
+  spending 3 separate turns:
+  - Focus + type + submit: `action: "click 400 200"`, `steps: ['type "search query"', "press enter"]`
+  - Browser address bar: `action: "press ctrl+l"`, `steps: ['type "https://example.com"', "press enter"]`
+  - Focus + select all + copy: `action: "click 400 300"`, `steps: ["press ctrl+a", "press ctrl+c"]`
+  - Launch/focus + type: `action: 'open "Calculator"'`, `steps: ['type "142.5*3.2-18.4"', "press enter"]`
+  - Hover + reveal + click: `action: "move 700 400"`, `steps: ["wait 250", "click 860 610"]`
+  - Save dialog: `action: "press alt+n"`, `steps: ['type "report.txt"', "press alt+s"]`
+- Rules enforced before Step 1 runs: NEVER put a coordinate `click`/`double`/`drag` AFTER a
+  layout-changing step (`click`, `double`, `drag`, `scroll`, `open`, `window`) in the same batch;
+  NEVER bundle `review=true` or `done`/`reply`/`say`/`inspect` with `steps`.
+
+ADMINISTRATOR / ELEVATED WINDOWS (Windows UIPI):
+- `current_screen.elevated_windows` (when present) lists Administrator windows that Windows UIPI
+  prevents CtrlSpeak from clicking or typing into. Never loop clicking them—highlight the control
+  with `annotations` and ask the user via `say` or `reply` to interact with it manually.
+
+Return JSON with keys: action (one line), steps (0-5 safe follow-up lines, or `[]`),
+expect (brief observable outcome), review (boolean), annotations (visual marks array, or `[]`).
 Never repeat the exact same failing action; if a step fails or does not change the screen,
 adjust your approach (e.g. focus first, use inspect to zoom in, use a shortcut, or click visually)."""
 
@@ -243,9 +261,13 @@ ANNOTATION_ITEM_SCHEMA = {
 RESPONSE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["action", "expect", "review", "annotations"],
+    "required": ["action", "steps", "expect", "review", "annotations"],
     "properties": {
         "action": {"type": "string"},
+        "steps": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
         "expect": {"type": "string"},
         "review": {"type": "boolean"},
         "annotations": {
