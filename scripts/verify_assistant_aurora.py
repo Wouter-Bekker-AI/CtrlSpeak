@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def verify():
-    from PySide6.QtCore import QMetaObject, Qt
+    from PySide6.QtCore import QEventLoop, QMetaObject, QTimer, Qt
     from PySide6.QtQuick import QQuickItem
     from PySide6.QtTest import QTest
     from utils import command_desktop, config_paths, qt_gui as gui, qt_bridge, screen_windows as win, system
@@ -44,7 +44,13 @@ def verify():
         commands.poll()
         app.bridge.poll()
         panel.refresh()
-        QTest.qWait(30)
+        # PySide's QTest.qWait can retain the GIL for the whole tick. In a
+        # polling loop that starves the worker between every Win32/SQLite
+        # call, unlike the shipping Qt event loop. Dispatch real Qt events
+        # (including incoming UIA requests) and let the worker run freely.
+        pump = QEventLoop()
+        QTimer.singleShot(30, pump.quit)
+        pump.exec()
 
     def click(root, name):
         item = root.findChild(QQuickItem, name)
@@ -79,11 +85,13 @@ def verify():
         refresh()
 
     def done():
-        end = time.monotonic() + 18
+        started = time.monotonic()
+        end = started + 18
         while commands.busy() and time.monotonic() < end:
             refresh()
         refresh()
-        print("Aurora desktop request", commands.phase, commands.message, flush=True)
+        print("Aurora desktop request", commands.phase, commands.message,
+              f"({time.monotonic() - started:.2f}s)", flush=True)
         assert commands.phase == "result", commands.phase
 
     def microphone(path, stop, endpoint):
@@ -135,12 +143,14 @@ def verify():
             field = window.findChild(QQuickItem, "assistantText")
             field.setProperty("text", "Task go to the Guide tab")
             turns = []
+            guide_start = time.monotonic()
 
             def planner(key, body):
                 context = json.loads(json.loads(body)["contents"][0]["parts"][0]["text"])
                 rows = context["current_screen"]["controls"]
-                print("Guide controls", [(r["role"], r["label"]) for r in rows if "Guide" in r["label"]], flush=True)
-                guide = next(r for r in rows if r["label"] == "Guide")
+                guide = next(r for r in rows if r["label"] == "Guide" and r["role"] == "tabitem")
+                print("Guide observation", len(turns) + 1, f"+{time.monotonic() - guide_start:.2f}s",
+                      "selected:", guide.get("selected_or_on"), flush=True)
                 line = 'done "Guide"' if turns else 'click #' + str(guide["id"])
                 turns.append(line)
                 data = json.dumps(dict(action=line, expect="Guide", review=False))
