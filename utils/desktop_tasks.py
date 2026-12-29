@@ -16,7 +16,6 @@ from utils.command_intents import Intent, Unavailable, normalized
 from utils.freefall.commands import Command, NORM1000, PIXELS, _unquote, model_space, parse_all
 from utils.freefall.draw import DrawBudget, asks_for_secret
 from utils.screen_privacy import scrub
-from utils.freefall.observation import diff_box
 from utils.screen_targets import Hit, Query
 from utils.window_intents import window_command
 
@@ -225,6 +224,8 @@ class Runner:
     """One task owns the same command ticket from microphone to final observation."""
     def __init__(self, commands, job, goal):
         self.c, self.job, self.goal = commands, job, goal
+        # Lock the pointer pacing and overview size for this request.
+        self.pace = desk.task_pace(commands)
         self.guide = getattr(job, "guide", None)
         self.ask_only = getattr(job, "ask_only", False)
         self.approved = threading.Event()
@@ -265,6 +266,7 @@ class Runner:
             self.share_image = bool(commands.assistant.vision)
             self.full_desktop = False
             self.autonomous = False
+        self.glide_seconds = self.pace.glide_seconds if self.autonomous else self.pace.local_glide_seconds
 
     def valid(self):
         if self.ask_only and (not self.c.ask_only or self.c.effective_task_provider() != self.provider):
@@ -290,12 +292,13 @@ class Runner:
         zoom = self.zoom_box
         self.zoom_box = None
         if self.full_desktop:
+            options = {"overview_edge": self.pace.overview_edge} if self.pace.overview_edge != 2048 else {}
             if self.seq == 1 and zoom is None and not self.guide and not self.ask_only:
                 view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid,
-                                    ocr=self.ocr, full_desktop=True, zoom_box=zoom, use_prefetch=True)
+                                    ocr=self.ocr, full_desktop=True, zoom_box=zoom, use_prefetch=True, **options)
             else:
                 view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid,
-                                    ocr=self.ocr, full_desktop=True, zoom_box=zoom)
+                                    ocr=self.ocr, full_desktop=True, zoom_box=zoom, **options)
         else:
             view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid, ocr=self.ocr)
         self.ocr = False
@@ -473,7 +476,7 @@ class Runner:
             if owner and (desk.BLOCKED.search(owner[2]) or desk.BLOCKED.search(owner[3])):
                 raise Unavailable("Protected password manager window. Cannot hover there.")
             self.stage("aiming", "Hovering to reveal controls")
-            with win.glide_speed(.10 if self.autonomous else .24):
+            with win.glide_speed(self.glide_seconds):
                 return win.move_point(pt, self.valid)
         allow_lively = bool(
             self.autonomous
@@ -535,7 +538,7 @@ class Runner:
         if cmd.verb == "el_focus" and hit.role not in ("edit", "combobox", "document"):
             raise Unavailable("Choose an editable field to focus.")
         if cmd.verb == "el_type":
-            with win.glide_speed(.10 if self.autonomous else .24):
+            with win.glide_speed(self.glide_seconds):
                 result = desk.fill(hit, cmd.args["text"], self.valid, self.arrived)
             self.last_field = (hit.identity, hit.role)
             return result
@@ -580,14 +583,14 @@ class Runner:
                 direction, ticks = ("scroll down" if dy < 0 else "scroll up"), min(abs(dy), max_ticks)
             else:
                 direction, ticks = ("scroll right" if dx > 0 else "scroll left"), min(abs(dx), max_ticks)
-            with win.glide_speed(.10 if self.autonomous else .24):
+            with win.glide_speed(self.glide_seconds):
                 if self.autonomous:
                     return win.scroll(target_win, direction, self.valid, self.arrived, point=point, ticks=ticks, verify=False)
                 return win.scroll(target_win, direction, self.valid, self.arrived, point=point, ticks=ticks)
         if cmd.verb == "drag":
             if view.scope == "window" and not win.unchanged(hit):
                 raise win.StaleTarget("The drag target moved.")
-            with win.glide_speed(.10 if self.autonomous else .24):
+            with win.glide_speed(self.glide_seconds):
                 return desk.drag(view, cmd.args, self.valid, self.arrived)
         gesture = "click"
         if cmd.verb == "double" or cmd.args.get("count") == 2:
@@ -596,7 +599,7 @@ class Runner:
             gesture = "right click"
         elif cmd.args.get("button", "left") != "left" or cmd.args.get("count", 1) > 2:
             raise Unavailable("Unsupported pointer gesture.")
-        with win.glide_speed(.10 if self.autonomous else .24):
+        with win.glide_speed(self.glide_seconds):
             if allow_cross_window and cmd.verb in ("click", "double"):
                 def arrived(dest):
                     owner = win.window_at(dest)
@@ -692,23 +695,19 @@ class Runner:
             self.c.set_elevated_notice(_format_uipi_notice(message))
 
     def _finalize_post_settle(self, current, after, primary_verb, action_text, expected_text, observed_text, *, verified=False):
-        changed = current.changed(after)
+        changed, delta = current.comparison(after)
         if (self.autonomous and not changed and not verified
                 and not observed_text.startswith("Shortcut sent · Clipboard")
                 and primary_verb not in ("wait", "inspect", "note", "move") and self.valid()):
             # One bounded late-settle re-observe for async page/app rendering.
             if not self.job.cancelled.wait(.30) and self.valid():
                 after = self.observe()
-                changed = current.changed(after)
+                changed, delta = current.comparison(after)
         structural = self._structural_outcomes(current, after)
         if structural:
             self.verified_outcomes.extend(structural)
         self.last_structural_change = bool(structural)
-        if (current.image is not None and after.image is not None
-                and current.image.size == after.image.size):
-            self.last_visual_delta = diff_box(current.image, after.image, threshold=18)[0]
-        else:
-            self.last_visual_delta = 1.0 if structural else 0.0
+        self.last_visual_delta = delta if delta is not None else float(bool(structural))
         if structural and not changed:
             changed = True
         if changed or verified:

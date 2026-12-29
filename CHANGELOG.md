@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.31 — 2026-12-29
+
+- Quick makes smaller overviews for large displays. Precise lets you follow movement and see more detail. Balanced keeps the previous defaults.
+- An open cursor ring helps keep the target visible. A brief arrival pulse respects reduced motion.
+- The assistant shares one change measurement across its checks and only inspects the native focused area if needed. Original masked pixels remain available for closer inspection.
+
 ## 0.15.30 — 2026-12-29
 
 - The optional playback switch uses a local output-level meter. It never captures speaker audio. Hold-Ctrl and F8 remain available.

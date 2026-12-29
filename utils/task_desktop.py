@@ -18,7 +18,7 @@ from utils import command_desktop, desktop_windows, screen_vision, screen_window
 from utils.command_intents import Unavailable
 from utils import screen_privacy as privacy
 from utils.freefall.elements import parse_table
-from utils.freefall.gate import diff_score, downscale, thumbnail
+from utils.freefall.gate import diff_score, downscale, fit_size, thumbnail
 from utils.freefall.observation import diff_box
 from utils.freefall.open_links import instant_link, link_error
 from utils.screen_context import interactive, reading_order
@@ -319,7 +319,46 @@ def _window_key(rows):
                  for r in rows if r.target.pid != os.getpid())
 
 
-def prefetch_desktop(active_target=None, *, sync: bool = False) -> bool:
+@dataclass(frozen=True)
+class Pace:
+    overview_edge: int
+    glide_seconds: float
+    local_glide_seconds: float
+
+
+_PACES = {
+    "quick": Pace(1600, .075, .14),
+    "balanced": Pace(2048, .10, .24),
+    "precise": Pace(2560, .26, .32),
+}
+
+
+def task_pace(commands):
+    host = getattr(commands, "host", None)
+    settings = getattr(host, "settings", None) or {}
+    return _PACES.get(str(settings.get("task_pace", "")), _PACES["balanced"])
+
+
+def overview_options(commands):
+    edge = task_pace(commands).overview_edge
+    return {"overview_edge": edge} if edge != 2048 else {}
+
+
+def _overview(raw, edge):
+    from PIL import Image
+    # Never increase a small source image, never change its aspect ratio and
+    # never scale the native image used for OCR, hit validation and inspection.
+    if edge not in (1600, 2048, 2560):
+        edge = 2048
+    if edge == 1600 and max(raw.size) > edge:
+        # Two-stage reduction for large multi-display frames. Leave the
+        # native, masked buffer intact for inspections and pre-click checks.
+        size = fit_size(raw.width, raw.height, edge)
+        return raw.resize(size, resample=Image.Resampling.BICUBIC, reducing_gap=1.25)
+    return downscale(raw, edge, resample=Image.Resampling.BICUBIC)
+
+
+def prefetch_desktop(active_target=None, *, sync: bool = False, overview_edge=2048) -> bool:
     """Warm one short-lived frame locally. A cancelled worker cannot repopulate the cache."""
     global _PREFETCH_INFLIGHT, _PREFETCH_STATE, _PREFETCH_GENERATION
     if sys.platform != "win32" and screen_vision.capture_desktop is _ORIG_CAPTURE_DESKTOP:
@@ -338,7 +377,6 @@ def prefetch_desktop(active_target=None, *, sync: bool = False) -> bool:
     def _worker():
         global _PREFETCH_INFLIGHT, _PREFETCH_STATE
         try:
-            from PIL import Image
             fg = active_target if active_target is not None else command_desktop.foreground()
             if not fg or not win._default_input_desktop():
                 return
@@ -349,7 +387,7 @@ def prefetch_desktop(active_target=None, *, sync: bool = False) -> bool:
             if not displays:
                 return
             raw, dbox = screen_vision.capture_desktop([*apps, *elevated])
-            img = downscale(raw, 2048, resample=Image.Resampling.BICUBIC)
+            img = _overview(raw, overview_edge)
             remaining = SPECULATIVE_TTL_S - (time.monotonic() - now)
             # The timer only holds a serial number. A consumed image is released
             # as soon as its last real owner finishes, independently of expiry.
@@ -361,7 +399,7 @@ def prefetch_desktop(active_target=None, *, sync: bool = False) -> bool:
                 timer.start()
                 _PREFETCH_STATE = dict(captured_at=now, fg=(fg.hwnd, fg.pid),
                                        windows=(_window_key(apps), _window_key(elevated)),
-                                       raw=raw, dbox=dbox, img=img, mon_rects=displays)
+                                       raw=raw, dbox=dbox, img=img, mon_rects=displays, overview_edge=overview_edge)
         except Exception:
             # Prefetch is optional. Failures always fall back to a fresh observation.
             return
@@ -440,22 +478,34 @@ class View:
     target_bounds: tuple = ()
     window_bounds: dict | None = None
 
-    def changed(self, other):
+    def comparison(self, other):
+        """Reuse the same Freefall change measurement for completion and settling."""
+        matching = (self.image is not None and other.image is not None
+                    and self.image.size == other.image.size)
+        delta = diff_box(self.image, other.image, threshold=18)[0] if matching else None
+        return self.changed(other, desktop_delta=delta), delta
+
+    def changed(self, other, *, desktop_delta=None):
         if not same(self.target, other.target) or self.prompt["controls"] != other.prompt["controls"]:
             return True
         if self.image is None or other.image is None:
             return False
         if self.image.size != other.image.size:
             return True
-        if self.scope == "desktop" and self.target_bounds and self.target_bounds == other.target_bounds:
+        desktop = self.scope == "desktop"
+        threshold, limit = (18, .0004) if desktop else (24, .002)
+        if desktop and desktop_delta is not None:
+            if desktop_delta > limit:
+                return True
+        elif diff_box(self.image, other.image, threshold=threshold)[0] > limit:
+            return True
+        if desktop and self.target_bounds and self.target_bounds == other.target_bounds:
             crop_a = _crop_native(self.raw_image, self.raw_bounds, self.target_bounds)
             crop_b = _crop_native(other.raw_image, other.raw_bounds, other.target_bounds)
             if crop_a is not None and crop_b is not None and crop_a.size == crop_b.size:
                 if diff_box(crop_a, crop_b, threshold=16)[0] > .0005:
                     return True
-        threshold = 18 if self.scope == "desktop" else 24
-        limit = .0004 if self.scope == "desktop" else .002
-        return diff_box(self.image, other.image, threshold=threshold)[0] > limit
+        return False
 
     def corroborates(self, evidence, *, verified_outcomes=()):
         """Require on-screen corroboration before reporting a result.
@@ -806,7 +856,8 @@ def _elevated_summary(elevated, view_box=None):
     return rows
 
 
-def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_desktop=False, zoom_box=None, use_prefetch=False):
+def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_desktop=False,
+            zoom_box=None, use_prefetch=False, overview_edge=2048):
     if not valid():
         raise Unavailable("Task interrupted.")
     if not win._default_input_desktop():
@@ -820,17 +871,18 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
     names = list(dict.fromkeys(row.target.app for row in apps
                               if not privacy.protected(row.target.app, row.title)))[:36]
     if full_desktop:
-        from PIL import Image
-
         def _capture_and_scale():
             if prefetched is not None:
-                return prefetched["raw"], prefetched["dbox"], prefetched["img"], prefetched["dbox"], "desktop"
+                img = prefetched["img"]
+                if prefetched.get("overview_edge", 2048) != overview_edge:
+                    img = _overview(prefetched["raw"], overview_edge)
+                return prefetched["raw"], prefetched["dbox"], img, prefetched["dbox"], "desktop"
             raw, dbox = screen_vision.capture_desktop([*apps, *elevated])
             if zoom_box:
                 is_monitor = (zoom_box[2] - zoom_box[0]) >= 1200 and (zoom_box[3] - zoom_box[1]) >= 700
                 img, vbox = screen_vision.crop_zoom(raw, dbox, zoom_box, max_dim=1920 if is_monitor else 1280)
                 return raw, dbox, img, vbox, "zoom"
-            img = downscale(raw, 2048, resample=Image.Resampling.BICUBIC)
+            img = _overview(raw, overview_edge)
             return raw, dbox, img, dbox, "desktop"
 
         def _read_uia():

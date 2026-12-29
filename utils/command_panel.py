@@ -919,20 +919,25 @@ class CommandPanel:
         if info["phase"] == "aiming" and info["visible"]:
             self.ripple.stop()
             self._follow()
+            self.pointer.rootObject().setProperty("reducedMotion", bool(info.get("reducedMotion")))
             self.pointer.rootObject().setProperty("landed", False)
             _exclude_from_capture(self.pointer)
             self.pointer.show()
-            _exclude_from_capture(self.pointer)
+            _ensure_click_through(self.pointer)
             self.tracker.start()
-        elif info["phase"] == "checking" and info.get("runningTask"):
-            self.tracker.stop()
-            self.ripple.stop()
-            self.pointer.hide()
         elif self.tracker.isActive():
             self.tracker.stop()
-            self._follow()
-            self.pointer.rootObject().setProperty("landed", True)
-            self.ripple.start(700)
+            if info["phase"] in ("checking", "result") and info["visible"]:
+                # Reaching a point and verifying the result are different events.
+                # Show one location pulse, even if the next observation has begun.
+                self._follow()
+                self.pointer.rootObject().setProperty("landed", True)
+                self.ripple.start(180 if info.get("reducedMotion") else 540)
+            else:
+                self.pointer.hide()
+        elif self.ripple.isActive() and (not info["visible"] or info["phase"] not in ("checking", "result")):
+            self.ripple.stop()
+            self.pointer.hide()
 
     def _numbers(self, points):
         groups = {}

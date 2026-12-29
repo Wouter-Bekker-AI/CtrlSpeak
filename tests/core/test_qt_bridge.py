@@ -684,6 +684,16 @@ def test_openai_task_provider_settings_slots_and_no_key_leak(google, monkeypatch
     values[store.OPENAI_CREDENTIAL_TARGET] = "sk-synthetic-vault-secret-01514"
     b.setTaskProvider("openai")
     b.setTaskModel("gpt-6.2-sol")
+    assert b.state["taskPace"] == "balanced"
+    assert b.setTaskPace("precise")
+    assert not b.setTaskPace("unsafe")
+    b._read_preferences()
+    assert b.state["taskPace"] == "precise"
+    with monkeypatch.context() as temporarily_busy:
+        temporarily_busy.setattr(b.system.commands, "busy", lambda: True)
+        assert not b.setTaskPace("quick")
+        assert b.state["taskPace"] == "precise"
+    assert b.setTaskPace("quick") and b.state["taskPace"] == "quick"
     b.setAgentBarHotkey("alt+space")
     b.setAssistantAutoEnable(True)
 

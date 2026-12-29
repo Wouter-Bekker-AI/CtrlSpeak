@@ -337,7 +337,7 @@ class Commands:
             return False
         try:
             from utils import task_desktop
-            return bool(task_desktop.prefetch_desktop())
+            return bool(task_desktop.prefetch_desktop(**task_desktop.overview_options(self)))
         except Exception:
             return False
 
@@ -783,7 +783,7 @@ class Commands:
         if prefetch_target is not None:
             try:
                 from utils import task_desktop
-                task_desktop.prefetch_desktop(prefetch_target)
+                task_desktop.prefetch_desktop(prefetch_target, **task_desktop.overview_options(self))
             except Exception:
                 pass
         return True

@@ -124,6 +124,8 @@ DUAL-MONITOR SCREEN AND COORDINATE SYSTEM:
 - Prefer active-window element IDs (#N) when a matching control is listed in current_screen.controls
   and clearly corresponds to the target. Use visual X Y clicks freely to click anything across
   either monitor, including switching directly to a visible window on Display 1 or Display 2.
+- If even one detail is hard to see in the overview, prefer inspect to guessing. The overview
+  can be compact. The target's native pixels are still available for closer inspection.
 - Use inspect "monitor 1" / inspect "monitor 2" for a full crisp view of one display, or
   inspect X Y W H (on the 0-1000 grid) proactively whenever a button, icon, or small text target
   is hard to aim at precisely.

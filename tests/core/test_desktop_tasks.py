@@ -2338,3 +2338,72 @@ def test_terminal_preview_has_a_limit_and_redaction():
         tasks.permissions.review_text(cmd, None, target)
     with pytest.raises(tasks.permissions.SensitiveInstruction):
         tasks.parse_action(answer('open "https://fake:demo@example.com/test"'), screen(1, image=Image.new("RGB", (60, 40))))
+
+
+@pytest.mark.parametrize("pace, edge, glide", [
+    ("quick", 1600, .075), ("balanced", 2048, .10), ("precise", 2560, .26), ("unknown", 2048, .10),
+])
+def test_pace_preserves_dual_display_geometry_and_monitor_gaps(monkeypatch, pace, edge, glide):
+    config = SimpleNamespace(host=SimpleNamespace(settings={"task_pace": pace}))
+    profile = desk.task_pace(config)
+    assert (profile.overview_edge, profile.glide_seconds) == (edge, glide)
+    raw = Image.new("RGB", (4480, 1440), "white")
+    image = desk._overview(raw, profile.overview_edge)
+    assert image.width == edge and raw.size == (4480, 1440)
+    monkeypatch.setattr(win, "point_on_monitor",
+                        lambda x, y: 0 <= x < 4480 and 0 <= y < (1440 if x < 2560 else 1080))
+    view = desk.View(TARGET, (0, 0, 4480, 1440), None, {}, {"image_size": list(image.size)},
+                     image, (), scope="desktop", raw_image=raw, raw_bounds=(0, 0, 4480, 1440))
+    for grid, expected in [((225, 750), (1008, 1080)), ((800, 250), (3584, 360))]:
+        action = tasks.parse_action(answer(f"click {grid[0]} {grid[1]}"), view)
+        x, y = view.pixel(action.args["x"], action.args["y"])
+        assert abs(x-expected[0]) <= 4 and abs(y-expected[1]) <= 4
+    gap = tasks.parse_action(answer("click 850 970"), view)
+    with pytest.raises(Unavailable, match="outside your monitors"):
+        view.pixel(gap.args["x"], gap.args["y"])
+
+
+def test_comparison_reuses_one_overview_delta_and_retains_native_detail(monkeypatch):
+    from dataclasses import replace
+    frame = Image.new("RGB", (240, 140), "white")
+    native = Image.new("RGB", (960, 560), "white")
+    first = desk.View(TARGET, (0, 0, 960, 560), None, {}, {"controls": []}, frame, (),
+                      scope="desktop", raw_image=native, raw_bounds=(0, 0, 960, 560),
+                      target_bounds=(120, 80, 360, 240))
+    invocations = []
+    original = desk.diff_box
+
+    def measured(a, b, threshold):
+        invocations.append(threshold)
+        return original(a, b, threshold=threshold)
+
+    monkeypatch.setattr(desk, "diff_box", measured)
+    second = replace(first, image=frame.copy(), raw_image=native.copy())
+    assert first.comparison(second) == (False, 0.0)
+    assert invocations == [18, 16]
+    invocations.clear()
+    second.raw_image.paste("black", (180, 110, 208, 135))
+    assert first.comparison(second) == (True, 0.0)
+    assert invocations == [18, 16]
+    invocations.clear()
+    second.image.paste("black", (50, 40, 170, 120))
+    changed, delta = first.comparison(second)
+    assert changed and delta > .10 and invocations == [18]
+    assert first.comparison(replace(second, image=None)) == (False, None)
+
+
+def test_agent_pace_uses_request_snapshot_and_keeps_review(monkeypatch, tmp_path):
+    view = _desktop_view(1, label="Send message")
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view], replies=[answer("click #1")])
+    live.cmd.host.settings["task_pace"] = "quick"
+    assert live.cmd.run_text("Find the message action")
+    _await_permission(live.cmd)
+    try:
+        runner = live.cmd.request.task
+        assert runner.glide_seconds == .075
+        live.cmd.host.settings["task_pace"] = "precise"
+        assert runner.pace.overview_edge == 1600
+        assert not live.actions
+    finally:
+        live.cmd.cancel()
+        live.cmd.worker.join(2)

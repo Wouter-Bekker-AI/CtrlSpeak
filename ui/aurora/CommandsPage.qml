@@ -28,6 +28,15 @@ ScrollView {
         if (c.ai && c.ai.connected) return "gemini"
         return "openai"
     }
+    readonly property string pace: s.taskPace || "balanced"
+    readonly property string paceDetail: {
+        if (selectedProvider !== "openai")
+            return pace === "quick" ? "Short pointer movements." : pace === "precise"
+                    ? "Slower pointer for following along." : "Standard pointer movement."
+        return pace === "quick" ? "Faster pointer and smaller overviews. Fine print may need a closer look."
+             : pace === "precise" ? "Slower pointer and larger overviews for more detail. May use more tokens."
+             : "Standard pointer speed and image detail. Choose Quick for smaller images."
+    }
     readonly property string selectedModel: c.taskModel || s.taskModel || "gpt-6.1-terra"
     readonly property var taskModels: (c.taskModels && c.taskModels.length)
                                       ? c.taskModels
@@ -100,6 +109,35 @@ ScrollView {
         Accessible.checked: primary
         enabled: page.s.commandsSupported === true && !page.c.busy
         onClicked: page.backend.setTaskProvider(engine)
+    }
+
+    component PaceChoice: AbstractButton {
+        id: choice
+        required property string option
+        property bool selected: page.pace === option
+        width: parent.width / 3
+        height: parent.height
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: text + " task pace"
+        Accessible.checked: selected
+        Accessible.description: selected ? page.paceDetail : ""
+        enabled: page.s.commandsSupported === true && !page.c.busy
+        onClicked: page.backend.setTaskPace(option)
+        contentItem: Text {
+            text: choice.text
+            color: choice.selected ? "#174EA6" : choice.hovered ? Theme.accent : "#4B6189"
+            font.pixelSize: 12
+            font.weight: choice.selected ? Font.Bold : Font.Medium
+            verticalAlignment: Text.AlignVCenter
+            horizontalAlignment: Text.AlignHCenter
+        }
+        background: Rectangle {
+            radius: 9
+            color: choice.hovered && !choice.selected ? "#9EFFFFFF" : "transparent"
+            border.width: choice.visualFocus ? 2 : 0; border.color: "#184993"
+        }
     }
 
     onSectionChanged: if (contentItem) contentItem.contentY = 0
@@ -562,6 +600,47 @@ ScrollView {
                         enabled: page.s.commandsSupported === true && !page.c.busy
                         currentIndex: page.hotkeyIndex()
                         onActivated: page.backend.setAgentBarHotkey(page.agentBarHotkeyChoices[currentIndex].id)
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    Label {
+                        text: "Pace"; color: Theme.text
+                        Layout.preferredWidth: 65; font.pixelSize: 12; font.weight: Font.DemiBold
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 280
+                        Layout.maximumWidth: 320
+                        Layout.minimumWidth: 238
+                        implicitHeight: 40; radius: 12; color: "#E5EEFF"
+                        opacity: page.c.busy ? .68 : 1
+                        Item {
+                            anchors.fill: parent; anchors.margins: 3
+                            Rectangle {
+                                x: page.pace === "quick" ? 0 : page.pace === "precise" ? 2 * width : width
+                                width: parent.width / 3; height: parent.height
+                                radius: 10; color: "#FFFFFF"; border.color: "#C0D2FC"
+                                Behavior on x {
+                                    enabled: !Theme.reducedMotion
+                                    NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+                                }
+                            }
+                            Row {
+                                anchors.fill: parent
+                                PaceChoice { option: "quick"; text: "Quick"; objectName: "paceQuick" }
+                                PaceChoice { option: "balanced"; text: "Balanced"; objectName: "paceBalanced" }
+                                PaceChoice { option: "precise"; text: "Precise"; objectName: "pacePrecise" }
+                            }
+                        }
+                    }
+                    Label {
+                        objectName: "paceExplanation"
+                        text: page.paceDetail
+                        Layout.fillWidth: true; Layout.preferredWidth: 420; Layout.minimumWidth: 0
+                        Layout.leftMargin: 5; color: "#46577D"
+                        wrapMode: Text.Wrap; font.pixelSize: 12
                     }
                 }
             }

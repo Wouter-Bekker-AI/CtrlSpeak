@@ -60,3 +60,9 @@ On Windows, open **Key Phrases** and turn on **Pause wake phrases during playbac
 CtrlSpeak checks the peak level reported for the default Windows multimedia output. It records no playback audio. The meter can register headphones and muted output too. When sound is detected, the listener releases the microphone and drops pending recognition. It waits for quiet and a fresh isolated phrase before resuming. If Windows cannot supply a current level, the badge says **Paused · Output unavailable**. Select a working default sound device or switch off the pause option.
 
 The pause does not perform acoustic echo cancellation. It cannot hear a different speaker, a non-default output, other people in the room or playback below the detection level. A device switch can take a moment to register. Use Strict matching and the noisy-room sensitivity preset for additional isolation.
+
+## Pointer speed and overview detail
+
+Use **Commands → Controls → Pace** between requests. The selection stays on this PC. **Balanced** is the default. **Quick** shortens pointer travel and reduces the image sent for an OpenAI desktop overview. **Precise** makes movement easier to follow and keeps more fine print in that overview, which can increase usage. The other engines change pointer speed only.
+
+The longest edge is capped at 1,600 pixels for Quick, 2,048 for Balanced and 2,560 for Precise. All three cover the same monitors. Closer inspection, local OCR and input checks keep access to the original masked pixels. The ring shows where the pointer arrived. Look at the result in the Agent Bar to see whether the action succeeded.

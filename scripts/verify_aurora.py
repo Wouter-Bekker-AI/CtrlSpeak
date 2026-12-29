@@ -559,6 +559,21 @@ def main() -> int:
                 if output:
                     assert dry.pointer.grabWindow().save(str(output / "assistant-pointer.png"))
                     screenshot_names.append("assistant-pointer.png")
+                fixture.update(phase="checking", visible=True, runningTask=True)
+                dry.refresh()
+                QTest.qWait(85)
+                assert dry.pointer.isVisible() and dry.pointer.rootObject().property("landed")
+                if output:
+                    assert dry.pointer.grabWindow().save(str(output / "assistant-arrival.png"))
+                    screenshot_names.append("assistant-arrival.png")
+                fixture.update(phase="aiming", reducedMotion=True)
+                dry.refresh()
+                assert dry.pointer.rootObject().property("reducedMotion")
+                fixture.update(phase="checking")
+                dry.refresh()
+                QTest.qWait(240)
+                assert not dry.pointer.isVisible()
+                fixture.update(runningTask=False, reducedMotion=False)
                 # Verify per-monitor Skydive-style visual annotations overlay (box, curved arrow, callout).
                 prim = app.primaryScreen()
                 pgeom = prim.geometry()

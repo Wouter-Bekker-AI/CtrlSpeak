@@ -35,6 +35,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.28 | Pointers that stay with their targets | Screen hints now reflow for each display and clear when their target is no longer reliable. |
 | 0.15.29 | One clear review for consequential actions | See the proposed action and destination before approving one desktop step. |
 | 0.15.30 | Quieter wake phrases during playback | Pause passive wake phrases while Windows is playing sound and resume automatically after quiet. |
+| 0.15.31 | Choose the pace of your desktop assistant | Quick, Balanced and Precise let you choose pointer speed and the level of detail in an OpenAI desktop overview. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 

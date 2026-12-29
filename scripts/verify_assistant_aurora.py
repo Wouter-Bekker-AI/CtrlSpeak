@@ -142,6 +142,10 @@ def verify():
             click(window, "desktopTasks")
             assert commands.assistant.tasks
             field = window.findChild(QQuickItem, "assistantText")
+            for option in ("Quick", "Precise", "Balanced"):
+                click(window, "pace" + option)
+                assert app.bridge.state["taskPace"] == option.lower()
+            print("Aurora switched all three task paces before a real UIA navigation", flush=True)
             field.setProperty("text", "Task go to the Guide tab")
             turns = []
             guide_start = time.monotonic()

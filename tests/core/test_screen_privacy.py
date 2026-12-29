@@ -203,3 +203,14 @@ def test_auto_cannot_switch_provider_mid_task_or_reuse_another_providers_history
 def test_credentials_in_urls_are_filtered_before_model_or_conversation(value):
     assert "masked-example" not in screen_privacy.scrub(value)
     assert screen_privacy.scrub("https://example.com/search?q=furniture") == "https://example.com/search?q=furniture"
+
+
+@pytest.mark.parametrize("edge", [1600, 2048, 2560])
+def test_pace_change_never_bypasses_prefetch_mask_or_enlarges_small_outputs(desktop, edge):
+    assert desk.prefetch_desktop(ACTIVE, sync=True, overview_edge=1600)
+    view = desk.observe(1, ACTIVE, "Show me the button", True, lambda: True, full_desktop=True,
+                        use_prefetch=True, overview_edge=edge)
+    assert view.image.size == view.raw_image.size == (640, 240)
+    assert view.image.getpixel((70, 60)) == MASK
+    assert "Password Manager" not in repr(view.prompt)
+    assert desk.consume_prefetched(ACTIVE) is None

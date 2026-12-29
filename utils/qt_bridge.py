@@ -164,6 +164,7 @@ class AuroraBridge(QObject):
                            decisionSaved=False, decisionVaultError=False, decisionCap=1,
                            taskProvider="", effectiveTaskProvider="",
                            taskModel=str(config_paths.DEFAULT_SETTINGS["task_model"]),
+                           taskPace="balanced",
                            taskModels=list(config_paths.SUPPORTED_TASK_MODELS), openaiTasksReady=False,
                            agentBarHotkey=str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]),
                            agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
@@ -310,6 +311,7 @@ class AuroraBridge(QObject):
             taskProvider=provider,
             effectiveTaskProvider=self._effective_task_provider(),
             taskModel=model,
+            taskPace=saved.get("task_pace", "balanced") if saved.get("task_pace") in config_paths.SUPPORTED_TASK_PACES else "balanced",
             taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
             openaiTasksReady=self._openai_tasks_ready(),
             agentBarHotkey=hotkey,
@@ -705,6 +707,27 @@ class AuroraBridge(QObject):
         except (ValueError, Unavailable) as error:
             self._publish(commandError=str(error))
         self.poll()
+
+    @Slot(str, result=bool)
+    def setTaskPace(self, pace):
+        if self._offline:
+            return False
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and commands.busy():
+            self._publish(commandError="Finish this request before changing the pace.")
+            return False
+        if pace not in config_paths.SUPPORTED_TASK_PACES:
+            self._publish(commandError="Choose Quick, Balanced or Precise.")
+            return False
+        try:
+            self._persist({"task_pace": pace})
+        except ValueError as error:
+            self._publish(commandError=str(error))
+            return False
+        if commands is not None and hasattr(commands, "discard_capture"):
+            commands.discard_capture()
+        self._publish(taskPace=pace, commandError="")
+        return True
 
     @Slot(str)
     def setAgentBarHotkey(self, hotkey):
