@@ -636,10 +636,15 @@ class Runner:
     def _apply_annotations(self, view, items):
         if not items:
             return ""
-        existing = list(getattr(self.c, "annotations", ()))
+        with self.c.lock:
+            if self.c.request is not self.job or self.job.cancelled.is_set():
+                return ""
+            previous = getattr(self.c, "annotations", None)
+            existing = list(previous or ())
         updated, summary = ann.apply_annotations(existing, items, view, budget=self.draw_budget)
         if hasattr(self.c, "set_annotations"):
-            if not self.c.set_annotations(updated, ttl=ann.ANNOTATION_TTL_SECONDS, observation=view):
+            if not self.c.set_annotations(updated, ttl=ann.ANNOTATION_TTL_SECONDS, observation=view,
+                                          owner=self.job, previous=previous):
                 return ""
         if summary:
             self.drew_annotations = bool(updated)
@@ -839,11 +844,11 @@ class Runner:
         text = command.args["text"]
         if asks_for_secret(text) or scrub(answer) != answer:
             raise Unavailable("Sensitive answer hidden. Keep account information private.")
+        if answer.get("annotations") and self.valid():
+            self._apply_annotations(current, answer["annotations"])
         with self.c.lock:
             if not self.valid():
                 raise Unavailable("The question was interrupted. No input sent.")
-            if answer.get("annotations"):
-                self._apply_annotations(current, answer["annotations"])
             kind = "question" if command.verb == "say" else "reply"
             return self.finish(f"{self.route} replied · Ask only", text, reply_kind=kind)
 
@@ -860,11 +865,14 @@ class Runner:
             if not self.valid():
                 raise Unavailable("The guide was interrupted. No input sent.")
             guide.add(hint, self.c.clock(), refresh=self.job.refresh_hint)
-            if marks:
-                marks[0]["text"] = f"{guide.cursor + 1}  ·  " + marks[0]["text"]
-                self._apply_annotations(current, marks)
-                if not self.c.annotations:
-                    guide.notice = "Target unavailable · Use the text or check the screen again."
+        if marks:
+            marks[0]["text"] = f"{guide.cursor + 1}  ·  " + marks[0]["text"]
+            self._apply_annotations(current, marks)
+        with self.c.lock:
+            if not self.valid():
+                raise Unavailable("The guide was interrupted. No input sent.")
+            if marks and not self.c.annotations:
+                guide.notice = "Target unavailable · Use the text or check the screen again."
             self.job.answer_kind = "guide"
             self.c._finish(self.job, "Guide complete" if guide.complete else f"Guide · Step {guide.cursor+1}")
 

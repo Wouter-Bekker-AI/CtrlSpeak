@@ -269,15 +269,23 @@ class Commands:
         with self.lock:
             return self.conversation.last_reply
 
-    def set_annotations(self, marks, *, ttl=45.0, observation=None):
-        """Only publish a layer if its targets are still in the observed windows."""
+    def set_annotations(self, marks, *, ttl=45.0, observation=None, owner=None, previous=None):
+        """Resolve native bounds without a command lock, then publish for the same live request only."""
         cleaned = [dict(m) for m in (marks or ()) if isinstance(m, dict)]
+        # WindowFromPoint and GetWindowText can need our own Qt thread. The
+        # GUI must be free to poll or cancel while a worker is waiting on it.
         try:
             anchors = ann.bind_anchors(observation, cleaned)
         except (OSError, Unavailable):
-            self.clear_annotations()
-            return False
+            anchors = None
         with self.lock:
+            if owner is not None and (self.request is not owner or owner.cancelled.is_set()):
+                return False
+            if previous is not None and self.annotations is not previous:
+                return False
+            if anchors is None:
+                self.clear_annotations()
+                return False
             self.annotations = cleaned
             self._anchors = anchors
             self._anchor_due = self.clock() + ann.ANCHOR_CHECK_SECONDS
