@@ -8,6 +8,12 @@
 4. Type a request directly in **Controls** or the floating Agent Bar (up to 600 characters). You can also click **Listen** or hold **F8** to speak.
 5. Watch the live step readout (`Step N of 30`) and inline result in the bar. High-consequence actions (payments, deletions, and credentials) pause for review. Press **Esc** or click **Stop** to interrupt immediately (or steer with your next message).
 
+## Ask about the screen without giving control
+
+Choose **Ask only** in **Commands → Controls** or the Agent Bar with **Autonomous tasks** enabled. Type a question or use **Listen** or **F8**. The switch itself sends nothing. Each question shares a fresh observation with your selected engine, which can consume quota or API credit. OpenAI Vision sees the available monitors. Helium uses control labels and Gemini can also use a window image if enabled.
+
+**Ask only** accepts an answer or a clarifying question, optionally with visual marks. It cannot click, type, launch programs, move windows or run a workflow, even if a model asks it to. “Explain this screen” also enters this mode. **Esc** cancels a request and keeps the mode on. Choose **End Ask** to clear the conversation and any unfinished question before giving control back. The mode lasts for this assistant session. Normal dictation and separately configured key phrases are independent.
+
 ## Follow a guide at your own pace
 
 With **Autonomous tasks** enabled, choose **Guide me** in the empty Agent Bar or ask “Walk me through changing the display scale”. The guide can point to one control and explain what to do. You keep the mouse and keyboard. Each request shares current screen context with the selected engine and can use its quota or incur API charges.

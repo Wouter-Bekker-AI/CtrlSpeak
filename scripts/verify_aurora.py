@@ -497,6 +497,16 @@ def main() -> int:
                     assert dry.dock.grabWindow().save(str(output / "assistant-guide.png"))
                     screenshot_names.append("assistant-guide.png")
                 fixture.update(guideActive=False, guideStep=0, guideCount=0, guideNotice="", guideTouched=False)
+                fixture.update(askOnly=True, replyKind="reply", awaitingReply=False)
+                mock_commands.agent_reply = "The selected display is set to 125%. The recommended resolution is 2560 × 1440."
+                dry.refresh()
+                QTest.qWait(130)
+                assert dry.dock.rootObject().property("askOnly")
+                assert dry.dock.rootObject().findChild(QQuickItem, "dockAskOnlyButton").isVisible()
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-ask.png"))
+                    screenshot_names.append("assistant-ask.png")
+                fixture.update(askOnly=False)
                 mock_commands.agent_reply = "Stopped after Step 4 of 24 on Chrome. Your form draft is still open."
                 fixture.update(
                     replyKind="paused", awaitingReply=False, pausedTask=True, persistentCard=True,

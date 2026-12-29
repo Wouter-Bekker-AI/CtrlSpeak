@@ -466,6 +466,7 @@ class CommandPanel:
         dock_root.copyReply.connect(self._copy_reply)
         dock_root.readReply.connect(self._read_reply)
         dock_root.guideAction.connect(self._guide_action)
+        dock_root.askOnlyRequested.connect(self._ask_only)
         dock_root.overrideListening.connect(self._override_listening_with_text)
         dock_root.startListeningFromInput.connect(self._start_listening_from_input)
         dock_root.dragStarted.connect(self._start_dock_drag)
@@ -701,6 +702,13 @@ class CommandPanel:
             clearer()
         self._annotations([])
         self.refresh()
+
+    def _ask_only(self, enabled):
+        if self.commands.set_ask_only(enabled):
+            if not enabled:
+                # A draft composed in read-only mode must never become a command.
+                self.dock.rootObject().clearPrompt()
+            self.refresh()
 
     def _guide_action(self, action):
         if self._dock_focusable:

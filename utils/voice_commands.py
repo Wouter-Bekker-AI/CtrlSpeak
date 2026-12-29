@@ -90,6 +90,7 @@ class Request:
     answer_kind: str = ""
     guide: Guide | None = None
     refresh_hint: bool = False
+    ask_only: bool = False
 
 
 def same_context(before, after, action):
@@ -114,6 +115,8 @@ class Commands:
         self.heard = self.task_detail = ''
         self.conversation = ConversationState()
         self.guide = None
+        self.ask_only = False
+        self.ask_notice = ""
         self.planner = ""
         self.task_provider = ""
         self.task_model = task_openai.DEFAULT_OPENAI_TASK_MODEL
@@ -160,6 +163,8 @@ class Commands:
             self.batch_label = ""
             self.elevated_notice = ""
             if not self.enabled:
+                self.ask_only = False
+                self.ask_notice = ""
                 self.assistant.off()
                 self.history.clear()
                 self.decision.configure("", 1, False)
@@ -291,7 +296,7 @@ class Commands:
     def prepare_capture(self) -> bool:
         """Warm-capture full desktop ahead of Turn 1 (Agent Bar open or voice command)."""
         with self.lock:
-            if not (self.enabled and self.assistant.enabled and self.assistant.tasks) or self.busy() or self.guide:
+            if not (self.enabled and self.assistant.enabled and self.assistant.tasks) or self.busy() or self.guide or self.ask_only:
                 return False
             provider = self.effective_task_provider()
         if provider != "openai":
@@ -301,6 +306,22 @@ class Commands:
             return bool(task_desktop.prefetch_desktop())
         except Exception:
             return False
+
+    def set_ask_only(self, enabled):
+        """Switch interaction modes only at an idle boundary. Never submit a draft."""
+        with self.lock:
+            if (type(enabled) is not bool or self.busy() or self.guide or not self.assistant.enabled
+                    or (enabled and not self.assistant.tasks)):
+                return False
+            if self.ask_only != enabled:
+                self.pause_listening()
+                self.clear_conversation()
+                self.clear_annotations()
+                self.assistant.clear_numbers()
+                self.assistant.previous = self.assistant.last_hit = self.assistant.last_tab = None
+                self.ask_only = enabled
+                self.phase, self.title, self.message = "idle", "Ready", ""
+            return True
 
     def guide_action(self, action):
         """Review text locally. Only an explicit Next or Check request gets a new observation."""
@@ -353,6 +374,8 @@ class Commands:
             with self.lock:
                 if self.busy() or not self.assistant.enabled or not self.host.client_enabled:
                     return False
+                if self.ask_notice:
+                    return False
                 if self.guide and self.guide.text:
                     self.pause_listening()
                     return self.speaker.speak(self.guide.text)
@@ -364,6 +387,9 @@ class Commands:
     def clear_conversation(self) -> None:
         with self.lock:
             self.speaker.stop()
+            self.ask_notice = ""
+            if self.ask_only:
+                self.clear_annotations()
             if self.guide:
                 self.guide = None
                 self.assistant.live = False
@@ -386,6 +412,9 @@ class Commands:
                             replyKind="guide", awaitingReply=False, pausedTask=False,
                             persistentCard=True, hasConversation=True, turns=len(self.guide.hints))
             conv = self.conversation
+            if self.ask_notice:
+                return dict(reply=self.ask_notice, replyKind="notice", awaitingReply=False, pausedTask=False,
+                            persistentCard=True, hasConversation=True, turns=len(conv.turns))
             return {
                 "reply": conv.last_reply or self.task_detail,
                 "replyKind": conv.reply_kind,
@@ -505,11 +534,12 @@ class Commands:
                         batchTotal=self.batch_total,
                         batchLabel=self.batch_label,
                         elevatedNotice=self.elevated_notice,
+                        askOnly=self.ask_only, askNotice=self.ask_notice,
                         awaitingReply=conv.reply_kind == "question",
                         pausedTask=conv.reply_kind == "paused",
                         replyKind="guide" if self.guide else conv.reply_kind,
-                        persistentCard=bool(self.guide or conv.persistent()),
-                        hasConversation=bool(self.guide or conv.active()),
+                        persistentCard=bool(self.guide or self.ask_notice or conv.persistent()),
+                        hasConversation=bool(self.guide or self.ask_notice or conv.active()),
                         **(self.guide.snapshot() if self.guide else {"guideActive": False}),
                         conversationTurns=len(conv.turns),
                         followupSeconds=max(0, min(FOLLOWUP_SECONDS, int(self.followup_until - now + .999))),
@@ -542,6 +572,9 @@ class Commands:
                 self.assistant.live = False
             self.listen_after = self.clock() + .45
             spoke = job.voice and job.answer_kind in ("reply", "question") and not job.cancelled.is_set()
+            if self.ask_only and job.ask_only:
+                self.ask_notice = ("" if job.cancelled.is_set() or job.answer_kind in ("reply", "question")
+                                   else scrub(message)[:200])
             if self.guide and job.guide is self.guide and job.answer_kind != "guide":
                 self.guide.notice = scrub(message)[:160]
             if (job.voice and job.answer_kind == "guide" and self.guide
@@ -574,6 +607,9 @@ class Commands:
 
     def cancel(self, message="Cancelled", *, preserve_pause=True):
         with self.lock:
+            self.ask_notice = ""
+            if self.ask_only:
+                preserve_pause = False
             if self.guide:
                 preserve_pause = False
                 self.guide = None
@@ -671,7 +707,7 @@ class Commands:
                 self.batch_step = self.batch_total = 0
                 self.batch_label = ""
                 job = self.request = Request(self.serial, self.clock(), self.desktop.foreground(), route="Typed",
-                                                     guide=self.guide, refresh_hint=refresh_hint)
+                                             guide=self.guide, refresh_hint=refresh_hint, ask_only=self.ask_only)
                 self.phase, self.title, self.message = "checking", "Finding the target", ""
                 self._spawn(job, lambda request: self.propose(request, text))
                 return True
@@ -695,14 +731,17 @@ class Commands:
             self.batch_step = self.batch_total = 0
             self.batch_label = ""
             job = self.request = Request(self.serial, self.clock(), self.desktop.foreground(),
-                                         voice=True, timed_followup=bool(self.followup_until), guide=self.guide)
+                                         voice=True, timed_followup=bool(self.followup_until), guide=self.guide,
+                                         ask_only=self.ask_only)
             self.rect = self.panel = None
             self.phase, self.title = "listening", "Listening for a command"
             if self.assistant.enabled:
                 self.message = "Hands-free · Esc pauses" if continuing else "Release to act · Tap for hands-free"
+                if job.ask_only or job.guide:
+                    self.message = "Release to ask · You control the screen"
                 if job.timed_followup:
                     self.message = "Speak now or choose Type"
-                if not job.timed_followup and not job.guide and self.assistant.tasks and self.effective_task_provider() == "openai":
+                if not job.timed_followup and not job.guide and not job.ask_only and self.assistant.tasks and self.effective_task_provider() == "openai":
                     prefetch_target = job.target
             else:
                 self.message = "Release " + self.key.upper() + " to preview  ·  Esc cancels"
@@ -917,12 +956,14 @@ class Commands:
                 if not self._current(job):
                     return
                 self.task_detail = ""
-                self.heard = " ".join(text.split())[:110]
+                self.heard = scrub(" ".join(text.split()))[:110]
         if not text.strip():
             self._finish(job, "No speech recognized. Check System → Audio input and try again.")
             return
         if self.assistant.handle(job, text):
             return
+        if job.ask_only or self.ask_only or job.guide:
+            raise Unavailable("Read-only request interrupted. No input sent.")
         intent = self._select(job, text)
         with self.lock:
             if not self._current(job):
@@ -1063,6 +1104,7 @@ class Commands:
                     self.speaker.stop()
                     if not job:
                         self.task_detail = ""
+                        self.ask_notice = ""
             if self.clock() >= self.until and (not job or self.phase == "listening"):
                 self.heard = ""
                 if not self.conversation.persistent():

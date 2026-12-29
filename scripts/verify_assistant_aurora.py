@@ -229,6 +229,34 @@ def verify():
 
             window.setProperty("currentPage", "Commands")
             QTest.qWait(180)
+            # Give Ask only an action from the same simulated engine that
+            # successfully navigated earlier. No dispatch or retry is allowed.
+            click(window, "askOnlyButton")
+            assert commands.ask_only
+            seen = []
+
+            def bad_reply(key, body):
+                context = json.loads(json.loads(body)["contents"][0]["parts"][0]["text"])
+                assert context["interaction"] == "ask_only"
+                seen.append(True)
+                target = next(r for r in context["current_screen"]["controls"]
+                              if r["label"] == "Guide" and r["role"] == "tabitem")
+                payload = json.dumps(dict(action="click #" + str(target["id"]), expect="Guide", review=False))
+                return {"usageMetadata": {"promptTokenCount": 128, "totalTokenCount": 156},
+                        "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": payload}]}}]}
+
+            field = window.findChild(QQuickItem, "assistantText")
+            field.setProperty("text", "What does the Guide tab do?")
+            with patch("utils.screen_vision._generate", bad_reply), patch.object(
+                    command_desktop, "foreground", packaged):
+                click(window, "runAssistantText")
+                done()
+            assert seen == [True] and "Ask only" in commands.ask_notice, commands.message
+            assert window.property("currentPage") == "Commands"
+            field.setProperty("text", "do not replay this draft")
+            click(panel.dock.rootObject(), "dockAskOnlyButton")
+            assert not commands.ask_only and not field.property("text")
+            print("Aurora Ask only blocked a real UIA tab target and cleared both drafts on exit", flush=True)
             click(window, "voiceFollowupSwitch")
             assert app.bridge.state["assistantVoiceFollowups"] and not commands.assistant.live
             commands.record_conversation(goal="Explain this", kind="question", reply="Which file?")

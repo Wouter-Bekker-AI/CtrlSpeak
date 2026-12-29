@@ -11,6 +11,16 @@ from utils.screen_privacy import scrub
 from utils.window_intents import Scope, WindowCommand, desktop_steps, scoped_control, window_command, pointer_request
 
 
+# Only explicit, unambiguous requests enter read-only Q&A automatically.
+# The switch stays on for every subsequent utterance until the user leaves.
+_SCREEN_QUESTION = re.compile(
+    r"^(?:(?:please|can you|could you|would you)\s+)*(?:ask\s*:|ask only\b|"
+    r"(?:describe|explain|summari[sz]e|read)\s+(?:this|my (?:screen|window)|the current|what i(?:’|'| a)m)\b|"
+    r"what(?:’s|'s| is) (?:on (?:my|the|this) screen|this (?:dialog|error|window))\b|"
+    r"what (?:am i (?:seeing|looking at)|does (?:this|that) (?:mean|say))\b)", re.I,
+)
+
+
 class ScreenAssistant:
     def __init__(self, commands):
         self.commands = commands
@@ -108,6 +118,23 @@ class ScreenAssistant:
         # including workflows, window commands, number selection and recall.
         goal = guide_goal(text)
         current = getattr(c, "guide", None)
+        if not current and not getattr(job, "guide", None) and (
+                getattr(c, "ask_only", False) or getattr(job, "ask_only", False)
+                or _SCREEN_QUESTION.match(text.strip())):
+            from utils.desktop_tasks import Runner
+            with c.lock:
+                if not c._current(job) or (job.ask_only and not c.ask_only):
+                    raise Unavailable("The question was interrupted. No input sent.")
+                if not c.ask_only:
+                    c.clear_conversation()
+                    self.clear_numbers()
+                    self.previous = self.last_hit = self.last_tab = None
+                    c.ask_only = True
+                job.ask_only = True
+                if not self.tasks or not c.effective_task_provider():
+                    raise Unavailable("Ask only needs Autonomous tasks and an available engine. No input sent.")
+            Runner(c, job, text).run()
+            return True
         if current or getattr(job, "guide", None) or goal is not None:
             from utils.desktop_tasks import Runner
             with c.lock:

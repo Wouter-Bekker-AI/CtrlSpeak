@@ -243,7 +243,7 @@ def verify(root):
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
     assert not tabs.isMinimized()
-    other.setWindowTitle("CtrlSpeak 0.15.26 · Aurora Glass")
+    other.setWindowTitle("CtrlSpeak 0.15.27 · Aurora Glass")
     speak("Minimize the Control Speak window", pointer=False)
     assert other.isMinimized()
     speak("Restore it", pointer=False)

@@ -31,6 +31,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.24 | Voice follow-ups | Continue a spoken conversation without holding the command key for each reply. |
 | 0.15.25 | Local spoken answers | Read an Agent Bar answer aloud with an installed Windows voice and interrupt playback to speak or type. |
 | 0.15.26 | Interactive screen guides | Ask for a walkthrough, follow one numbered hint at a time and check the result on a fresh screen. |
+| 0.15.27 | Ask only for screen questions | Choose Ask only in the Agent Bar or Commands to discuss the current screen without handing over mouse or keyboard control. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 

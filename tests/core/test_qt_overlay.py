@@ -426,7 +426,19 @@ def test_agent_bar_persistent_cards_copy_clear_and_voice_typing_handoff(qt_app):
             assert item.isVisible() and item.isEnabled()
             assert QMetaObject.invokeMethod(item, "click")
             assert events[-1] == ("guide", action)
-        fixture.update(guideActive=False)
+        fixture.update(guideActive=False, askOnly=True, tasks=True)
+        commands.set_ask_only = lambda enabled: (events.append(("ask", enabled)), fixture.update(askOnly=enabled), True)[2]
+        card.update(reply="Two inputs are connected.", replyKind="reply")
+        panel.refresh()
+        QTest.qWait(50)
+        assert root.property("cardBadgeLabel") == "ASK ONLY"
+        ask = root.findChild(QQuickItem, "dockAskOnlyButton")
+        assert ask.isVisible() and ask.property("text") == "End Ask"
+        prompt = root.findChild(QQuickItem, "dockPromptInput")
+        prompt.setProperty("text", "Click number three")
+        assert QMetaObject.invokeMethod(ask, "click")
+        assert events[-1] == ("ask", False) and prompt.property("text") == ""
+        assert not root.property("askOnly")
         card.update(reply=long_reply, replyKind="reply")
         panel.refresh()
 

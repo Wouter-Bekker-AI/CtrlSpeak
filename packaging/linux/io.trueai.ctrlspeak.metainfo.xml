@@ -22,6 +22,7 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.15.27" date="2026-12-29"><description><p>Choose Ask only in the Agent Bar or Commands to discuss the current screen without handing over mouse or keyboard control.</p></description></release>
     <release version="0.15.26" date="2026-12-29"><description><p>Ask for a walkthrough, follow one numbered hint at a time and check the result on a fresh screen.</p></description></release>
     <release version="0.15.25" date="2026-12-29"><description><p>Read an Agent Bar answer aloud with an installed Windows voice and interrupt playback to speak or type.</p></description></release>
     <release version="0.15.24" date="2026-12-29"><description><p>Continue a spoken conversation without holding the command key for each reply.</p></description></release>

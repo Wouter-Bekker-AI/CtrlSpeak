@@ -4,6 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.27 — 2026-12-29
+
+- Ask a follow-up by voice or text. Each question uses one fresh screen observation with the selected engine and can consume provider quota.
+- An application-level check rejects executable answers, batches, credential prompts and sensitive labels before they reach the desktop.
+- The mode stays on after Esc. Choose End Ask to clear both drafts and the conversation before returning to actions.
+- A new Windows fixture gives the same visible tab to the guide, question and action paths to test their different effects.
+
 ## 0.15.26 — 2026-12-29
 
 - Choose Guide me or say “Walk me through…” with Autonomous tasks enabled. You control every click and key.

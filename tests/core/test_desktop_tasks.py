@@ -2128,3 +2128,98 @@ def test_interrupted_guide_never_leaves_a_paused_executable_goal(monkeypatch, tm
     live.cmd.worker.join(3)
     assert live.cmd.guide is None and not live.cmd.snapshot()["pausedTask"]
     assert not live.cmd.annotations and not live.cmd.conversation_context()
+
+
+@pytest.mark.parametrize("action", [
+    'click #1', 'click 100 200', 'type "hello"', 'press enter',
+    'window "Minimize this window"', 'open "Settings"', 'scroll 0 0 0 -3',
+    'move 30 80', 'done "Settings"',
+])
+def test_ask_only_never_enters_the_action_loop(monkeypatch, tmp_path, action):
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1, label="Settings")],
+                       replies=[answer(action)])
+    monkeypatch.setattr(tasks.Runner, "_run_batch", lambda *_: pytest.fail("batch dispatched"))
+    monkeypatch.setattr(tasks.Runner, "settle", lambda *_: pytest.fail("action dispatched"))
+    monkeypatch.setattr(win, "dispatch", lambda *_: pytest.fail("input sent"))
+    assert live.cmd.set_ask_only(True)
+    assert not live.contexts
+    live.run("Minimize this window then click the first button")
+    assert live.cmd.ask_only and live.cmd.snapshot()["askOnly"]
+    assert len(live.contexts) == 1 and live.contexts[0]["interaction"] == "ask_only"
+    assert "Ask only" in live.cmd.conversation_card()["reply"]
+    assert not live.cmd.task_detail and not live.cmd.annotations
+    assert not live.cmd.conversation_context()
+
+
+def test_ask_only_fresh_view_follows_up_and_requires_an_explicit_exit(monkeypatch, tmp_path):
+    first = dict(answer('reply "Cloud hosting is over budget."'),
+                 annotations=[dict(kind="box", element=1, text="Hosting")])
+    live = _openai_rig(monkeypatch, tmp_path,
+                       screens=[_desktop_view(1, label="Costs"), _desktop_view(2, label="Balance"),
+                                _desktop_view(3, label="Summary")],
+                       replies=[first, answer('say "Which row?"'), answer('reply "It is in the Summary."')])
+    c = live.cmd
+    c.record_conversation(goal="Unrelated task", kind="paused", reply="Continue")
+    live.run("Explain what I’m looking at without changing anything.")
+    assert c.ask_only and c.annotations and "conversation" not in live.contexts[0]
+    c.assistant.clear_numbers()
+    live.run("Click number two")
+    assert live.contexts[-1]["conversation"]["turns"][-1]["text"] == "Cloud hosting is over budget."
+    assert live.contexts[-1]["current_screen"]["controls"][0]["label"] == "Balance"
+    assert not c.annotations and c.snapshot()["awaitingReply"]
+    live.run("First row")
+    assert live.contexts[-1]["conversation"]["pending_question"] == "Which row?"
+    assert all(p["interaction"] == "ask_only" for p in live.contexts)
+    assert c.conversation_card()["reply"] == "It is in the Summary."
+    c.cancel()
+    assert c.ask_only and not c.conversation_context() and not c.snapshot()["pausedTask"]
+    c.assistant.tasks = False
+    live.run("Scroll down")
+    assert c.ask_only and len(live.contexts) == 3 and "Autonomous tasks" in c.ask_notice
+    assert c.set_ask_only(False) and not c.ask_only and not c.ask_notice
+    assert not c.set_ask_only(True)
+
+
+def test_ask_only_rejects_batches_secret_answers_and_prior_clicks(monkeypatch, tmp_path):
+    secret = "sk-proj-" + "x" * 35
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1)], replies=[
+        dict(answer('reply "Already done"'), steps=["press enter"]),
+        answer(f'reply "Use {secret}"'),
+        dict(answer('reply "See pointer"'), annotations=[dict(kind="box", element=1, text=secret)]),
+        answer('reply "Approved"', review=True),
+        answer('reply "The safe answer."'),
+    ])
+    c = live.cmd
+    c.assistant.last_hit = object()
+    for request in ("Ask: Explain the chart", "Click that again", "Run demo", "Next tab"):
+        live.run(request)
+        assert c.ask_only and not c.assistant.last_hit
+        assert c.ask_notice and not c.conversation.active()
+        assert not c.annotations and secret not in repr(c.snapshot()) + repr(c.conversation_card())
+    live.run("Is data shown?")
+    assert not c.ask_notice and c.conversation_card()["reply"] == "The safe answer."
+    assert c.set_ask_only(False)
+    assert not c.conversation_context() and not c.snapshot()["hasConversation"]
+
+
+def test_ask_only_interruption_does_not_convert_to_a_paused_task(monkeypatch, tmp_path):
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1)], replies=[])
+    c = live.cmd
+    pending = threading.Event()
+    finish = threading.Event()
+
+    def delayed(*args):
+        pending.set()
+        assert finish.wait(3)
+        return answer('reply "Late answer"')
+
+    monkeypatch.setattr(task_model.task_openai, "next_action", delayed)
+    assert c.run_text("What is on my screen?")
+    assert pending.wait(2)
+    assert not c.set_ask_only(False)
+    c.cancel()
+    finish.set()
+    c.worker.join(3)
+    assert c.ask_only and not c.conversation_context()
+    assert "Late answer" not in str(c.conversation_card())
+    assert not c.snapshot()["pausedTask"] and c.set_ask_only(False)

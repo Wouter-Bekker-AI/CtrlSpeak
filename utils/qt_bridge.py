@@ -970,6 +970,15 @@ class AuroraBridge(QObject):
             else:
                 self.poll()
 
+    @Slot(bool, result=bool)
+    def setAskOnly(self, enabled):
+        if self._offline or not self._state["commandsSupported"]:
+            return False
+        changed = self.system.commands.set_ask_only(enabled)
+        self._publish(commandError="" if changed else "Finish the current request and enable Autonomous tasks first.")
+        self.poll()
+        return changed
+
     @Slot(bool)
     def setDesktopTasks(self, enabled):
         if not self._state["commandsSupported"]:

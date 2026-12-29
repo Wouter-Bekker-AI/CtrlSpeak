@@ -13,7 +13,8 @@ from utils.guide_session import MAX_GUIDE_STEPS, resolve_hint
 from utils import annotations as ann, command_desktop, desktop_windows, screen_vision, screen_windows as win, task_batch, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
 from utils.freefall.commands import Command, NORM1000, PIXELS, _unquote, model_space, parse_all
-from utils.freefall.draw import DrawBudget
+from utils.freefall.draw import DrawBudget, asks_for_secret
+from utils.screen_privacy import scrub
 from utils.freefall.observation import diff_box
 from utils.screen_targets import Hit, Query
 from utils.window_intents import window_command
@@ -207,6 +208,7 @@ class Runner:
     def __init__(self, commands, job, goal):
         self.c, self.job, self.goal = commands, job, goal
         self.guide = getattr(job, "guide", None)
+        self.ask_only = getattr(job, "ask_only", False)
         self.approved = threading.Event()
         self.history = []
         self.notes = []
@@ -247,6 +249,8 @@ class Runner:
             self.autonomous = False
 
     def valid(self):
+        if self.ask_only and (not self.c.ask_only or self.c.effective_task_provider() != self.provider):
+            return False
         if self.guide and (self.c.guide is not self.guide or self.c.effective_task_provider() != self.guide.provider):
             return False
         return (self.c.assistant.tasks and self.c.assistant.enabled and self.c.actions
@@ -257,7 +261,8 @@ class Runner:
             if not self.valid():
                 raise Unavailable("Task interrupted.")
             self.c.phase = phase
-            self.c.title = "Guide · No input" if self.guide else f"Task · Step {min(len(self.history)+1, LIMIT)} of {LIMIT}"
+            self.c.title = ("Ask only" if self.ask_only else "Guide · No input" if self.guide
+                            else f"Task · Step {min(len(self.history)+1, LIMIT)} of {LIMIT}")
             self.c.message = message
             self.c.rect = rect
 
@@ -267,7 +272,7 @@ class Runner:
         zoom = self.zoom_box
         self.zoom_box = None
         if self.full_desktop:
-            if self.seq == 1 and zoom is None and not self.guide:
+            if self.seq == 1 and zoom is None and not self.guide and not self.ask_only:
                 view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid,
                                     ocr=self.ocr, full_desktop=True, zoom_box=zoom, use_prefetch=True)
             else:
@@ -576,6 +581,7 @@ class Runner:
         with self.c.lock:
             if self.c.request is self.job:
                 clean = detail.strip()[:1200] if reply_kind in ("reply", "question") else " ".join(detail.split())[:1200]
+                clean = scrub(clean)
                 self.c.task_detail = clean
                 if reply_kind and hasattr(self.c, "record_conversation"):
                     self.c.record_conversation(
@@ -818,6 +824,26 @@ class Runner:
             verified=any_verified,
         )
 
+    def _ask_turn(self, current):
+        """One fresh observation and one reply. No action handlers or retries are reachable."""
+        self.stage("checking", "Reading the screen · No clicks or typing")
+        answer = task_model.next_turn(self.c, self.goal, [], current, self.valid)
+        if answer.get("steps") or answer.get("review"):
+            raise Unavailable("Ask only blocked an action. No input sent.")
+        command = parse_action(answer, current)
+        if command.verb not in ("reply", "say"):
+            raise Unavailable("Ask only can answer questions. Choose End Ask to control apps.")
+        text = command.args["text"]
+        if asks_for_secret(text) or scrub(answer) != answer:
+            raise Unavailable("Sensitive answer hidden. Keep account information private.")
+        with self.c.lock:
+            if not self.valid():
+                raise Unavailable("The question was interrupted. No input sent.")
+            if answer.get("annotations"):
+                self._apply_annotations(current, answer["annotations"])
+            kind = "question" if command.verb == "say" else "reply"
+            return self.finish(f"{self.route} replied · Ask only", text, reply_kind=kind)
+
     def _guide_turn(self, current):
         """Return one hint for a fresh observation. No dispatch, batch or action retries."""
         guide = self.guide
@@ -855,10 +881,12 @@ class Runner:
                 if live_fg and getattr(live_fg, "pid", None) != os.getpid():
                     job.target = live_fg
             job.task = self
-            job.intent = Intent("guide" if self.guide else "desktop task")
+            job.intent = Intent("question" if self.ask_only else "guide" if self.guide else "desktop task")
             job.route += " · " + self.route
             self.c.task_detail = ""
         current = self.observe()
+        if self.ask_only:
+            return self._ask_turn(current)
         if self.guide:
             return self._guide_turn(current)
         for turn in range(LIMIT+1):

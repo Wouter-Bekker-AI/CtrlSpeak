@@ -24,6 +24,7 @@ Item {
     signal copyReply(string text)
     signal readReply()
     signal guideAction(string action)
+    signal askOnlyRequested(bool enabled)
     signal overrideListening(string initialText)
     signal startListeningFromInput()
     signal dragStarted()
@@ -37,6 +38,7 @@ Item {
     readonly property bool timedFollowup: hearing && !!info.followupActive
     readonly property bool userSpeaking: hearing && !!info.voiceDetected
     readonly property bool reading: !!info.readingReply
+    readonly property bool askOnly: !!info.askOnly
     readonly property bool guiding: !!info.guideActive
     readonly property int guideStep: Number(info.guideStep || 0)
     readonly property int guideCount: Number(info.guideCount || 0)
@@ -65,6 +67,7 @@ Item {
 
     readonly property string promptPlaceholder: {
         if (guiding) return "Ask about this step…"
+        if (askOnly) return awaitingReply ? "Answer the question…" : "Ask about your screen…"
         if (awaitingReply) return "Reply to CtrlSpeak…"
         if (pausedTask) return "Continue or steer…"
         if (replyKind === "reply" || replyKind === "done") return "Ask a follow-up…"
@@ -108,6 +111,7 @@ Item {
         || (!!info.visible && (!!info.message || !!info.heard || agentReply.length > 0))
     ))
     readonly property string stepReadout: {
+        if (askOnly && !hearing) return "Ask only  ·  " + (info.message || "Reading the screen…")
         if (guiding && !hearing) return "Guide  ·  " + (info.message || "Checking the screen…")
         if (userSpeaking) return "Listening to you…"
         if (timedFollowup) return "Listening for your reply  ·  " + remaining + "s"
@@ -150,6 +154,7 @@ Item {
         if (guiding) return guideComplete ? "Visible evidence found" : guideReview
                 ? "Viewing a previous hint" : "You control the mouse and keyboard"
         if (hearing && persistentCard) return "Speak now or choose Type"
+        if (askOnly) return "No clicks or typing · Follow-ups stay in Ask only"
         if (awaitingReply) return msg && msg !== replyPrimary ? msg : "Waiting for your reply · Type above or × to clear"
         if (pausedTask) return msg && msg !== replyPrimary ? msg : "Paused · Type above to continue or steer, or × to clear"
         if (replyKind === "reply") {
@@ -161,6 +166,7 @@ Item {
     }
     readonly property string cardBadgeLabel: {
         if (guiding) return guideComplete ? "GUIDE COMPLETE" : guideStep ? "GUIDE  ·  STEP " + guideStep : "GUIDE"
+        if (askOnly) return awaitingReply ? "QUESTION" : "ASK ONLY"
         if (awaitingReply) return "QUESTION"
         if (pausedTask) return "PAUSED"
         if (replyKind === "reply") return "REPLY"
@@ -211,6 +217,7 @@ Item {
         dock.submitPrompt(text)
     }
 
+    onAskOnlyChanged: if (!askOnly) clearPrompt()
     onWorkingChanged: if (working) pickerOpen = false
     onPreferredHeightChanged: layoutChanged()
     onPickerOpenChanged: layoutChanged()
@@ -343,7 +350,7 @@ Item {
 
                 Item {
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 160
+                    Layout.minimumWidth: dock.width >= 640 ? 92 : 62
                     implicitHeight: dock.working ? statusCol.implicitHeight : promptRow.implicitHeight
 
                     RowLayout {
@@ -358,7 +365,8 @@ Item {
                             Layout.fillWidth: true
                             implicitHeight: 36
                             maximumLength: 600
-                            placeholderText: dock.promptPlaceholder
+                            Layout.minimumWidth: 0
+                            placeholderText: width < 215 && !text.length ? (dock.askOnly ? "Ask a question…" : "Describe a task…") : dock.promptPlaceholder
                             placeholderTextColor: "#63739A"
                             color: Theme.text
                             font.family: Theme.fontFamily
@@ -518,8 +526,20 @@ Item {
                 }
 
                 GuideButton {
+                    objectName: "dockAskOnlyButton"
+                    visible: !dock.working && !dock.pickerOpen && !dock.guiding &&
+                             (dock.askOnly || (!!dock.info.tasks && !dock.hasConversation && !dock.hasAnnotations &&
+                              !promptField.text.length && dock.width >= 640))
+                    text: dock.askOnly ? "End Ask" : "Ask only"
+                    primary: dock.askOnly
+                    Accessible.name: dock.askOnly ? "End Ask only and clear the conversation" : "Ask about your screen without sending input"
+                    Accessible.description: "CtrlSpeak can read the screen and answer questions. You control the apps."
+                    onClicked: dock.askOnlyRequested(!dock.askOnly)
+                }
+
+                GuideButton {
                     objectName: "dockStartGuideButton"
-                    visible: !dock.working && !dock.hasConversation && !dock.hasAnnotations && !!dock.info.tasks
+                    visible: !dock.working && !dock.askOnly && !dock.hasConversation && !dock.hasAnnotations && !!dock.info.tasks
                              && !promptField.text.length && !dock.pickerOpen && dock.width >= 640
                     text: "Guide me"
                     Accessible.name: "Draft a step-by-step guide request"
@@ -563,7 +583,7 @@ Item {
                     objectName: "dockModelPill"
                     enabled: !dock.working
                     implicitHeight: 32
-                    implicitWidth: Math.min(164, pillRow.implicitWidth + 22)
+                    implicitWidth: Math.min(dock.width < 640 ? 104 : 164, pillRow.implicitWidth + 22)
                     leftPadding: 11
                     rightPadding: 10
                     hoverEnabled: true
@@ -586,6 +606,7 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: dock.activeEngineLabel
                             font.family: Theme.fontFamily
                             font.pixelSize: 12

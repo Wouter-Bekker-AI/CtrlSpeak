@@ -146,6 +146,11 @@ PRACTICAL WINDOWS & BROWSER WORKFLOWS:
 - If `conversation` is provided, use its `original_goal`, `pending_question`, `paused_goal`,
   `paused_steps`, and `turns` to continue seamlessly from the user's reply or steering note.
 
+ASK ONLY: A top-level interaction of ask_only takes priority over action instructions.
+Answer the latest question from the current observation and conversation. Return only
+reply "concise answer" or say "clarifying question". If the user asks for an action, explain
+how to do it without acting. No steps or review. Never solicit a code, key or password.
+
 READ-ONLY GUIDE: When the top-level guide.mode equals show_only, the user does every action.
 Use the original goal and the current request. Check the newest screen. Previous hints and
 user_clicked_highlight are context only and do not prove the step worked. Give ONE instruction.

@@ -11,6 +11,7 @@ import re
 import time
 from typing import Any, Mapping, Sequence
 
+from utils.screen_privacy import scrub
 from utils.freefall.draw import DrawBudget, asks_for_secret, strip_links
 
 
@@ -69,10 +70,10 @@ def sanitize_text(value: object) -> str:
     cleaned = strip_links(value).replace("\r\n", "\n").replace("\r", "\n")
     cleaned = " ".join(part.strip() for part in cleaned.splitlines() if part.strip())
     cleaned = "".join(ch for ch in cleaned if ch.isprintable()).strip()
+    if scrub(cleaned) != cleaned or asks_for_secret(cleaned):
+        raise ValueError("Annotations may never contain credentials or ask for passwords, PINs, or verification codes.")
     if len(cleaned) > MAX_TEXT_CHARS:
         cleaned = cleaned[: MAX_TEXT_CHARS - 1].rstrip() + "…"
-    if cleaned and asks_for_secret(cleaned):
-        raise ValueError("Annotations may never ask for passwords, PINs, or verification codes.")
     return cleaned
 
 

@@ -13,6 +13,8 @@ ScrollView {
     readonly property var s: backend ? backend.state : ({})
     readonly property var c: s.commands || ({})
     readonly property bool assistant: !!c.assistant
+    readonly property bool askOnly: !!c.askOnly
+    onAskOnlyChanged: if (!askOnly && request) request.clear()
     readonly property bool armed: c.enabled === true
     readonly property var keys: ["F8", "F9", "F10"]
     readonly property string selectedProvider: {
@@ -264,6 +266,7 @@ ScrollView {
                             Layout.fillWidth: true
                             text: page.c.phase === "listening" ? "Listening…"
                                 : page.c.busy ? (page.c.title || "Working…")
+                                : page.askOnly ? "Ask only · You control your apps"
                                 : page.c.guideActive ? "Guide · You make each change"
                                 : page.c.awaitingReply ? "A question for you"
                                 : page.c.pausedTask ? "Task paused"
@@ -277,7 +280,8 @@ ScrollView {
                             objectName: "openaiKeyStatusBadge"
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
-                            text: (page.c.busy || page.c.persistentCard) && page.c.message ? page.c.message : page.readyBadgeText
+                            text: page.askOnly && !page.c.busy ? page.c.askNotice || "Questions share the current screen with your engine. No clicks or typing."
+                                  : (page.c.busy || page.c.persistentCard) && page.c.message ? page.c.message : page.readyBadgeText
                             wrapMode: Text.Wrap
                             maximumLineCount: page.c.persistentCard && !page.c.busy ? 4 : 2
                             color: page.engineReady && !page.c.busy ? "#0A6255" : "#354B78"
@@ -311,6 +315,18 @@ ScrollView {
                         anchors.fill: parent
                         anchors.margins: 7
                         spacing: 7
+                        GlassButton {
+                            objectName: "askOnlyButton"
+                            visible: !page.c.guideActive && page.assistant && (page.askOnly || !!page.c.tasks)
+                            enabled: !page.c.busy
+                            text: page.askOnly ? "End Ask" : "Ask only"
+                            implicitHeight: 40
+                            implicitWidth: 92
+                            Accessible.name: page.askOnly ? "End Ask only and clear the draft" : "Ask only, no clicks or typing"
+                            onClicked: {
+                                if (page.backend.setAskOnly(!page.askOnly)) request.forceActiveFocus()
+                            }
+                        }
                         TextField {
                             id: request
                             objectName: "assistantText"
@@ -321,7 +337,7 @@ ScrollView {
                             selectByMouse: true
                             leftPadding: 10
                             background: null
-                            placeholderText: page.c.guideActive ? "Ask about this step…" : page.c.awaitingReply ? "Answer the question…" : page.c.pausedTask
+                            placeholderText: page.askOnly ? "Ask about your screen…" : page.c.guideActive ? "Ask about this step…" : page.c.awaitingReply ? "Answer the question…" : page.c.pausedTask
                                              ? "Continue or change direction…" : "Describe a task or ask a question…"
                             Accessible.name: "Assistant request"
                             placeholderTextColor: "#617199"
@@ -332,7 +348,7 @@ ScrollView {
                         GlassButton {
                             id: execute
                             objectName: "runAssistantText"
-                            text: page.c.guideActive ? "Ask" : page.c.awaitingReply ? "Reply" : page.c.pausedTask ? "Continue" : "Run"
+                            text: page.askOnly || page.c.guideActive ? "Ask" : page.c.awaitingReply ? "Reply" : page.c.pausedTask ? "Continue" : "Run"
                             primary: true
                             implicitHeight: 40
                             implicitWidth: page.c.pausedTask ? 106 : 80
@@ -366,7 +382,7 @@ ScrollView {
                             required property int index
                             objectName: "agentExample" + index
                             text: modelData.title
-                            enabled: !page.c.busy && !page.c.guideActive && request.text.trim().length === 0
+                            enabled: !page.c.busy && !page.c.guideActive && (!page.askOnly || index === 0) && request.text.trim().length === 0
                             implicitHeight: 33
                             implicitWidth: exampleRow.implicitWidth + 24
                             hoverEnabled: true

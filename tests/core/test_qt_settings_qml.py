@@ -193,6 +193,18 @@ def test_commands_page_preserves_object_names_and_exposes_openai_model_and_hotke
             assert commands_view.property("section") == index
             assert visual_child(controls, f"agentTab{index}").hasActiveFocus()
 
+        ask = visual_child(controls, "askOnlyButton")
+        assert ask.isVisible() and ask.property("text") == "Ask only"
+        bridge._publish(commands={**bridge.state["commands"], "askOnly": True})
+        QTest.qWait(40)
+        assert ask.property("text") == "End Ask"
+        assert visual_child(controls, "runAssistantText").property("text") == "Ask"
+        assert not visual_child(controls, "agentExample2").isEnabled()
+        visual_child(controls, "assistantText").setProperty("text", "Open the file")
+        bridge._publish(commands={**bridge.state["commands"], "askOnly": False})
+        QTest.qWait(30)
+        assert visual_child(controls, "assistantText").property("text") == ""
+
         # An example is an editable draft. It cannot run or replace a request.
         example = visual_child(controls, "agentExample1")
         example.forceActiveFocus(Qt.FocusReason.TabFocusReason)
