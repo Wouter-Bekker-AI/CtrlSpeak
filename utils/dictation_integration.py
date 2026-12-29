@@ -399,6 +399,8 @@ class DesktopDictationController:
                     pause = getattr(self.commands, "pause_listening", None)
                     in_dock = (getattr(self.commands, "phase", None) == "listening"
                                and callable(pause) and pause())
+            if not in_dock and getattr(self.commands, "guide", None):
+                self.commands.guide_interaction((x, y) if getattr(button, "name", "") == "left" else None)
             if not in_dock and not self._has_persistent_card():
                 self.commands.mouse(x, y, getattr(button, "name", "") == "left")
         if not self._closed and pressed and self.busy():
@@ -408,6 +410,8 @@ class DesktopDictationController:
         if len(args) >= 5 and bool(args[4]):
             return
         if not self._closed and self.commands and self.commands.enabled:
+            if getattr(self.commands, "guide", None):
+                self.commands.guide_interaction()
             job = self.commands.request
             expected_scroll = False
             if job and job.delivered:

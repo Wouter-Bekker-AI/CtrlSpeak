@@ -9,6 +9,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from utils.guide_session import MAX_GUIDE_STEPS, resolve_hint
 from utils import annotations as ann, command_desktop, desktop_windows, screen_vision, screen_windows as win, task_batch, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
 from utils.freefall.commands import Command, NORM1000, PIXELS, _unquote, model_space, parse_all
@@ -142,7 +143,7 @@ def parse_action(answer, view):
             raise Unavailable("Note text is missing or too long (max 400 characters).")
         cmd.args["text"] = note_text
     if cmd.verb in ("move", "click", "double", "drag", "inspect", "type",
-                    "box", "highlight", "arrow", "label", "card", "text") and not image_size[0]:
+                    "box", "highlight", "arrow", "label", "card", "text", "step") and not image_size[0]:
         raise Unavailable("A visual point needs a current image.")
     return cmd
 
@@ -205,6 +206,7 @@ class Runner:
     """One task owns the same command ticket from microphone to final observation."""
     def __init__(self, commands, job, goal):
         self.c, self.job, self.goal = commands, job, goal
+        self.guide = getattr(job, "guide", None)
         self.approved = threading.Event()
         self.history = []
         self.notes = []
@@ -245,6 +247,8 @@ class Runner:
             self.autonomous = False
 
     def valid(self):
+        if self.guide and (self.c.guide is not self.guide or self.c.effective_task_provider() != self.guide.provider):
+            return False
         return (self.c.assistant.tasks and self.c.assistant.enabled and self.c.actions
                 and self.c._current(self.job))
 
@@ -253,7 +257,7 @@ class Runner:
             if not self.valid():
                 raise Unavailable("Task interrupted.")
             self.c.phase = phase
-            self.c.title = f"Task · Step {min(len(self.history)+1, LIMIT)} of {LIMIT}"
+            self.c.title = "Guide · No input" if self.guide else f"Task · Step {min(len(self.history)+1, LIMIT)} of {LIMIT}"
             self.c.message = message
             self.c.rect = rect
 
@@ -263,7 +267,7 @@ class Runner:
         zoom = self.zoom_box
         self.zoom_box = None
         if self.full_desktop:
-            if self.seq == 1 and zoom is None:
+            if self.seq == 1 and zoom is None and not self.guide:
                 view = desk.observe(self.seq, self.job.target, self.goal, self.share_image, self.valid,
                                     ocr=self.ocr, full_desktop=True, zoom_box=zoom, use_prefetch=True)
             else:
@@ -814,6 +818,27 @@ class Runner:
             verified=any_verified,
         )
 
+    def _guide_turn(self, current):
+        """Return one hint for a fresh observation. No dispatch, batch or action retries."""
+        guide = self.guide
+        if not self.job.refresh_hint and len(guide.hints) >= MAX_GUIDE_STEPS:
+            raise Unavailable("Guide limit reached. End this guide to start a new one.")
+        self.stage("checking", "Checking the screen for the next hint…")
+        answer = task_model.next_turn(self.c, self.goal, [], current, self.valid)
+        command = parse_action(answer, current)
+        hint, marks = resolve_hint(command, answer, current)
+        with self.c.lock:
+            if not self.valid():
+                raise Unavailable("The guide was interrupted. No input sent.")
+            guide.add(hint, self.c.clock(), refresh=self.job.refresh_hint)
+            if marks:
+                marks[0]["text"] = f"{guide.cursor + 1}  ·  " + marks[0]["text"]
+                self._apply_annotations(current, marks)
+                if not self.c.annotations:
+                    guide.notice = "Target unavailable · Use the text or check the screen again."
+            self.job.answer_kind = "guide"
+            self.c._finish(self.job, "Guide complete" if guide.complete else f"Guide · Step {guide.cursor+1}")
+
     def run(self):
         job = self.job
         with self.c.lock:
@@ -830,10 +855,12 @@ class Runner:
                 if live_fg and getattr(live_fg, "pid", None) != os.getpid():
                     job.target = live_fg
             job.task = self
-            job.intent = Intent("desktop task")
+            job.intent = Intent("guide" if self.guide else "desktop task")
             job.route += " · " + self.route
             self.c.task_detail = ""
         current = self.observe()
+        if self.guide:
+            return self._guide_turn(current)
         for turn in range(LIMIT+1):
             self.stage("checking", self.route + " · Deciding the next step…")
             if self.notes:

@@ -414,6 +414,22 @@ def test_agent_bar_persistent_cards_copy_clear_and_voice_typing_handoff(qt_app):
         assert QGuiApplication.clipboard().text() == long_reply
         assert root.property("copiedFeedback") is True
 
+        # Guide buttons send navigation requests, never simulated desktop input.
+        commands.guide_action = lambda action: events.append(("guide", action))
+        card.update(reply="Choose the display.", replyKind="guide")
+        fixture.update(guideActive=True, guideStep=2, guideCount=2, replyKind="guide")
+        panel.refresh()
+        QTest.qWait(25)
+        assert root.property("guiding") and root.property("cardBadgeLabel") == "GUIDE  ·  STEP 2"
+        for suffix, action in (("Back", "back"), ("Check", "check"), ("Next", "next"), ("End", "end")):
+            item = root.findChild(QQuickItem, f"dockGuide{suffix}Button")
+            assert item.isVisible() and item.isEnabled()
+            assert QMetaObject.invokeMethod(item, "click")
+            assert events[-1] == ("guide", action)
+        fixture.update(guideActive=False)
+        card.update(reply=long_reply, replyKind="reply")
+        panel.refresh()
+
         dismiss_btn = root.findChild(QQuickItem, "dockDismissCardButton")
         assert dismiss_btn is not None and QMetaObject.invokeMethod(dismiss_btn, "click")
         QTest.qWait(30)

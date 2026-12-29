@@ -264,6 +264,7 @@ ScrollView {
                             Layout.fillWidth: true
                             text: page.c.phase === "listening" ? "Listening…"
                                 : page.c.busy ? (page.c.title || "Working…")
+                                : page.c.guideActive ? "Guide · You make each change"
                                 : page.c.awaitingReply ? "A question for you"
                                 : page.c.pausedTask ? "Task paused"
                                 : page.c.persistentCard ? "Assistant reply"
@@ -291,7 +292,7 @@ ScrollView {
                         implicitHeight: 41
                         Layout.minimumWidth: implicitWidth
                         enabled: page.available && !page.c.busy
-                        text: page.c.persistentCard && !page.c.busy ? "Open conversation" : page.agentBarHotkey
+                        text: page.c.guideActive && !page.c.busy ? "Open guide" : page.c.persistentCard && !page.c.busy ? "Open conversation" : page.agentBarHotkey
                               ? "Open Agent Bar  ·  " + page.agentBarHotkeyLabel.replace(/\s*\+\s*/g, "+")
                               : "Open Agent Bar"
                         onClicked: page.openAgentBar()
@@ -320,7 +321,7 @@ ScrollView {
                             selectByMouse: true
                             leftPadding: 10
                             background: null
-                            placeholderText: page.c.awaitingReply ? "Answer the question…" : page.c.pausedTask
+                            placeholderText: page.c.guideActive ? "Ask about this step…" : page.c.awaitingReply ? "Answer the question…" : page.c.pausedTask
                                              ? "Continue or change direction…" : "Describe a task or ask a question…"
                             Accessible.name: "Assistant request"
                             placeholderTextColor: "#617199"
@@ -331,7 +332,7 @@ ScrollView {
                         GlassButton {
                             id: execute
                             objectName: "runAssistantText"
-                            text: page.c.awaitingReply ? "Reply" : page.c.pausedTask ? "Continue" : "Run"
+                            text: page.c.guideActive ? "Ask" : page.c.awaitingReply ? "Reply" : page.c.pausedTask ? "Continue" : "Run"
                             primary: true
                             implicitHeight: 40
                             implicitWidth: page.c.pausedTask ? 106 : 80
@@ -356,7 +357,7 @@ ScrollView {
                     Repeater {
                         model: [
                             {title: "Explain this screen", icon: "agent-chat", draft: "Explain what I’m looking at without changing anything."},
-                            {title: "Show me where", icon: "agent-focus", draft: "Show me where to click to "},
+                            {title: "Guide me", icon: "agent-focus", draft: "Guide me through "},
                             {title: "Arrange windows", icon: "agent-tiles", draft: "Move this window to the left half of the screen."}
                         ]
                         Button {
@@ -365,7 +366,7 @@ ScrollView {
                             required property int index
                             objectName: "agentExample" + index
                             text: modelData.title
-                            enabled: !page.c.busy && request.text.trim().length === 0
+                            enabled: !page.c.busy && !page.c.guideActive && request.text.trim().length === 0
                             implicitHeight: 33
                             implicitWidth: exampleRow.implicitWidth + 24
                             hoverEnabled: true

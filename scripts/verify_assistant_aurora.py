@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def verify():
-    from PySide6.QtCore import QEventLoop, QMetaObject, QTimer, Qt
+    from PySide6.QtCore import QEventLoop, QMetaObject, QPointF, QTimer, Qt
     from PySide6.QtQuick import QQuickItem
     from PySide6.QtTest import QTest
     from utils import command_desktop, config_paths, qt_gui as gui, qt_bridge, screen_windows as win, system
@@ -173,6 +173,59 @@ def verify():
             assert window.property("currentPage") == "Guide" and len(turns) == 2, turns
             assert commands.task_detail == "Guide", commands.message
             print("Aurora autonomous task switch, Run and verified Guide navigation passed", flush=True)
+
+            window.setProperty("currentPage", "Commands")
+            QTest.qWait(180)
+            # Same real UIA target, different contract. A guide must never
+            # navigate. Only the simulated user's Qt click should change pages.
+            hints = []
+
+            def coach(key, body):
+                context = json.loads(json.loads(body)["contents"][0]["parts"][0]["text"])
+                assert context["guide"]["mode"] == "show_only"
+                row = next(r for r in context["current_screen"]["controls"]
+                           if r["label"] == "Guide" and r["role"] == "tabitem")
+                if hints:
+                    assert context["guide"]["user_clicked_highlight"]
+                    assert row.get("selected_or_on") is not False
+                    action = 'done "Guide"'
+                else:
+                    action = 'step 1 #' + str(row["id"]) + ' "Select Guide"'
+                hints.append(action)
+                payload = json.dumps(dict(action=action, expect="Guide", review=False))
+                return {"usageMetadata": {"promptTokenCount": 128, "totalTokenCount": 156},
+                        "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": payload}]}}]}
+
+            def visible_items(parent):
+                if parent.isVisible():
+                    yield parent
+                    for child in parent.childItems():
+                        yield from visible_items(child)
+
+            field = window.findChild(QQuickItem, "assistantText")
+            field.setProperty("text", "Guide me through opening the Guide tab")
+            with patch("utils.screen_vision._generate", coach), patch.object(
+                    command_desktop, "foreground", packaged):
+                click(window, "runAssistantText")
+                done()
+                assert window.property("currentPage") == "Commands" and len(hints) == 1
+                assert commands.guide and commands.annotations, commands.message
+                x, y, width, height = commands.annotations[0]["rect"]
+                nav = next(item for item in visible_items(window.contentItem())
+                           if item.property("text") == "Guide" and hasattr(item, "clicked"))
+                pos = nav.mapToScene(QPointF(nav.width()/2, nav.height()/2)).toPoint()
+                commands.guide_interaction((x + width//2, y + height//2))
+                QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+                QTest.qWait(180)
+                refresh()
+                assert window.property("currentPage") == "Guide" and len(hints) == 1
+                assert not commands.annotations and commands.guide.touched
+                click(panel.dock.rootObject(), "dockGuideNextButton")
+                done()
+                assert commands.guide.complete and len(hints) == 2, commands.message
+                click(panel.dock.rootObject(), "dockGuideEndButton")
+                assert not commands.guide and not commands.annotations
+            print("Aurora guide waited for user input and verified fresh UIA state on Next", flush=True)
 
             window.setProperty("currentPage", "Commands")
             QTest.qWait(180)

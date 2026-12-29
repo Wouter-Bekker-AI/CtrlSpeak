@@ -127,6 +127,7 @@ common_hiddenimports = [
     'utils.task_batch',
     'utils.screen_privacy',
     'utils.spoken_reply',
+    'utils.guide_session',
     'utils.dictation_modes',
     'utils.dictation_runtime',
     'utils.dictation_integration',

@@ -6,6 +6,8 @@ from utils.command_intents import Intent, Unavailable, normalized, parse
 from utils.opensky import numbers
 from utils.screen_targets import Query, interpret
 from utils import desktop_windows, screen_windows, screen_vision
+from utils.guide_session import Guide, guide_control, guide_goal
+from utils.screen_privacy import scrub
 from utils.window_intents import Scope, WindowCommand, desktop_steps, scoped_control, window_command, pointer_request
 
 
@@ -101,6 +103,45 @@ class ScreenAssistant:
         words = normalized(text).strip(" .!?")
         if words in ("cancel", "stop", "pause", "stop listening", "stop assistant", "go to sleep"):
             c.cancel("Microphone off")
+            return True
+        # Intercept an explicit walkthrough before every mutating local route,
+        # including workflows, window commands, number selection and recall.
+        goal = guide_goal(text)
+        current = getattr(c, "guide", None)
+        if current or getattr(job, "guide", None) or goal is not None:
+            from utils.desktop_tasks import Runner
+            with c.lock:
+                if not c._current(job) or (job.guide and job.guide is not current):
+                    raise Unavailable("The guide ended. No input sent.")
+                choice = guide_control(words)
+                if current and choice == "end":
+                    c.clear_conversation()
+                    c._finish(job, "Guide ended.")
+                    return True
+                if current and choice == "back":
+                    c.clear_annotations()
+                    moved = current.move(-1, c.clock())
+                    job.answer_kind = "guide"
+                    c._finish(job, "Previous hint" if moved else "First step")
+                    return True
+                provider = c.effective_task_provider() if self.tasks else ""
+                if not provider:
+                    raise Unavailable("Turn on Autonomous tasks and choose an available engine for a guide.")
+                if current and provider != current.provider:
+                    c.clear_conversation()
+                    raise Unavailable("The engine changed. Start a new guide.")
+                if goal is not None:
+                    if not goal:
+                        raise Unavailable("Describe what you want to learn after “Guide me through”.")
+                    c.clear_conversation()
+                    self.clear_numbers()
+                    c.guide = Guide(scrub(goal)[:600], provider, c.clock())
+                job.guide = c.guide
+                if not job.guide:
+                    raise Unavailable("The guide ended. No input sent.")
+                if words in ("check screen", "check again", "refresh hint"):
+                    job.refresh_hint = True
+            Runner(c, job, text).run()
             return True
         if self._numbers(job, numbers.command(text, bool(self.badges))):
             return True

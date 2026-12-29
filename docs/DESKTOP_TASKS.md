@@ -8,6 +8,15 @@
 4. Type a request directly in **Controls** or the floating Agent Bar (up to 600 characters). You can also click **Listen** or hold **F8** to speak.
 5. Watch the live step readout (`Step N of 30`) and inline result in the bar. High-consequence actions (payments, deletions, and credentials) pause for review. Press **Esc** or click **Stop** to interrupt immediately (or steer with your next message).
 
+## Follow a guide at your own pace
+
+With **Autonomous tasks** enabled, choose **Guide me** in the empty Agent Bar or ask “Walk me through changing the display scale”. The guide can point to one control and explain what to do. You keep the mouse and keyboard. Each request shares current screen context with the selected engine and can use its quota or incur API charges.
+
+- Click the highlighted control yourself. The highlight disappears. Clicking never calls the model or proves the step worked.
+- Choose **Next step** to inspect the result or **Check screen** to refresh the current hint. You can also ask a follow-up. A completion needs visible evidence.
+- **Back** and then **Forward** review previous text locally. Old positions are never reused. **Check screen** can replace that hint and its later history.
+- Choose **End guide** or press **Esc** to leave before asking the assistant to act. A guide holds up to 24 hints in memory and expires after 15 minutes of inactivity.
+
 ## What happens during a task
 
 CtrlSpeak inspects the foreground window and presents up to 150 visible controls. The planner proposes a step or up to six predictable actions. A batch stops if a different window takes the keyboard. CtrlSpeak checks the proposed target, performs the action and inspects the new screen. The next turn receives the updated controls and previous outcomes. When a control moves before input is sent, CtrlSpeak can refresh the screen twice. It stops if input delivery is uncertain. A completion report needs visible text from the latest observation. Verify consequential outcomes in the app itself.

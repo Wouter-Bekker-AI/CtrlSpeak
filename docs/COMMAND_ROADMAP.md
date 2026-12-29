@@ -30,6 +30,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.23 | Desktop Agent controls | See which engine can see your screen, find Autonomous tasks at a glance and save Helium before starting the assistant. |
 | 0.15.24 | Voice follow-ups | Continue a spoken conversation without holding the command key for each reply. |
 | 0.15.25 | Local spoken answers | Read an Agent Bar answer aloud with an installed Windows voice and interrupt playback to speak or type. |
+| 0.15.26 | Interactive screen guides | Ask for a walkthrough, follow one numbered hint at a time and check the result on a fresh screen. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 

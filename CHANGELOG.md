@@ -4,6 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.26 — 2026-12-29
+
+- Choose Guide me or say “Walk me through…” with Autonomous tasks enabled. You control every click and key.
+- Use Back and Forward to revisit text without sending another screen. Next step and Check screen use the selected engine and may count against its quota.
+- A physical click clears the old highlight. Completion needs evidence in the current view. End guide or Esc returns to ordinary requests.
+- Guide sessions are bound to one engine, expire after 15 idle minutes and reject actions, action batches and sensitive instructions.
+
 ## 0.15.25 — 2026-12-29
 
 - Choose Read beside an answer or turn on Read answers aloud under Commands to hear short replies to spoken requests. Automatic playback starts off.

@@ -23,6 +23,7 @@ Item {
     signal clearAnnotations()
     signal copyReply(string text)
     signal readReply()
+    signal guideAction(string action)
     signal overrideListening(string initialText)
     signal startListeningFromInput()
     signal dragStarted()
@@ -36,6 +37,20 @@ Item {
     readonly property bool timedFollowup: hearing && !!info.followupActive
     readonly property bool userSpeaking: hearing && !!info.voiceDetected
     readonly property bool reading: !!info.readingReply
+    readonly property bool guiding: !!info.guideActive
+    readonly property int guideStep: Number(info.guideStep || 0)
+    readonly property int guideCount: Number(info.guideCount || 0)
+    readonly property bool guideComplete: !!info.guideComplete
+    readonly property bool guideReview: guideStep < guideCount
+    readonly property string guideNotice: String(info.guideNotice || "")
+
+    component GuideButton: GlassButton {
+        implicitHeight: 31
+        implicitWidth: Math.max(66, contentItem.implicitWidth + 24)
+        leftPadding: 10; rightPadding: 10
+        topPadding: 3; bottomPadding: 3
+        font.pixelSize: 12
+    }
     readonly property int remaining: Math.max(0, Math.min(12, Number(info.followupSeconds || 0)))
     readonly property bool working: !!info.visible && info.phase !== "result" && info.phase !== "idle"
     readonly property bool runningTask: !!info.runningTask
@@ -49,6 +64,7 @@ Item {
     readonly property string agentReply: String(info.agentReply || "").trim()
 
     readonly property string promptPlaceholder: {
+        if (guiding) return "Ask about this step…"
         if (awaitingReply) return "Reply to CtrlSpeak…"
         if (pausedTask) return "Continue or steer…"
         if (replyKind === "reply" || replyKind === "done") return "Ask a follow-up…"
@@ -92,6 +108,7 @@ Item {
         || (!!info.visible && (!!info.message || !!info.heard || agentReply.length > 0))
     ))
     readonly property string stepReadout: {
+        if (guiding && !hearing) return "Guide  ·  " + (info.message || "Checking the screen…")
         if (userSpeaking) return "Listening to you…"
         if (timedFollowup) return "Listening for your reply  ·  " + remaining + "s"
         if (hearing) return info.handsFree ? "Listening · Hands-free" : "Listening"
@@ -130,6 +147,8 @@ Item {
         if (hasNumbers) return ""
         var msg = String(info.message || "").trim()
         if (reading) return "Reading aloud · Mic paused"
+        if (guiding) return guideComplete ? "Visible evidence found" : guideReview
+                ? "Viewing a previous hint" : "You control the mouse and keyboard"
         if (hearing && persistentCard) return "Speak now or choose Type"
         if (awaitingReply) return msg && msg !== replyPrimary ? msg : "Waiting for your reply · Type above or × to clear"
         if (pausedTask) return msg && msg !== replyPrimary ? msg : "Paused · Type above to continue or steer, or × to clear"
@@ -141,6 +160,7 @@ Item {
         return (replyPrimary && msg && replyPrimary !== msg) ? msg : ""
     }
     readonly property string cardBadgeLabel: {
+        if (guiding) return guideComplete ? "GUIDE COMPLETE" : guideStep ? "GUIDE  ·  STEP " + guideStep : "GUIDE"
         if (awaitingReply) return "QUESTION"
         if (pausedTask) return "PAUSED"
         if (replyKind === "reply") return "REPLY"
@@ -497,10 +517,23 @@ Item {
                     onPressed: dock.overrideListening("")
                 }
 
+                GuideButton {
+                    objectName: "dockStartGuideButton"
+                    visible: !dock.working && !dock.hasConversation && !dock.hasAnnotations && !!dock.info.tasks
+                             && !promptField.text.length && !dock.pickerOpen && dock.width >= 640
+                    text: "Guide me"
+                    Accessible.name: "Draft a step-by-step guide request"
+                    Accessible.description: "CtrlSpeak will show the steps. You make each change."
+                    onClicked: {
+                        dock.requestFocus()
+                        dock.seedPrompt("Guide me through ")
+                    }
+                }
+
                 Button {
                     id: clearMarksBtn
                     objectName: "dockClearAnnotationsButton"
-                    visible: dock.hasAnnotations && !dock.working
+                    visible: dock.hasAnnotations && !dock.working && !dock.guiding
                     implicitHeight: 32
                     implicitWidth: clearMarksLabel.implicitWidth + 22
                     hoverEnabled: true
@@ -859,7 +892,8 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: replyCardLayout.implicitHeight + 16
                 radius: 14
-                color: dock.pausedTask ? "#FFF8EB"
+                color: dock.guiding ? (dock.guideComplete ? "#E5F9F4" : "#F0F1FF")
+                       : dock.pausedTask ? "#FFF8EB"
                        : dock.awaitingReply ? "#ECF4FF"
                        : dock.replyKind === "reply" ? "#F0F6FF"
                        : dock.resultIsSuccess ? "#EBF8F4"
@@ -867,6 +901,7 @@ Item {
                        : "#F2F6FF"
                 border.width: 1
                 border.color: dock.pausedTask ? "#E9CA96"
+                              : dock.guiding ? "#B9C3FA"
                               : dock.awaitingReply ? "#9EBFFA"
                               : dock.replyKind === "reply" ? "#C0D5FA"
                               : dock.resultIsSuccess ? "#BCE6D8"
@@ -900,7 +935,8 @@ Item {
                                    : "#DCE7FF"
                             Text {
                                 anchors.centerIn: parent
-                                text: dock.pausedTask ? "‖"
+                                text: dock.guiding ? (dock.guideComplete ? "✓" : String(dock.guideStep || "i"))
+                                      : dock.pausedTask ? "‖"
                                       : dock.awaitingReply ? "?"
                                       : dock.replyKind === "reply" ? "✦"
                                       : dock.resultIsSuccess ? "✓"
@@ -959,6 +995,16 @@ Item {
                             }
 
                             Label {
+                                objectName: "dockGuideNotice"
+                                visible: dock.guiding && !!dock.guideNotice
+                                Layout.fillWidth: true; Layout.minimumWidth: 0
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
+                                font.pixelSize: 12; color: dock.info.guideTouched ? Theme.success : Theme.warning
+                                text: dock.guideNotice
+                            }
+
+                            Label {
                                 objectName: "dockSpeechError"
                                 visible: !!dock.info.speechNotice
                                 Layout.fillWidth: true
@@ -971,7 +1017,7 @@ Item {
                                 id: replyScroll
                                 objectName: "dockReplyScroll"
                                 Layout.fillWidth: true
-                                implicitHeight: Math.min(132, Math.max(20, Math.ceil(replyText.implicitHeight)))
+                                implicitHeight: Math.min(dock.guiding ? 85 : 132, Math.max(20, Math.ceil(replyText.implicitHeight)))
                                 contentWidth: width
                                 contentHeight: replyText.implicitHeight
                                 clip: true
@@ -1015,7 +1061,7 @@ Item {
                             Button {
                                 id: readReplyBtn
                                 objectName: "dockReadReplyButton"
-                                visible: !dock.working && !dock.hasNumbers && (dock.awaitingReply || dock.replyKind === "reply")
+                                visible: !dock.working && !dock.hasNumbers && (dock.awaitingReply || dock.replyKind === "reply" || (dock.guiding && dock.guideStep > 0))
                                 implicitHeight: 26
                                 implicitWidth: readRow.implicitWidth + 20
                                 hoverEnabled: true
@@ -1087,7 +1133,7 @@ Item {
                             Button {
                                 id: dismissCardBtn
                                 objectName: "dockDismissCardButton"
-                                visible: dock.hasResultBanner
+                                visible: dock.hasResultBanner && !dock.guiding
                                 implicitWidth: 24
                                 implicitHeight: 24
                                 hoverEnabled: true
@@ -1109,6 +1155,44 @@ Item {
                                 }
                                 onClicked: dock.clearConversation()
                             }
+                        }
+                    }
+                    RowLayout {
+                        objectName: "dockGuideActions"
+                        Layout.fillWidth: true
+                        Layout.topMargin: 3
+                        visible: dock.guiding && !dock.working
+                        spacing: 7
+
+                        GuideButton {
+                            objectName: "dockGuideEndButton"
+                            text: "End guide"
+                            onClicked: dock.guideAction("end")
+                        }
+                        Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                        GuideButton {
+                            objectName: "dockGuideBackButton"
+                            text: "Back"
+                            enabled: dock.guideStep > 1
+                            Accessible.name: "Review the previous instruction without sharing the screen"
+                            onClicked: dock.guideAction("back")
+                        }
+                        GuideButton {
+                            objectName: "dockGuideCheckButton"
+                            text: "Check screen"
+                            Accessible.name: "Refresh the hint using the current screen"
+                            primary: dock.guideStep === 0 || dock.guideComplete
+                            onClicked: dock.guideAction("check")
+                        }
+                        GuideButton {
+                            objectName: "dockGuideNextButton"
+                            text: dock.guideReview ? "Forward" : "Next step"
+                            visible: dock.guideStep > 0 && !dock.guideComplete
+                            enabled: dock.guideReview || !dock.info.guideAtLimit
+                            primary: true
+                            Accessible.name: dock.guideReview ? "Review the next instruction"
+                                    : "Check the current screen and show the next step"
+                            onClicked: dock.guideAction("next")
                         }
                     }
                 }

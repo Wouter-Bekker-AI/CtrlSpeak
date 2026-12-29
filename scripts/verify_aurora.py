@@ -486,6 +486,17 @@ def main() -> int:
                     assert dry.dock.grabWindow().save(str(output / "assistant-followup.png"))
                     screenshot_names.append("assistant-followup.png")
                 fixture.update(phase="idle", visible=False, handsFree=False, followupActive=False, followupSeconds=0)
+                mock_commands.agent_reply = "Choose Display, then look for Scale and layout in the right-hand pane."
+                fixture.update(guideActive=True, guideStep=2, guideCount=2, replyKind="guide", awaitingReply=False,
+                               guideNotice="Highlight selected · Next checks the result.", guideTouched=True)
+                dry.refresh()
+                QTest.qWait(130)
+                assert dry.dock.rootObject().property("guiding")
+                assert dry.dock.rootObject().findChild(QQuickItem, "dockGuideNextButton").isVisible()
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-guide.png"))
+                    screenshot_names.append("assistant-guide.png")
+                fixture.update(guideActive=False, guideStep=0, guideCount=0, guideNotice="", guideTouched=False)
                 mock_commands.agent_reply = "Stopped after Step 4 of 24 on Chrome. Your form draft is still open."
                 fixture.update(
                     replyKind="paused", awaitingReply=False, pausedTask=True, persistentCard=True,

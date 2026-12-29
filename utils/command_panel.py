@@ -465,6 +465,7 @@ class CommandPanel:
         dock_root.clearAnnotations.connect(self._clear_annotations)
         dock_root.copyReply.connect(self._copy_reply)
         dock_root.readReply.connect(self._read_reply)
+        dock_root.guideAction.connect(self._guide_action)
         dock_root.overrideListening.connect(self._override_listening_with_text)
         dock_root.startListeningFromInput.connect(self._start_listening_from_input)
         dock_root.dragStarted.connect(self._start_dock_drag)
@@ -699,6 +700,14 @@ class CommandPanel:
         if callable(clearer):
             clearer()
         self._annotations([])
+        self.refresh()
+
+    def _guide_action(self, action):
+        if self._dock_focusable:
+            self._set_dock_focusable(False, restore_prev=True)
+        handler = getattr(self.commands, "guide_action", None)
+        if callable(handler):
+            handler(action)
         self.refresh()
 
     def _read_reply(self):

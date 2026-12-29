@@ -43,7 +43,7 @@ _COLOR_ALIASES = {
 
 FREEFALL_DRAW_VERBS = frozenset({
     "box", "highlight", "arrow", "label", "card", "text", "clear",
-    "el_box", "el_highlight", "el_arrow", "el_label", "el_card",
+    "el_box", "el_highlight", "el_arrow", "el_label", "el_card", "step", "el_step",
 })
 
 
@@ -379,6 +379,12 @@ def from_freefall_command(cmd: Any, view: Any) -> dict[str, Any]:
         "placement": "auto",
     }
 
+    if base == "step":
+        number = int(args.get("n") or 1)
+        label = str(common["text"] or "Here")
+        return {**common, "kind": "box" if elem_id else "callout",
+                "text": f"{number}  ·  {label}", "arrow": True,
+                "x": to_grid_x(args.get("x")), "y": to_grid_y(args.get("y"))}
     if base in ("box", "highlight"):
         return {
             **common,

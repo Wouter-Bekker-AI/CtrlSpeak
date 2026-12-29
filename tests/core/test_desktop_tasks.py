@@ -2004,3 +2004,127 @@ def test_completed_turn_is_context_only_until_expiry_or_provider_change(monkeypa
     assert not live.actions
     live.cmd.set_task_provider("gemini")
     assert live.cmd.conversation_context() is None
+
+
+def test_guide_uses_fresh_observations_and_user_owned_clicks(monkeypatch, tmp_path):
+    from utils.dictation_integration import DesktopDictationController
+    first = _desktop_view(1, label="Settings")
+    second = _desktop_view(2, label="Preferences")
+    result = _desktop_view(3, label="Display layout")
+    live = _openai_rig(monkeypatch, tmp_path, screens=[first, second, result], replies=[
+        answer('step 1 #1 "Select Settings"'),
+        answer('step 2 #1 "Choose Preferences"'),
+        answer('done "Display layout"'),
+    ])
+    c = live.cmd
+    c.host.commands = c
+    controller = DesktopDictationController(c.host)
+    monkeypatch.setattr(tasks.Runner, "_run_batch", lambda *_: pytest.fail("no batch in a guide"))
+    monkeypatch.setattr(win, "dispatch", lambda *_: pytest.fail("no mouse dispatch in a guide"))
+    live.run("Guide me through changing my display layout")
+    assert c.snapshot()["guideActive"] and c.snapshot()["guideStep"] == 1
+    assert live.contexts[0]["guide"]["mode"] == "show_only"
+    assert live.contexts[0]["guide"]["original_goal"] == "changing my display layout"
+    assert c.conversation_card()["reply"] == "Select Settings"
+    assert c.annotations[0]["rect"] == [100, 100, 80, 28]
+    assert c.annotations[0]["text"].startswith("1  ·")
+    button = SimpleNamespace(name="left")
+    controller._click(124, 114, button, True, injected=True)
+    assert c.annotations and not c.guide.touched
+    controller._click(124, 114, button, True)
+    assert c.guide.touched and not c.annotations
+    assert len(live.contexts) == 1
+    assert c.guide_action("next")
+    c.worker.join(4)
+    assert c.snapshot()["guideStep"] == 2 and "Preferences" in c.guide.text
+    assert live.contexts[-1]["guide"]["user_clicked_highlight"]
+    assert "Preferences" in repr(live.contexts[-1]["current_screen"])
+    assert c.guide_action("back") and c.guide.text == "Select Settings"
+    assert not c.annotations
+    assert c.guide_action("next") and "Preferences" in c.guide.text
+    assert not c.annotations and len(live.contexts) == 2
+    assert c.guide_action("next")
+    c.worker.join(4)
+    assert c.snapshot()["guideComplete"] and "Display layout" in c.guide.text
+    assert not c.guide_action("next")
+    assert c.guide_action("end") and not c.snapshot()["guideActive"]
+    assert not c.conversation_card()["reply"] and not c.annotations and not live.actions
+    assert "display layout" not in repr(c.snapshot())
+
+
+@pytest.mark.parametrize("line", [
+    'open "Notepad"', 'press enter', 'type "hello"', 'window "Maximize Notepad"',
+    'click 300 200', 'scroll 0 0 0 -2', 'reply "Enter your password"',
+    'done "Status that is not present"',
+])
+def test_guide_rejects_mutating_or_unverified_answers_without_falling_through(monkeypatch, tmp_path, line):
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1)], replies=[answer(line)])
+    monkeypatch.setattr(tasks.Runner, "_run_batch", lambda *_: pytest.fail("unexpected batch"))
+    monkeypatch.setattr(desk, "open_target", lambda *_: pytest.fail("must not launch anything"))
+    live.run("Show me how to open my work")
+    assert not live.actions and len(live.contexts) == 1
+    assert live.cmd.guide is not None and not live.cmd.guide.complete
+    assert not live.cmd.guide.hints and live.cmd.guide.notice
+    assert not live.cmd.annotations and not live.cmd.request
+
+
+def test_guide_followup_cannot_escape_to_local_window_or_workflow_routing(monkeypatch, tmp_path):
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1, label="Settings")], replies=[
+        answer('click #1'), answer('reply "Use the minimize button on the title bar."'),
+        answer('reply "Use the next tab on the right."'),
+        dict(answer('step 4 #1 "Do this"'), steps=["press enter"]),
+    ])
+    live.run("Walk me through the settings")
+    assert "Settings" in live.cmd.guide.text
+    live.run("Minimize this window")
+    live.run("Run next tab")
+    assert len(live.contexts) == 3
+    assert all(x["guide"]["mode"] == "show_only" for x in live.contexts)
+    live.run("I did it")
+    assert "single safe" in live.cmd.guide.notice
+    assert not live.actions and not live.cmd.annotations
+    previous = live.cmd.guide
+    live.run("end guide")
+    assert not live.cmd.guide and not live.cmd.run_text("Next", require_guide=previous)
+    assert not live.cmd.guide_action("next")
+
+
+def test_guide_refresh_replaces_current_hint_clears_on_expiry_and_provider_change(monkeypatch, tmp_path):
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1)], replies=[
+        answer('step 1 100 200 "Choose the upper option"'),
+        answer('step 1 200 100 "Choose the right option"'),
+        answer('reply "Select a column"'),
+    ])
+    c, now = live.cmd, [10.]
+    c.clock = lambda: now[0]
+    live.run("Please show me where to click to change the layout")
+    assert c.guide and c.annotations[0]["kind"] == "callout"
+    assert c.guide_action("check")
+    c.worker.join(4)
+    assert len(c.guide.hints) == 1 and "right option" in c.guide.text
+    assert live.contexts[-1]["guide"]["next_step"] == 1
+    now[0] += 905
+    c.poll()
+    assert not c.guide and not c.annotations
+    live.run("How do I change the sort order?")
+    assert c.guide and c.guide.text == "Select a column"
+    c.set_task_provider("gemini")
+    assert not c.guide and not c.annotations
+
+
+def test_interrupted_guide_never_leaves_a_paused_executable_goal(monkeypatch, tmp_path):
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1)], replies=[])
+    entered = threading.Event()
+    release = threading.Event()
+    def delayed(*_args, **_kwargs):
+        entered.set()
+        assert release.wait(3)
+        return answer('click #1')
+    monkeypatch.setattr(task_model.task_openai, "next_action", delayed)
+    assert live.cmd.run_text("Guide me through the report")
+    assert entered.wait(3)
+    live.cmd.cancel()
+    release.set()
+    live.cmd.worker.join(3)
+    assert live.cmd.guide is None and not live.cmd.snapshot()["pausedTask"]
+    assert not live.cmd.annotations and not live.cmd.conversation_context()

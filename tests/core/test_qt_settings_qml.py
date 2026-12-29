@@ -199,7 +199,7 @@ def test_commands_page_preserves_object_names_and_exposes_openai_model_and_hotke
         QTest.keyClick(window, Qt.Key_Space)
         request = visual_child(controls, "assistantText")
         assert request.hasActiveFocus()
-        assert request.property("text") == "Show me where to click to "
+        assert request.property("text") == "Guide me through "
         assert not visual_child(controls, "agentExample0").isEnabled()
         assert visual_child(controls, "runAssistantText").isEnabled()
 
@@ -212,7 +212,7 @@ def test_commands_page_preserves_object_names_and_exposes_openai_model_and_hotke
         assert not model_combo.isVisible()
         assert "Helium" in visual_child(controls, "agentScopeLabel").property("text")
         assert not tasks.isEnabled() and not tasks.property("checked")
-        assert request.property("text") == "Show me where to click to "
+        assert request.property("text") == "Guide me through "
         bridge._publish(commands={**bridge.state["commands"], "phase": "result",
                                   "message": "Task paused · More information needed",
                                   "persistentCard": True, "awaitingReply": True})
