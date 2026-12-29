@@ -1228,6 +1228,39 @@ def focused(target):
     return win.focused_element(target)
 
 
+@dataclass(frozen=True)
+class InputField:
+    """An observed destination within a single native window, including browser renderers."""
+    window: object
+    focus: tuple[str, str]
+    container: Hit | None = None
+
+    @classmethod
+    def selected(cls, hit):
+        return cls(hit.window, (hit.identity, hit.role), hit)
+
+    def accepts(self, target, focus):
+        if not same(self.window, target) or not focus or not focus[0] or not self.focus[0]:
+            return False
+        if self.focus == focus:
+            return True
+        if not self.container or focus[1] not in ("edit", "combobox", "document"):
+            return False
+        # A browser can expose its inner editor and its named wrapper as
+        # different elements. The live FromPoint path runs leaf to root.
+        # A sibling, an enclosing document or missing evidence cannot qualify.
+        inner = False
+        for row in win.probe_point(target, self.container.center) or ():
+            if not isinstance(row, dict):
+                continue
+            node = row.get("id"), row.get("role")
+            if node == self.focus:
+                return inner
+            if node == focus:
+                inner = True
+        return False
+
+
 def _focus_hwnd_for_window(active):
     """Return the focused control HWND inside active.hwnd without failing on hwndCaret drift."""
     if sys.platform != "win32":
@@ -1287,7 +1320,7 @@ def _send_spaces(count: int, valid) -> None:
         command_desktop._send((32,), valid)
 
 
-def _send_unicode_segment(segment: str, target_hwnd, valid, *, is_uwp: bool) -> None:
+def _send_unicode_segment(segment: str, target_hwnd, valid, *, is_uwp: bool, destination) -> None:
     from utils.input_errors import InputInsertionError
     from utils.windows_input import send_unicode_input
     # Preserve leading and trailing spaces that prepare_dictation_text() strips for dictation.
@@ -1305,11 +1338,22 @@ def _send_unicode_segment(segment: str, target_hwnd, valid, *, is_uwp: bool) -> 
         for chunk in chunks:
             if not valid():
                 raise Unavailable("Task interrupted.")
+            # The first callback precedes formatting. Check the UIA destination
+            # immediately before each real packet, including slow remote chunks.
+            preflight = True
+
+            def cancelled():
+                nonlocal preflight
+                if preflight:
+                    preflight = False
+                    return not valid()
+                return not destination()
+
             try:
                 ok = send_unicode_input(
                     chunk,
                     preserve_formatting=True,
-                    cancel_check=lambda: not valid(),
+                    cancel_check=cancelled,
                     target_hwnd=target_hwnd,
                 )
             except InputInsertionError as exc:
@@ -1324,7 +1368,7 @@ def _send_unicode_segment(segment: str, target_hwnd, valid, *, is_uwp: bool) -> 
         _send_spaces(trail, valid)
 
 
-def _deliver_text(text, active, valid):
+def _deliver_text(text, active, valid, *, expected=None):
     from utils.input_errors import InputInsertionError
     from utils.windows_input import get_class_name, is_console_window, send_unicode_input, try_sendinput_paste
     cls = get_class_name(active.hwnd)
@@ -1336,12 +1380,20 @@ def _deliver_text(text, active, valid):
     normalized_text = text.replace("\r\n", "\n").replace("\r", "\n")
     target_hwnd = _focus_hwnd_for_window(active)
 
+    def destination():
+        if not valid():
+            return False
+        if expected is None:
+            return True
+        return (focused(active) == expected and valid()
+                and same(command_desktop.foreground(), active))
+
     # Fast clipboard-preserving paste (~40 ms vs ~1.5 s) for long text blocks into ordinary editors.
     if (len(normalized_text) > 120 and active.app in _FAST_PASTE_APPS
             and not is_calculator and not is_console_window(active.hwnd)):
         paste_text = normalized_text.replace("\n", "\r\n") if active.app == "Notepad" else normalized_text
         try:
-            if try_sendinput_paste(paste_text, cancel_check=lambda: not valid(), target_hwnd=target_hwnd):
+            if try_sendinput_paste(paste_text, cancel_check=lambda: not destination(), target_hwnd=target_hwnd):
                 return
         except InputInsertionError as exc:
             if exc.events_inserted == 0 and not exc.may_have_inserted:
@@ -1350,8 +1402,8 @@ def _deliver_text(text, active, valid):
 
     lines = normalized_text.split("\n")
     for idx, line in enumerate(lines):
-        if not valid():
-            raise Unavailable("Task interrupted.")
+        if not destination():
+            raise Unavailable("Input focus changed. Task interrupted.")
         if line:
             if is_calculator and all(ch in "0123456789+-*/.,()=% " for ch in line):
                 # UWP Calculator drops multi-char VK_PACKET bursts; pace individual VK presses.
@@ -1364,23 +1416,26 @@ def _deliver_text(text, active, valid):
                     if vk_seq:
                         command_desktop._send(vk_seq, valid)
                     else:
-                        if not send_unicode_input(ch, preserve_formatting=True, cancel_check=lambda: not valid(),
+                        if not send_unicode_input(ch, preserve_formatting=True, cancel_check=lambda: not destination(),
                                                   target_hwnd=target_hwnd):
                             raise Unavailable("Windows did not accept the text.")
                     time.sleep(.020)
             else:
                 tab_parts = line.split("\t")
                 for t_idx, segment in enumerate(tab_parts):
+                    if t_idx and not destination():
+                        raise Unavailable("Input focus changed after Tab. Task interrupted.")
                     if segment:
-                        _send_unicode_segment(segment, target_hwnd, valid, is_uwp=is_uwp)
+                        _send_unicode_segment(segment, target_hwnd, valid, is_uwp=is_uwp, destination=destination)
                     if t_idx + 1 < len(tab_parts):
                         if not same(command_desktop.foreground(), active) or not valid():
                             raise Unavailable("Input focus changed.")
-                        command_desktop._send((9,), valid)
+                        command_desktop._send((9,), destination)
+                        time.sleep(.025)
         if idx + 1 < len(lines):
             if not same(command_desktop.foreground(), active) or not valid():
                 raise Unavailable("Input focus changed.")
-            command_desktop._send(newline_keys, valid)
+            command_desktop._send(newline_keys, destination)
             time.sleep(.025)
 
 
@@ -1392,10 +1447,7 @@ def fill(hit, text, valid, arrived):
     if not valid():
         raise Unavailable("Task interrupted.")
     foc = focused(hit.window)
-    # Browsers and Electron apps frequently move UIA focus to an inner editable
-    # node after clicking an input container; accept any editable focus inside
-    # the same intended window.
-    if foc != (hit.identity, hit.role) and foc[1] not in ("edit", "combobox", "document"):
+    if not InputField.selected(hit).accepts(hit.window, foc):
         raise Unavailable("The intended field did not take focus. Nothing typed.")
     active = command_desktop.foreground()
     if not same(active, hit.window) or not valid():
@@ -1405,13 +1457,13 @@ def fill(hit, text, valid, arrived):
     if (hit.layer == "dialog" or "file name" in label_low or "filename" in label_low
             or get_class_name(active.hwnd) == "#32770"):
         # Replace default Win32 Save As / Open placeholders (e.g. "*.txt") cleanly.
-        command_desktop._send((17, 65), valid)
+        command_desktop._send((17, 65), lambda: valid() and focused(active) == foc and valid())
         time.sleep(.03)
-    _deliver_text(text, active, valid)
+    _deliver_text(text, active, valid, expected=foc)
     return "Text sent to selected field"
 
 
-def type_focused(text, valid, arrived):
+def type_focused(text, valid, arrived, *, expected=None):
     """Type into the currently focused ordinary control (vision-grounded typing)."""
     if not _valid_type_text(text):
         raise Unavailable("Provide printable text (up to 2000 characters).")
@@ -1422,7 +1474,7 @@ def type_focused(text, valid, arrived):
     if not valid():
         raise Unavailable("Task interrupted.")
     arrived(win.cursor())
-    _deliver_text(text, active, valid)
+    _deliver_text(text, active, valid, expected=expected)
     return "Text sent to focused field"
 
 

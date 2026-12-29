@@ -39,6 +39,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.32 | Desktop request timings | Find slow steps in Commands → Activity and copy a report that omits your screen contents and conversations. |
 | 0.15.33 | Follow a conversation in the Agent Bar | Revisit an answer, interrupt a spoken reply or continue the current question without losing your place. |
 | 0.15.34 | Verify the window that received the action | The assistant checks the target window before reporting progress and can confirm a late result locally. |
+| 0.15.35 | Keep multi-step input in the intended field | The assistant checks which editor owns the keyboard before typing and pressing Enter, even when two controls share one window. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 

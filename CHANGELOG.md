@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.35 — 2026-12-29
+
+- Keep a selected search box, editor or dropdown tied to its Windows accessibility identity. Accept an inner browser editor only when the live control path connects it to the selected field.
+- Stop the rest of a sequence if another field takes focus. Recheck after Tab or a line break and while sending a shortcut or a long text entry. A partially sent prefix stays in place.
+- Catch controls that change while the pointer travels. The existing point check now returns both the action risk and the edit identity in one native lookup.
+
 ## 0.15.34 — 2026-12-29
 
 - Keep activity in another window or on another monitor from making a stalled click look successful. Measure the changed portion of the target, including off-centre and background windows.

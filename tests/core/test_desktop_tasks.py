@@ -571,6 +571,8 @@ def test_multiline_typing_browser_vs_notepad_and_chrome_inner_focus(monkeypatch)
     monkeypatch.setattr(desktop, "foreground", lambda: chrome)
     monkeypatch.setattr(win, "dispatch", lambda *a: "Click sent")
     monkeypatch.setattr(desk, "focused", lambda target: ("inner-child-id", "document"))
+    monkeypatch.setattr(win, "probe_point", lambda *_: [
+        dict(id="inner-child-id", role="document"), dict(id="outer-id", role="edit")])
     assert desk.fill(hit, "hello", lambda: True, lambda p: None) == "Text sent to selected field"
 
 
@@ -1628,7 +1630,7 @@ def test_v01520_multi_action_batch_execution_and_mid_batch_stop_without_retry(mo
     monkeypatch.setattr(win, "window_at", lambda pt: (TARGET.hwnd, TARGET.pid, TARGET.app, "Chrome"))
     monkeypatch.setattr(win, "_wait_free", lambda valid, timeout=.25: True)
     monkeypatch.setattr(win, "click_point", lambda pt, valid, arrived, g: (arrived(pt), events.append(("click", g))) and "Clicked")
-    monkeypatch.setattr(desk, "type_focused", lambda text, valid, arrived: (arrived((10, 10)), events.append(("type", text))) and "Text sent to focused field")
+    monkeypatch.setattr(desk, "type_focused", lambda text, valid, arrived, **kwargs: (arrived((10, 10)), events.append(("type", text))) and "Text sent to focused field")
     monkeypatch.setattr(tasks.command_desktop, "_send", lambda keys, valid: events.append(("press", keys)))
     monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (32, 32), "white"))
 
@@ -1671,7 +1673,7 @@ def test_v01520_multi_action_batch_execution_and_mid_batch_stop_without_retry(mo
     monkeypatch.setattr(v_a, "check_pixels", lambda *a, **kw: None)
     monkeypatch.setattr(win, "click_point", lambda pt, valid, arrived, g: (arrived(pt), events2.append("click")) and "Clicked")
 
-    def fail_type(text, valid, arrived):
+    def fail_type(text, valid, arrived, **kwargs):
         events2.append("type-attempt")
         raise Unavailable("Focus an ordinary desktop window before typing.")
 
@@ -1853,7 +1855,7 @@ def test_click_batch_never_types_into_an_unexpected_window(monkeypatch, tmp_path
         return "Click sent"
 
     monkeypatch.setattr(win, "click_point", click)
-    monkeypatch.setattr(desk, "type_focused", lambda *args: events.append("type"))
+    monkeypatch.setattr(desk, "type_focused", lambda *args, **kwargs: events.append("type"))
     monkeypatch.setattr(tasks.command_desktop, "_send", lambda *args: events.append("press"))
     live.run("Find some text")
     assert events == ["click"]
@@ -2608,3 +2610,159 @@ def test_unverified_result_removes_old_success_card_and_visual_claim(monkeypatch
     assert "verify" in live.cmd.message and not live.cmd.task_detail
     assert not live.cmd.conversation_card()["reply"] and not live.cmd.heard
     assert not live.cmd.conversation_context() and len(live.actions) == 1
+
+
+def test_batch_does_not_submit_when_another_edit_in_the_same_browser_gets_focus(monkeypatch, tmp_path):
+    view = _desktop_view(1, label="Filter")
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view, _desktop_view(2, "blue")],
+                       replies=[dict(answer('type "apples"'), steps=["press enter"]),
+                                answer('reply "The field moved."')])
+    monkeypatch.setattr(win, "_wait_free", lambda *args: True)
+    monkeypatch.setattr(desk, "focused", lambda _target: ("sibling" if live.actions else "filter", "edit"))
+    monkeypatch.setattr(desk, "type_focused", lambda text, *args, **kwargs: live.actions.append(text) or "Text sent")
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: live.actions.append(keys))
+    live.run("Search for apples")
+    assert live.actions == ["apples"]
+    assert len(live.contexts) == 2 and "skipped" in str(live.contexts[-1]["previous_steps"])
+    assert json.loads(live.cmd.task_report())["interruptedBatches"] == 1
+
+
+def test_batch_click_does_not_type_in_a_different_field_in_the_same_renderer(monkeypatch, tmp_path):
+    view = _desktop_view(1, label="Project filter")
+    view.window_bounds = {(123, 45): view.target_bounds}
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view, _desktop_view(2, "blue")],
+                       replies=[dict(answer("click 30 80"), steps=['type "apples"', "press enter"]),
+                                answer('reply "The field moved."')])
+    monkeypatch.setattr(view, "check_pixels", lambda *args, **kwargs: None)
+    monkeypatch.setattr(win, "_wait_free", lambda *args: True)
+    monkeypatch.setattr(win, "click_point", lambda pt, valid, arrived, g: arrived(pt) or live.actions.append("click") or "Sent")
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (32, 32), "white"))
+    monkeypatch.setattr(win, "probe_point", lambda *_: [
+        dict(id="filter", role="edit", name="Filter", rect=(96, 94, 128, 32))])
+    monkeypatch.setattr(desk, "focused", lambda _target: ("sibling", "edit"))
+    monkeypatch.setattr(desk, "type_focused", lambda text, *args, **kwargs: live.actions.append(text) or "Text sent")
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: live.actions.append(keys))
+    live.run("Filter projects")
+    assert live.actions == ["click"]
+    assert len(live.contexts) == 2 and "skipped" in str(live.contexts[-1]["previous_steps"])
+
+
+@pytest.mark.parametrize("new_field", ["other-edit", "outside-document"])
+def test_selected_field_must_be_the_focused_edit_or_its_actual_ancestor(monkeypatch, new_field):
+    hit = Hit(TARGET, "combobox", "Search", (40, 80, 240, 30), "outer", raw_name="Search")
+    monkeypatch.setattr(desktop, "foreground", lambda: TARGET)
+    monkeypatch.setattr(win, "dispatch", lambda *a: "Click sent")
+    monkeypatch.setattr(desk, "focused", lambda _: (new_field, "edit"))
+    monkeypatch.setattr(win, "probe_point", lambda *_: [
+        {"id": "inner", "role": "edit"}, {"id": "outer", "role": "combobox"},
+        {"id": "outside-document", "role": "document"}])
+    sent = []
+    monkeypatch.setattr(desk, "_deliver_text", lambda *args, **kwargs: sent.append(True))
+    with pytest.raises(Unavailable, match="field"):
+        desk.fill(hit, "private draft", lambda: True, lambda p: None)
+    assert not sent
+
+
+@pytest.mark.parametrize("separator", ["\t", "\n"])
+def test_each_segment_stops_if_the_separator_redirects_the_keyboard(monkeypatch, separator):
+    from utils import windows_input
+    destination = ["draft"]
+    written = []
+    monkeypatch.setattr(desktop, "foreground", lambda: TARGET)
+    monkeypatch.setattr(desk, "_focus_hwnd_for_window", lambda active: TARGET.focus)
+    monkeypatch.setattr(windows_input, "get_class_name", lambda hwnd: "chrome")
+    monkeypatch.setattr(desk, "focused", lambda _: (destination[0], "edit"))
+
+    def send(keys, valid):
+        assert valid()
+        destination[0] = "recipient"
+
+    monkeypatch.setattr(desktop, "_send", send)
+    monkeypatch.setattr(desk, "_send_unicode_segment", lambda segment, *a, **kw: written.append(segment))
+    with pytest.raises(Unavailable, match="focus changed"):
+        desk._deliver_text("test" + separator + "sensitive", TARGET, lambda: True, expected=("draft", "edit"))
+    assert written == ["test"]
+
+
+def test_keyboard_guard_rechecks_focus_and_cancellation_after_native_probe(monkeypatch):
+    runner = object.__new__(tasks.Runner)
+    runner.c = SimpleNamespace(desktop=SimpleNamespace(foreground=lambda: TARGET))
+    runner.valid = lambda: True
+    control = ("filter", "edit")
+    guard = runner._keyboard_guard(TARGET, control)
+    monkeypatch.setattr(desk, "focused", lambda target: control)
+    assert guard()
+    monkeypatch.setattr(desk, "focused", lambda target: ("send", "button"))
+    assert not guard()
+
+    def stop(target):
+        runner.valid = lambda: False
+        return control
+
+    monkeypatch.setattr(desk, "focused", stop)
+    assert not guard()
+
+
+def test_edited_field_cannot_move_to_another_window_or_unrelated_document(monkeypatch):
+    selected = Hit(TARGET, "edit", "Search", (0, 0, 240, 80), "search")
+    binding = desk.InputField.selected(selected)
+    second = desktop.Target(TARGET.hwnd + 1, TARGET.pid, TARGET.focus, "Chrome")
+    monkeypatch.setattr(win, "probe_point", lambda *_: pytest.fail("Unnecessary UIA walk"))
+    assert binding.accepts(TARGET, ("search", "edit"))
+    assert not binding.accepts(second, ("search", "edit"))
+    assert not binding.accepts(TARGET, ("", "edit"))
+    assert not binding.accepts(TARGET, ("send", "button"))
+    monkeypatch.setattr(win, "probe_point", lambda *_: None)
+    assert not binding.accepts(TARGET, ("sibling", "edit"))
+    monkeypatch.setattr(win, "probe_point", lambda *_: [
+        {"id": "search", "role": "edit"}, {"id": "page", "role": "document"}])
+    assert not binding.accepts(TARGET, ("page", "document"))
+
+
+def test_click_must_land_on_the_same_edit_before_typing(monkeypatch, tmp_path):
+    view = _desktop_view(1)
+    view.window_bounds = {(TARGET.hwnd, TARGET.pid): view.target_bounds}
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view],
+                       replies=[dict(answer("click 30 80"), steps=['type "my notes"']),
+                                answer('reply "The page changed."')])
+    field = ["notes"]
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (32, 32), "white"))
+    monkeypatch.setattr(view, "check_pixels", lambda *args, **kw: None)
+    monkeypatch.setattr(win, "probe_point", lambda *_: [
+        dict(id=field[0], role="edit", name="Text", rect=(96, 94, 128, 32))])
+    monkeypatch.setattr(win, "_wait_free", lambda *args: True)
+    monkeypatch.setattr(desk, "type_focused", lambda *a, **kw: live.actions.append("typed") or "Sent")
+
+    def land(pt, valid, arrived, gesture):
+        field[0] = "address"
+        arrived(pt)
+        live.actions.append("clicked")
+        return "Clicked"
+
+    monkeypatch.setattr(win, "click_point", land)
+    live.run("Enter some notes")
+    assert field == ["address"] and not live.actions
+
+
+def test_unicode_delivery_rechecks_the_edit_between_packets(monkeypatch):
+    from utils import windows_input
+    from utils.input_errors import check_insertion_cancelled
+    current = ["draft"]
+    packets = []
+    monkeypatch.setattr(desktop, "foreground", lambda: TARGET)
+    monkeypatch.setattr(desk, "_focus_hwnd_for_window", lambda active: TARGET.focus)
+    monkeypatch.setattr(windows_input, "get_class_name", lambda hwnd: "chrome")
+    monkeypatch.setattr(desk, "focused", lambda _: (current[0], "edit"))
+
+    def send(text, *, cancel_check, **kwargs):
+        check_insertion_cancelled(cancel_check)
+        for i in range(0, len(text), 64):
+            check_insertion_cancelled(cancel_check, events_inserted=2*i)
+            packets.append(text[i:i + 64])
+            current[0] = "recipient"
+        return True
+
+    monkeypatch.setattr(windows_input, "send_unicode_input", send)
+    with pytest.raises(Unavailable, match="not replayed"):
+        desk._deliver_text("a"*64 + "later", TARGET, lambda: True, expected=("draft", "edit"))
+    assert packets == ["a"*64]

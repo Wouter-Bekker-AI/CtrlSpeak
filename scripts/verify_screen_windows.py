@@ -81,6 +81,56 @@ def launch_fixture_browser(root):
                              "--disable-features=ChromeWhatsNewUI,PrivacySandboxSettings4", *pages])
 
 
+def verify_field_handoff(run):
+    """Two real UIA edits share one Qt HWND. Only the first may receive text."""
+    from PySide6.QtWidgets import QWidget, QLineEdit, QVBoxLayout
+    from PySide6.QtTest import QTest
+    from utils import command_desktop as desktop, task_desktop as desk
+    from utils.command_intents import Unavailable
+
+    panel = QWidget()
+    panel.setWindowTitle("CtrlSpeak field handoff fixture")
+    form = QVBoxLayout(panel)
+    draft, recipient = QLineEdit(), QLineEdit()
+    for editor, name in ((draft, "Draft"), (recipient, "Recipient")):
+        editor.setAccessibleName(name)
+        form.addWidget(editor)
+    try:
+        panel.show()
+        panel.activateWindow()
+        draft.setFocus()
+        QTest.qWait(350)
+        target = desktop.foreground()
+        assert target and target.pid == os.getpid() and target.hwnd == int(panel.winId()), target
+        original = run(desk.focused, target)
+        assert original[0] and original[1] == "edit", original
+
+        def type_in_draft():
+            return desk.type_focused("fixture", lambda: desk.same(target, desktop.foreground()),
+                                     lambda pt: None, expected=original)
+
+        run(type_in_draft)
+        QTest.qWait(100)
+        assert draft.text() == "fixture" and not recipient.text()
+        recipient.setFocus()
+        QTest.qWait(100)
+        next_target = desktop.foreground()
+        assert desk.same(target, next_target)
+        focused = run(desk.focused, next_target)
+        assert focused[1] == "edit" and focused != original, (focused, original)
+        try:
+            run(type_in_draft)
+        except Unavailable as exc:
+            assert "focus changed" in str(exc), exc
+        else:
+            raise AssertionError("Input followed focus to a sibling field")
+        QTest.qWait(100)
+        assert draft.text() == "fixture" and not recipient.text()
+        print("Windows UIA typed only in the intended edit and rejected its sibling", flush=True)
+    finally:
+        panel.close()
+
+
 def verify_window_changes():
     """Use actual DWM rectangles and transient captures of two disposable Qt windows."""
     from PySide6.QtCore import Qt
@@ -321,7 +371,7 @@ def verify(root):
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
     assert not tabs.isMinimized()
-    other.setWindowTitle("CtrlSpeak 0.15.34 · Aurora Glass")
+    other.setWindowTitle("CtrlSpeak 0.15.35 · Aurora Glass")
     speak("Minimize the Control Speak window", pointer=False)
     assert other.isMinimized()
     speak("Restore it", pointer=False)
@@ -443,6 +493,7 @@ def verify(root):
         cmd.set_decision("", 1, False)
         tabs.close()
         verify_window_changes()
+        verify_field_handoff(run)
     finally:
         if proc.poll() is None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)

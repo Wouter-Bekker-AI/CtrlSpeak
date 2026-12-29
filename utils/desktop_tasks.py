@@ -89,21 +89,28 @@ def _risk_at(view, point):
     return None
 
 
-def _live_risk_at(view, point, owner):
+def _probe_control(view, point, owner):
     """A different monitor or a newly revealed control can be missing from the original UIA list."""
     if not owner or getattr(view, "window_bounds", None) is None:
-        return None
+        return None, None
     target = command_desktop.Target(owner[0], owner[1], 0, owner[2])
     rows = win.probe_point(target, point) or ()
+    risk = field = None
     for index, row in enumerate(rows):
         if not isinstance(row, dict) or not row.get("role") or not row.get("id"):
             continue
         hit = Hit(target, str(row["role"]), str(row.get("name") or ""), tuple(row.get("rect") or ()),
                   str(row["id"]), automation=str(row.get("automation") or ""), help=str(row.get("help") or ""),
                   parent=" / ".join(str(r.get("name") or "") for r in rows[index+1:index+4] if isinstance(r, dict)))
-        if permissions.sensitive_control(hit):
-            return hit
-    return None
+        if risk is None and permissions.sensitive_control(hit):
+            risk = hit
+        if field is None and hit.role in ("edit", "combobox") and len(hit.rect) == 4:
+            field = desk.InputField.selected(hit)
+    return risk, field
+
+
+def _live_risk_at(view, point, owner):
+    return _probe_control(view, point, owner)[0]
 
 
 def requested(text):
@@ -501,7 +508,7 @@ class Runner:
         hit = self.target(view, cmd, allow_lively=allow_lively, after_hover=after_hover)
         contact = self._contact
         visual = hit is not None and hit.role == "region"
-        sampled_risk = _live_risk_at(view, hit.center, contact) if visual else None
+        sampled_risk, sampled_field = _probe_control(view, hit.center, contact) if visual else (None, None)
         risk = sampled_risk or (_risk_at(view, hit.center) if visual else None)
         if cmd.verb == "drag":
             drop = view.pixel(cmd.args["x2"], cmd.args["y2"])
@@ -509,6 +516,9 @@ class Runner:
             risk = risk or _risk_at(view, drop) or _live_risk_at(view, drop, drop_owner)
         keyboard = cmd.verb in ("type", "press")
         focus = desk.focused(view.target) if keyboard else None
+        if keyboard and self.last_field and not self.last_field.accepts(view.target, focus):
+            self.last_field = None
+            raise Unavailable("The input field changed. No further keys sent.")
         focused_hit = next((item for item in view.hits.values()
                             if focus and (item.identity, item.role) == focus), None)
         dynamic_review = permissions.environment_review(cmd, view.target, focus, focused_hit)
@@ -547,7 +557,10 @@ class Runner:
         if cmd.verb == "type":
             # A click can enter a password field within the same window.
             # Query UIA after the focus transition, before sending any text.
-            return desk.type_focused(cmd.args["text"], self._keyboard_guard(view.target), self.arrived)
+            result = desk.type_focused(cmd.args["text"], self._keyboard_guard(view.target),
+                                       self.arrived, expected=focus)
+            self.last_field = desk.InputField(view.target, focus)
+            return result
         if not allow_cross_window:
             win.protect(view.target)
         if cmd.verb == "el_focus" and hit.role not in ("edit", "combobox", "document"):
@@ -555,7 +568,7 @@ class Runner:
         if cmd.verb == "el_type":
             with win.glide_speed(self.glide_seconds):
                 result = desk.fill(hit, cmd.args["text"], self.valid, self.arrived)
-            self.last_field = (hit.identity, hit.role)
+            self.last_field = desk.InputField.selected(hit)
             return result
         if cmd.verb == "press":
             combo = tuple(cmd.args["keys"])
@@ -563,8 +576,6 @@ class Runner:
             if not keys:
                 raise Unavailable("Unsupported shortcut. Task stopped.")
             if not self.autonomous or previous:
-                if previous and previous != focus and focus[1] not in ("edit", "combobox", "document"):
-                    raise Unavailable("The input field changed. Task stopped.")
                 if not previous and view.target.focus != self.c.desktop.foreground().focus:
                     raise Unavailable("The focused control changed.")
                 was_focused = next(((h.identity, h.role) for h in view.hits.values() if h.focused), None)
@@ -572,7 +583,7 @@ class Runner:
                     raise Unavailable("The focused control changed.")
             clip_before = desk.clipboard_sequence() if combo in CLIPBOARD_KEYS else None
             self.begin()
-            command_desktop._send(keys, self._keyboard_guard(view.target))
+            command_desktop._send(keys, self._keyboard_guard(view.target, focus))
             if clip_before is not None:
                 for _ in range(5):
                     time.sleep(.05)
@@ -622,17 +633,23 @@ class Runner:
                     if (not owner or not self._contact or owner[:2] != self._contact[:2]
                             or desk.BLOCKED.search(owner[2]) or desk.BLOCKED.search(owner[3])):
                         raise win.StaleTarget("The target window changed before the click.")
-                    live_risk = _live_risk_at(view, dest, owner)
-                    if live_risk != sampled_risk:
+                    live_risk, live_field = _probe_control(view, dest, owner)
+                    if (live_risk, live_field) != (sampled_risk, sampled_field):
                         raise win.StaleTarget("The control changed under the pointer.")
+                    self.last_field = live_field
                     self.arrived(dest)
                 return win.click_point(hit.center, self.valid, arrived, gesture)
-            return win.dispatch(hit, self.valid, self.arrived, gesture)
+            result = win.dispatch(hit, self.valid, self.arrived, gesture)
+            if hit.role in ("edit", "combobox") or cmd.verb == "el_focus":
+                self.last_field = desk.InputField.selected(hit)
+            return result
 
-    def _keyboard_guard(self, expected):
+    def _keyboard_guard(self, expected, field=None):
         """Re-check the destination even while the OS is waiting for keys to be released."""
         def valid():
             if not self.valid():
+                return False
+            if field is not None and (desk.focused(expected) != field or not self.valid()):
                 return False
             live = self.c.desktop.foreground()
             return desk.same(live, expected) and (not expected.focus or expected.focus == live.focus)
