@@ -1,0 +1,70 @@
+name: Verify published CtrlSpeak upgrades to 0.15.36 through Windows Updates
+on:
+  push:
+    branches: ["codex/verify-astra-01536"]
+permissions:
+  contents: read
+jobs:
+  installed-upgrade:
+    name: Windows ${{ matrix.base }} to 0.15.36 via ${{ matrix.transfer }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - base: "0.15.19"
+            revision: "a1fa0b002d87deed2660d55fbfa602eb7019aca8"
+            transfer: full
+          - base: "0.15.35"
+            revision: "79fe52bf0d49411d7ea3b3ac65a923a650bde8d8"
+            transfer: delta
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision }}
+          path: base015
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: base015/requirements.txt
+      - name: Prepare the previous desktop runtime and pinned patch tool
+        working-directory: base015
+        run: |
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/fetch_patch_tool.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path tools/xdelta3 -Force | Out-Null
+          Copy-Item .codex-tools/xdelta3/windows/xdelta3.exe tools/xdelta3/
+      - name: Wait for public updater visibility
+        shell: bash
+        run: |
+          python - <<'PYTHON'
+          import time, requests
+          for attempt in range(60):
+              try:
+                  res = requests.get("https://api.github.com/repos/Wouter-Bekker-AI/CtrlSpeak/releases/latest",timeout=10)
+                  if res.ok and res.json().get("tag_name") == "v0.15.36":
+                      break
+              except requests.RequestException:
+                  pass
+              time.sleep(10)
+          else:
+              raise RuntimeError("Waiting for the public release timed out")
+          PYTHON
+      - name: Check for updates, download, install, restart and verify desktop health
+        env:
+          BASE_VERSION: ${{ matrix.base }}
+        run: python scripts/check_windows_upgrade.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-01536-from-${{ matrix.base }}-receipt
+          path: scripts/qt-receipt.json
+          if-no-files-found: error
