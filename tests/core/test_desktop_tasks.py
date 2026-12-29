@@ -2006,6 +2006,46 @@ def test_completed_turn_is_context_only_until_expiry_or_provider_change(monkeypa
     assert live.cmd.conversation_context() is None
 
 
+@pytest.mark.parametrize("mode", ["guide", "ask", "run"])
+@pytest.mark.parametrize("failed_probe", [False, True])
+def test_overlay_window_probe_leaves_qt_free_to_cancel(monkeypatch, tmp_path, mode, failed_probe):
+    """Win32 GetWindowText can synchronously wait for the target's UI thread."""
+    entered, release = threading.Event(), threading.Event()
+    def bind(_view, _marks):
+        entered.set()
+        assert release.wait(3), "the simulated UI must be able to respond"
+        if failed_probe:
+            raise Unavailable("Owner changed")
+        return ()
+
+    plans = {
+        "guide": ("Guide me through opening settings", answer('step 1 #1 "Choose Settings"')),
+        "ask": ("Explain what I’m looking at without changing anything.",
+                dict(answer('reply "The settings button"'), annotations=[dict(kind="box", element=1)])),
+        "run": ("Inspect my settings", dict(answer('reply "Settings"'),
+                                            annotations=[dict(kind="box", element=1)])),
+    }
+    goal, reply = plans[mode]
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1, label="Settings")], replies=[reply])
+    c = live.cmd
+    monkeypatch.setattr(tasks.ann, "bind_anchors", bind)
+    assert c.run_text(goal)
+    try:
+        assert entered.wait(2), c.message
+        assert c.lock.acquire(timeout=.25), "the worker held the Qt command lock during a native probe"
+        try:
+            assert c.snapshot()["busy"]
+            c.cancel(preserve_pause=False)
+            c.annotations = [{"id": "new-layer"}]
+        finally:
+            c.lock.release()
+    finally:
+        release.set()
+        c.worker.join(2)
+    assert not c.busy() and c.annotations == [{"id": "new-layer"}]
+    assert c.guide is None and not c.conversation.active() and not live.actions
+
+
 def test_guide_uses_fresh_observations_and_user_owned_clicks(monkeypatch, tmp_path):
     from utils.dictation_integration import DesktopDictationController
     first = _desktop_view(1, label="Settings")
