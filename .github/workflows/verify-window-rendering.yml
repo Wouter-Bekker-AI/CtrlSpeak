@@ -1,0 +1,41 @@
+name: Inspect disposable Windows rendering
+on:
+  push:
+    branches: ['codex/verify-view-01536']
+permissions:
+  actions: read
+jobs:
+  inspect:
+    name: Inspect published client views
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 52445775926
+          name: ctrlspeak-views-0.15.31-to-0.15.32
+          github-token: ${{ github.token }}
+          path: isolated-views
+      - name: Validate and display only the five isolated application views
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import base64, hashlib, struct
+          from pathlib import Path
+          pages = ['controls','setup','startup','activity','google']
+          seen = set()
+          for page in pages:
+              data = (Path('isolated-views')/(page+'.png')).read_bytes()
+              assert data[:8] == bytes.fromhex("89504e470d0a1a0a")
+              assert 10000<len(data)<500000
+              width,height = struct.unpack('>II',data[16:24])
+              assert width in range(800,1321) and height in range(540,901)
+              digest = hashlib.sha256(data).hexdigest()
+              assert digest not in seen
+              seen.add(digest)
+              print('Verified view',page,width,height,digest)
+              print('::group::'+page+' (PNG)')
+              for i in range(0,len(data),3000):
+                  print('WINDOWPNG',page,base64.b64encode(data[i:i+3000]).decode('ascii'))
+              print('::endgroup::')
+          PYTHON
