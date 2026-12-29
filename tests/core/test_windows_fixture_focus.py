@@ -40,3 +40,19 @@ def test_fixture_requires_distinct_tabs_and_reports_progress():
         wait_for_fixture_tabs(Obj(pid=20, poll=lambda: None), Obj(foreground=lambda: browser),
                               None, win, lambda f, *a: f(*a), waits.append, Obj(AllowSetForegroundWindow=lambda pid: None))
     assert waits == [200] * 75
+
+
+def test_launch_real_browser_with_isolated_software_rendering_profile(monkeypatch, tmp_path):
+    from scripts import verify_screen_windows as fixture
+    program = tmp_path / "Google/Chrome/Application/chrome.exe"
+    program.parent.mkdir(parents=True)
+    program.touch()
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    monkeypatch.setattr(fixture.subprocess, "Popen", lambda args: args)
+    args = fixture.launch_fixture_browser(tmp_path)
+    assert args[0] == str(program)
+    assert "--user-data-dir=" + str(tmp_path / "browser-data") in args
+    assert all(arg in args for arg in ("--disable-gpu", "--force-renderer-accessibility", "--new-window"))
+    assert not any(arg.startswith(("--headless", "--no-sandbox", "--remote-debugging")) for arg in args)
+    assert args[-2:] == [(tmp_path / f"fixture{i}.html").as_uri() for i in range(2)]
+    assert "City search" in (tmp_path / "fixture0.html").read_text()

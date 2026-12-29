@@ -28,9 +28,13 @@ def wait_for_fixture_tabs(proc, desktop, windows, win, run, wait, user32):
         state["foreground"] = (active.app, active.pid) if active else None
         if not active or active.pid != proc.pid or active.app not in ("Chrome", "Edge"):
             if attempt % 4 == 0:
-                own = [row for row in windows.inventory(active)[0]
-                       if row.target.pid == proc.pid and row.target.app in ("Chrome", "Edge")]
+                launched = [row for row in windows.inventory(active)[0] if row.target.pid == proc.pid]
+                own = [row for row in launched if row.target.app in ("Chrome", "Edge")]
                 state["own_windows"] = len(own)
+                state["unclassified"] = len(launched) - len(own)
+                if hasattr(proc, "_handle"):
+                    # Instant diagnostic only. Don't extend the readiness deadline.
+                    state["input_idle"] = user32.WaitForInputIdle(ctypes.c_void_p(int(proc._handle)), 0)
                 if len(own) == 1:
                     hwnd = ctypes.c_void_p(own[0].target.hwnd)
                     if own[0].minimized:
@@ -48,6 +52,33 @@ def wait_for_fixture_tabs(proc, desktop, windows, win, run, wait, user32):
                 for hit in found):
             return active, found
     raise AssertionError(f"Expected two loaded local browser tabs (pid={proc.pid}, {state})")
+
+
+def launch_fixture_browser(root):
+    # Chrome is given a new profile and two inert local HTML documents, no account.
+    browser = Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"
+    if not browser.exists():
+        browser = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft/Edge/Application/msedge.exe"
+    pages = []
+    for index, title in enumerate(["Property24 - City map", "Research notes - YouTube"]):
+        page = root / ("fixture" + str(index) + ".html")
+        page.write_text("<title>" + title + "</title><button>Violet Observatory</button>" +
+                        '<form onsubmit="event.preventDefault();document.title=\'Results for \'+this.q.value;'
+                        'document.getElementById(\'out\').textContent=document.title">'
+                        '<input name="q" aria-label="City search"><button>Search</button></form><h2 id="out"></h2>')
+        pages.append(page.as_uri())
+    # Hosted Windows runners have no physical GPU. Avoid cold-start GPU
+    # initialization and background extensions, while retaining Chrome's
+    # sandbox, actual visible window, native UIA and local form handler.
+    profile = root / "browser-data"
+    profile.mkdir()
+    print("Starting isolated browser", browser.name, "with software rendering", flush=True)
+    return subprocess.Popen([str(browser), "--user-data-dir=" + str(profile),
+                             "--no-first-run", "--no-default-browser-check", "--disable-sync",
+                             "--disable-gpu", "--disable-extensions", "--disable-background-mode",
+                             "--disable-background-networking", "--disable-component-update",
+                             "--force-renderer-accessibility", "--disable-default-apps", "--start-maximized", "--new-window",
+                             "--disable-features=ChromeWhatsNewUI,PrivacySandboxSettings4", *pages])
 
 
 def verify(root):
@@ -310,28 +341,13 @@ def verify(root):
     other.close()
     QTest.qWait(150)
 
-    # Chrome is given a new profile and two inert local HTML documents, no account.
-    browser = Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"
-    if not browser.exists():
-        browser = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft/Edge/Application/msedge.exe"
-    pages = []
-    for index, title in enumerate(["Property24 - City map", "Research notes - YouTube"]):
-        page = root / ("fixture" + str(index) + ".html")
-        page.write_text("<title>" + title + "</title><button>Violet Observatory</button>" +
-                        '<form onsubmit="event.preventDefault();document.title=\'Results for \'+this.q.value;'
-                        'document.getElementById(\'out\').textContent=document.title">'
-                        '<input name="q" aria-label="City search"><button>Search</button></form><h2 id="out"></h2>')
-        pages.append(page.as_uri())
-    proc = subprocess.Popen([str(browser), "--user-data-dir=" + str(root / "profile"),
-                             "--no-first-run", "--no-default-browser-check", "--disable-sync",
-                             "--disable-background-networking", "--disable-component-update",
-                             "--force-renderer-accessibility", "--disable-default-apps", "--start-maximized", "--new-window",
-                             "--disable-features=ChromeWhatsNewUI,PrivacySandboxSettings4", *pages])
+    started = time.monotonic()
+    proc = launch_fixture_browser(root)
     pids.add(proc.pid)
     try:
         active, found = wait_for_fixture_tabs(
             proc, desktop, windows, win, run, QTest.qWait, ctypes.windll.user32)
-        print("Browser fixture", active.app, [h.name for h in found], flush=True)
+        print("Browser fixture", active.app, [h.name for h in found], f"ready in {time.monotonic()-started:.2f}s", flush=True)
         for command in ("Look at my browser window and click on the YouTube tab", "Go to Property 24 tab"):
             active = desktop.foreground()
             choices = run(win.locate, active, interpret(command), lambda: True)
