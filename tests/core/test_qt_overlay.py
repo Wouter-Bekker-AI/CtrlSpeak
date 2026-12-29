@@ -351,7 +351,7 @@ def test_agent_bar_persistent_cards_copy_clear_and_voice_typing_handoff(qt_app):
         panel.refresh()
         QTest.qWait(40)
         root = panel.dock.rootObject()
-        assert root.property("promptPlaceholder") == "Ask CtrlSpeak to do something…"
+        assert root.property("promptPlaceholder") == "Describe a task…"
 
         # 1. Persistent QUESTION card stays visible even when visible=False (no 10s auto-wipe).
         card.update(
@@ -447,7 +447,7 @@ def test_agent_bar_persistent_cards_copy_clear_and_voice_typing_handoff(qt_app):
         QTest.qWait(30)
         assert "clear" in events
         assert root.property("hasResultBanner") is False
-        assert root.property("promptPlaceholder") == "Ask CtrlSpeak to do something…"
+        assert root.property("promptPlaceholder") == "Describe a task…"
 
         # 4. Enter on empty bar starts listening and drops dock focus cleanly.
         panel._set_dock_focusable(True)

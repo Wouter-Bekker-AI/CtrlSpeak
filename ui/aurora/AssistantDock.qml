@@ -71,7 +71,7 @@ Item {
         if (awaitingReply) return "Reply to CtrlSpeak…"
         if (pausedTask) return "Continue or steer…"
         if (replyKind === "reply" || replyKind === "done") return "Ask a follow-up…"
-        return "Ask CtrlSpeak to do something…"
+        return "Describe a task…"
     }
 
     readonly property string taskProvider: {
@@ -366,7 +366,8 @@ Item {
                             implicitHeight: 36
                             maximumLength: 600
                             Layout.minimumWidth: 0
-                            placeholderText: width < 215 && !text.length ? (dock.askOnly ? "Ask a question…" : "Describe a task…") : dock.promptPlaceholder
+                            // Qt sizes the field from the hint. Keep that hint independent of geometry.
+                            placeholderText: dock.promptPlaceholder
                             placeholderTextColor: "#63739A"
                             color: Theme.text
                             font.family: Theme.fontFamily
