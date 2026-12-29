@@ -1,0 +1,35 @@
+name: Check frozen Windows tray and updater
+on:
+  push:
+    branches: ['codex/verify-shipping-01536']
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Published Windows executable ${{ matrix.from }} to 0.15.32
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - from: '0.15.19'
+            base_commit: 'a1fa0b002d87deed2660d55fbfa602eb7019aca8'
+            transfer: full
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare independent verification
+        run: python -m pip install 'cryptography>=43,<47' requests psutil pyinstaller
+      - name: Start disposable signed CtrlSpeak, click the real controls, verify restart and backup
+        env:
+          SOURCE_VERSION: ${{ matrix.from }}
+          SOURCE_REVISION: ${{ matrix.base_commit }}
+          TRANSFER: ${{ matrix.transfer }}
+          EXPECT_VERSION: '0.15.32'
+          EXPECT_REVISION: '879465c107e4f035ec29cdcc758639e6fc36c272'
+        run: python -u scripts/qa_shipping_windows.py
