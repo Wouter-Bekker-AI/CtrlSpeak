@@ -7,6 +7,7 @@ ApplicationWindow {
     id: window
     objectName: "auroraWindow"
     required property var backend
+    Binding { target: Theme; property: "reducedMotion"; value: !!window.s.reducedMotion }
     property string currentPage: "Capture"
     readonly property var s: backend ? backend.state : ({})
     readonly property string phaseLabel: s.sessionMuted ? "MUTED" : s.sessionActive ? "ACTIVE" : s.pendingCount > 0 ? "TEXT WAITING" : ({recording:"LISTENING", processing:"PROCESSING", error:"ATTENTION", cancelled:"CANCELLED"})[s.phase] || s.readinessLabel || "READY"
@@ -16,7 +17,7 @@ ApplicationWindow {
     minimumWidth: 900
     minimumHeight: 620
     visible: false // The owner fits the native frame to the active work area before showing.
-    title: "CtrlSpeak " + (s.version || "0.15.22") + " · Aurora Glass"
+    title: "CtrlSpeak " + (s.version || "0.15.23") + " · Aurora Glass"
     color: Theme.background
     font.family: Theme.fontFamily
     font.pixelSize: 13
@@ -38,7 +39,7 @@ ApplicationWindow {
             spacing: 13
             Image { source: "../../assets/aurora/microphone-tile.png"; Layout.preferredWidth: 43; Layout.preferredHeight: 43; smooth: true }
             Label { text: "CtrlSpeak"; color: Theme.text; font.pixelSize: 27; font.weight: Font.Bold }
-            Label { text: "v" + (window.s.version || "0.15.22"); color: Theme.muted; font.pixelSize: 12; Layout.leftMargin: 7 }
+            Label { text: "v" + (window.s.version || "0.15.23"); color: Theme.muted; font.pixelSize: 12; Layout.leftMargin: 7 }
             Item { Layout.fillWidth: true }
             Rectangle {
                 visible: window.s.keyPhrasesEnabled === true
@@ -101,6 +102,7 @@ ApplicationWindow {
                         background: Rectangle {
                             radius: 12
                             color: window.currentPage === nav.modelData ? "#D6E1FF" : nav.hovered ? "#E4EBFF" : "transparent"
+                            Behavior on color { enabled: !Theme.reducedMotion; ColorAnimation { duration: 120 } }
                             border.color: nav.activeFocus ? Theme.accent : "transparent"
                             border.width: nav.activeFocus ? 2 : 0
                             Rectangle { width: 4; radius: 2; height: 29; anchors.verticalCenter: parent.verticalCenter; color: Theme.accent; visible: window.currentPage === nav.modelData }
@@ -124,6 +126,15 @@ ApplicationWindow {
             Layout.fillHeight: true
             Loader {
                 id: contentLoader
+                onLoaded: if (window.visible && !Theme.reducedMotion) reveal.restart()
+                NumberAnimation {
+                    id: reveal
+                    target: contentLoader
+                    property: "opacity"
+                    from: .6; to: 1
+                    duration: 100
+                    easing.type: Easing.OutCubic
+                }
                 anchors.fill: parent
                 anchors.margins: 17
                 sourceComponent: window.currentPage === "Capture" ? captureComponent : window.currentPage === "Guide" ? guideComponent : window.currentPage === "Commands" ? commandsComponent : window.currentPage === "Key Phrases" ? keyPhrasesComponent : settingsComponent

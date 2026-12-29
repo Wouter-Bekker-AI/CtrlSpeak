@@ -3,9 +3,10 @@
 ## Run a first task
 
 1. Save your OpenAI API key under **System** (stored in Windows Credential Manager), or configure **Gemini** / **Helium** under **Commands → Google AI**.
-2. Open **Commands → Controls**, select **OpenAI Vision** (`gpt-6.1-terra` default, or `gpt-6.2-sol` / `gpt-6.3-astra`), and choose **Start assistant** (or press the dedicated Agent Bar hotkey, `Ctrl + Space` by default).
-3. Type a request directly into the floating Agent Bar (up to 600 characters) or click **Listen** / hold **F8** to speak it. Short local commands and multi-step cross-app tasks both work seamlessly.
-4. Watch the live step readout (`Step N of 30`) and inline result in the bar. High-consequence actions (payments, deletions, and credentials) pause for review. Press **Esc** or click **Stop** to interrupt immediately (or steer with your next message).
+2. Open **Commands → Controls** and choose **Auto**, **OpenAI Vision**, **Helium** or **Gemini**. Auto tries OpenAI first, then Helium, then Gemini. The line under **Autonomous tasks** explains what it can see. Choosing an unavailable engine shows its setup steps.
+3. Choose **Start assistant** or press **Ctrl + Space**. Check that the switch marked **Autonomous tasks** is on. If you saved Helium while Commands was off, wait for the login check, then turn on the switch if needed. The examples fill in the request field for editing and wait for **Run**.
+4. Type a request directly in **Controls** or the floating Agent Bar (up to 600 characters). You can also click **Listen** or hold **F8** to speak.
+5. Watch the live step readout (`Step N of 30`) and inline result in the bar. High-consequence actions (payments, deletions, and credentials) pause for review. Press **Esc** or click **Stop** to interrupt immediately (or steer with your next message).
 
 ## What happens during a task
 

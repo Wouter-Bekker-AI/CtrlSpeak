@@ -22,6 +22,7 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.15.23" date="2026-12-29"><description><p>See which engine can see your screen, find Autonomous tasks at a glance and save Helium before starting the assistant.</p></description></release>
     <release version="0.15.22" date="2026-12-29"><description><p>Keep protected windows out of screen observations and discard unused captures automatically.</p></description></release>
     <release version="0.15.21" date="2026-12-29"><description><p>Keep a sequence of clicks and keystrokes in the intended window, even when a dialog appears.</p></description></release>
     <release version="0.15.20" date="2026-12-29"><description><p>Cut multi-step desktop-agent latency by >2x with safe multi-action batching (OpenSky pre-batch stale-coordinate validation + mid-batch focus/cancel guards + live Agent Bar batch narration), speculative Turn-1 capture prefetch (-266ms cold-to-warm), multi-clause and locale-decimal (437,6/437.6) completion corroboration, read-only Administrator/UIPI window awareness with amber Agent Bar guidance, edge-snapped annotation arrowheads that never cover button text, and a Windows Guide Qt event-loop fix.</p></description></release>

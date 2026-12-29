@@ -4,6 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.23 — 2026-12-29
+
+- Reorganized Commands around a single request field, editable examples, keyboard-friendly navigation and a clearly labelled Autonomous tasks switch. Examples wait for Run.
+- Auto and explicit engine choices now show the relevant setup, sharing scope and model. Unavailable engines cannot inherit a different provider’s ready state.
+- Save a verified Helium sign-in even when Commands is off. No assistant access starts from saving the preference. CtrlSpeak checks the same CLI and login on startup.
+- Added focus and reduced-motion treatments for keyboard navigation, switches and page changes.
+
 ## 0.15.22 — 2026-12-29
 
 - Mask recognized vaults and security windows before OCR or image processing, including overlapping windows running as administrator. Pause when a protected field is focused or a mask is uncertain.

@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
 import pytest
-from PySide6.QtCore import QEvent, QMetaObject, Qt, QUrl, qInstallMessageHandler
+from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt, QUrl, qInstallMessageHandler
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -171,6 +171,55 @@ def test_commands_page_preserves_object_names_and_exposes_openai_model_and_hotke
         assert model_combo.property("currentIndex") == 0
         hotkey_combo = window.findChild(QQuickItem, "agentBarHotkeySelector")
         assert hotkey_combo.property("currentIndex") == 0
+
+        window.resize(900, 620)
+        window.show()
+        window.requestActivate()
+        QTest.qWait(70)
+        controls = window.contentItem()
+        tasks = visual_child(controls, "desktopTasks")
+        assert tasks.property("checked") and tasks.isEnabled()
+        assert 0 < tasks.mapToScene(QPointF()).y() < window.height() - tasks.height()
+        hotkey_combo.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.qWait(20)
+        assert hotkey_combo.mapToScene(QPointF()).y() + hotkey_combo.height() <= window.height()
+        tab = visual_child(controls, "agentTab0")
+        tab.forceActiveFocus(Qt.FocusReason.BacktabFocusReason)
+        QTest.qWait(20)
+        assert tab.mapToScene(QPointF()).y() >= 0
+        for key, index in ((Qt.Key_Right, 1), (Qt.Key_End, 3), (Qt.Key_Right, 0),
+                           (Qt.Key_Left, 3), (Qt.Key_Home, 0)):
+            QTest.keyClick(window, key)
+            assert commands_view.property("section") == index
+            assert visual_child(controls, f"agentTab{index}").hasActiveFocus()
+
+        # An example is an editable draft. It cannot run or replace a request.
+        example = visual_child(controls, "agentExample1")
+        example.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(window, Qt.Key_Space)
+        request = visual_child(controls, "assistantText")
+        assert request.hasActiveFocus()
+        assert request.property("text") == "Show me where to click to "
+        assert not visual_child(controls, "agentExample0").isEnabled()
+        assert visual_child(controls, "runAssistantText").isEnabled()
+
+        # Explicit Helium stays selected even if a stale Auto state still has a
+        # usable OpenAI key. Never offer an unrelated model or scope description.
+        bridge._publish(reducedMotion=True, effectiveTaskProvider="openai",
+                        commands={**bridge.state["commands"], "taskProvider": "helium",
+                                  "effectiveTaskProvider": "", "tasks": False})
+        QTest.qWait(20)
+        assert not model_combo.isVisible()
+        assert "Helium" in visual_child(controls, "agentScopeLabel").property("text")
+        assert not tasks.isEnabled() and not tasks.property("checked")
+        assert request.property("text") == "Show me where to click to "
+        bridge._publish(commands={**bridge.state["commands"], "phase": "result",
+                                  "message": "Task paused · More information needed",
+                                  "persistentCard": True, "awaitingReply": True})
+        QTest.qWait(20)
+        assert visual_child(controls, "openAgentBarButton").property("text") == "Open conversation"
+        assert visual_child(controls, "runAssistantText").property("text") == "Reply"
+        assert visual_child(controls, "agentStatusHeading").property("text") == "A question for you"
         assert not errors, errors
         window.hide()
     finally:

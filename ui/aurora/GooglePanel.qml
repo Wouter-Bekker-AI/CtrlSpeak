@@ -33,7 +33,7 @@ ColumnLayout {
     Label {
         Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
         text: !card.s.commandsSupported ? "Voice integrations require the Windows client. Local workflows are available here."
-            : !card.cmd.enabled ? "Start assistant or enable this session. Google features are optional."
+            : !card.cmd.enabled ? "Start assistant or Commands only to use Google AI. You can save Helium now."
             : "Assist, Find and Plan can use Google. Screen sharing needs its own permission under Controls."
     }
     GlassCard {
@@ -48,7 +48,7 @@ ColumnLayout {
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
-                text: "Decision 2 helps match commands. Autonomous tasks use Gemini 3.5 Flash-Lite when Helium is off. Each task step sends screen context and can incur charges."
+                text: "Decision 2 matches commands. Selecting Gemini for autonomous tasks sends screen context to Gemini 3.5 Flash-Lite and can incur API charges."
             }
             RowLayout {
                 visible: card.needsKey || card.online
@@ -157,7 +157,7 @@ ColumnLayout {
                     onClicked: card.backend.rescanGoogle()
                 }
                 GlassButton {
-                    text: "Sign in"; visible: !!card.s.googleReady; enabled: card.canSetup
+                    text: "Switch account"; visible: !!card.s.googleReady; enabled: card.canSetup
                     onClicked: card.backend.googleLogin(true)
                 }
                 GlassButton {
@@ -168,9 +168,9 @@ ColumnLayout {
                 Item { Layout.fillWidth: true }
                 GlassButton {
                     objectName: "enableHelium"
-                    text: card.s.heliumSaved ? "Disable Helium" : "Enable Helium"
+                    text: card.s.heliumSaved ? "Disable Helium" : card.cmd.enabled ? "Enable Helium" : "Save Helium"
                     primary: !!card.s.googleReady && !card.s.heliumSaved
-                    enabled: card.s.heliumSaved ? !card.cmd.busy : (card.active && !!card.s.googleReady && !card.s.googleBusy)
+                    enabled: card.s.heliumSaved ? !card.cmd.busy : (card.canSetup && !!card.s.googleReady)
                     onClicked: card.backend.enablePlanner(!card.s.heliumSaved)
                 }
             }

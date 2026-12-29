@@ -1,6 +1,7 @@
 pragma Singleton
 import QtQuick
 QtObject {
+    property bool reducedMotion: false
     readonly property color background: "#EDF0FC"
     readonly property color surface: "#F0F3FF"
     readonly property color card: "#F8FAFF"

@@ -109,6 +109,14 @@ def verify(step, profile, store):
             assert binary.read_bytes() == response.content
             assert (profile / "test-login").is_file()
             print("Install & sign in passed with a fixture download and simulated browser approval", flush=True)
+            assert not bridge.state["commands"]["enabled"]
+            assert field("enableHelium").property("text") == "Save Helium"
+            click("enableHelium")
+            assert bridge.state["heliumSaved"] and not bridge.state["commands"]["helium"]
+            assert not bridge.state["commands"]["enabled"]
+            click("enableHelium")
+            assert not bridge.state["heliumSaved"]
+            print("Signed-in Helium saved and disabled without starting Commands", flush=True)
         elif step == "restore":
             assert field("enableHelium").property("text") == "Disable Helium"
             assert not bridge.state["googleReady"]

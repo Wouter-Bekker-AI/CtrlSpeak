@@ -1124,23 +1124,33 @@ class AuroraBridge(QObject):
         commands = self.system.commands
         binary = self._planner_binary if enable else ""
         try:
-            if enable and not binary:
+            from utils.command_planner import executable
+            if commands.busy() or (enable and self._state["googleBusy"]):
+                raise Unavailable("Finish the current request or sign-in first.")
+            if enable and (not binary or not self._state["googleReady"] or binary != executable()):
                 raise Unavailable("Check your Google sign-in first.")
+            # Saving an already verified path while Commands is off grants no
+            # microphone, screen or input access. Startup rechecks the path and login.
             previous = commands.planner
-            if previous != binary:
-                commands.set_planner(binary)
+            active_path = binary if commands.enabled else ""
+            if previous != active_path:
+                commands.set_planner(active_path)
             try:
                 self._persist({"helium_cli_path": binary})
             except ValueError:
-                if previous != binary:
+                if previous != active_path:
                     commands.set_planner(previous)
                 self._publish(googleStatus="Could not save the Helium preference. Check access to settings and retry.")
                 return
             self._saved_planner = binary
             self._resume_planner = False
-            self._publish(heliumSaved=bool(binary),
-                          googleStatus="Helium is on and will reconnect when you start Assistant or Commands."
-                          if enable else "Helium is off. It will stay off after restart.")
+            if active_path:
+                status = "Helium is enabled. Choose Helium under Controls to use it for tasks."
+            elif enable:
+                status = "Helium saved. Start assistant or Commands to reconnect and use it."
+            else:
+                status = "Helium is off. It will stay off after restart."
+            self._publish(heliumSaved=bool(binary), googleStatus=status)
         except Unavailable as error:
             self._publish(googleStatus=str(error))
         finally:

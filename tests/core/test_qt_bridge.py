@@ -971,3 +971,29 @@ def test_default_auto_enable_arms_only_when_engine_ready_and_ctrl_space_arms_tas
         assert sysmod.commands.agent_bar_toggle_seq == 1
     finally:
         booted.close()
+
+
+def test_helium_can_be_saved_while_commands_are_off_without_arming(google, monkeypatch, qt_app):
+    from utils import command_planner as planner
+    b, _, _ = google
+    path = "installed/agy.exe"
+    calls = []
+    monkeypatch.setattr(planner, "executable", lambda: path)
+    monkeypatch.setattr(planner, "login", lambda binary, interactive: calls.append((binary, interactive)) or binary)
+    b.setCommands(False, False, False, "f8")
+    b.rescanGoogle()
+    b.googleLogin(False)
+    drain_until(lambda: b.state["googleReady"], qt_app)
+    b.enablePlanner(True)
+    config_paths.load_settings()
+    assert config_paths.settings["helium_cli_path"] == path
+    assert b.state["heliumSaved"] and not b.state["commands"]["helium"]
+    assert not any(b.state["commands"][k] for k in ("enabled", "actions", "read", "tasks", "handsFree"))
+    b.setCommands(True, False, False, "f8")
+    drain_until(lambda: not b.state["googleBusy"], qt_app)
+    assert b.state["commands"]["helium"] and calls == [(path, False)] * 2
+    b.setCommands(False, False, False, "f8")
+    b.enablePlanner(False)
+    path = "other/agy.exe"
+    b.enablePlanner(True)
+    assert not b.state["heliumSaved"] and not b.state["commands"]["enabled"]
