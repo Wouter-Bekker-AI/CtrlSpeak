@@ -14,7 +14,9 @@ PROTECTED = re.compile(
 # Only mask high-confidence credentials. A generic mention of an API key
 # (e.g. "Where can I set an API key?") must remain useful.
 _TOKEN = re.compile(
-    r"(?<![\w-])(?:sk-(?:proj-|svcacct-)?[\w-]{18,}|AIza[\w-]{30,}|"
+    r"\bhttps?://[^\s/@?#\"'<>]+@[^\s/\"'<>]+"
+    r"|[?&](?:access_token|refresh_token|id_token|token|sig|signature|auth|api[_-]?key)=[^&\s\"'<>]+"
+    r"|(?<![\w-])(?:sk-(?:proj-|svcacct-)?[\w-]{18,}|AIza[\w-]{30,}|"
     r"gh[pousr]_[\w]{26,}|github_pat_[\w]{24,}|"
     r"Bearer\s+[\w./+=-]{16,})(?![\w-])"
     r"|(?:password|passcode|api[_ -]?key|access[_ -]?token|client[_ -]?secret)"

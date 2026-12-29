@@ -275,6 +275,41 @@ def verify():
             click(panel.dock.rootObject(), "dockAskOnlyButton")
             assert not commands.ask_only and not field.property("text")
             print("Aurora Ask only blocked a real UIA tab target and cleared both drafts on exit", flush=True)
+            # A planner can request a single review even for an ordinary
+            # tab. Drive the actual transient card, including the press ticket.
+            turns.clear()
+            def reviewed_planner(key, body):
+                result = planner(key, body)
+                part = result["candidates"][0]["content"]["parts"][0]
+                reply = json.loads(part["text"])
+                reply["review"] = len(turns) == 1
+                part["text"] = json.dumps(reply)
+                return result
+
+            field.setProperty("text", "Task go to the Guide tab")
+            with patch("utils.screen_vision._generate", reviewed_planner), patch.object(
+                    command_desktop, "foreground", packaged):
+                click(window, "runAssistantText")
+                end = time.monotonic() + 8
+                while commands.busy() and commands.phase != "review" and time.monotonic() < end:
+                    refresh()
+                refresh()
+                assert commands.phase == "review" and panel.panel.isVisible(), commands.message
+                assert window.property("currentPage") == "Commands" and len(turns) == 1
+                ticket = commands.serial
+                assert not commands.approve(ticket - 1)
+                item = panel.panel.rootObject().findChild(QQuickItem, "approveStepButton")
+                assert item and item.isEnabled() and item.isVisible()
+                pos = item.mapToScene(QPointF(item.width()/2, item.height()/2)).toPoint()
+                QTest.mouseClick(panel.panel, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+                refresh()
+                assert not commands.approve(ticket)
+                done()
+            assert window.property("currentPage") == "Guide" and len(turns) == 2, turns
+            assert commands.task_detail == "Guide" and not panel.panel.isVisible(), commands.message
+            print("Aurora Allow once rejected a stale ticket and dispatched one reviewed tab change", flush=True)
+            window.setProperty("currentPage", "Commands")
+            QTest.qWait(180)
             click(window, "voiceFollowupSwitch")
             assert app.bridge.state["assistantVoiceFollowups"] and not commands.assistant.live
             commands.record_conversation(goal="Explain this", kind="question", reply="Which file?")

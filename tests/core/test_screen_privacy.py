@@ -193,3 +193,13 @@ def test_auto_cannot_switch_provider_mid_task_or_reuse_another_providers_history
     assert not commands.conversation.active()
     with pytest.raises(Unavailable, match="engine changed"):
         task_model.next_turn(commands, "Continue", [], SimpleNamespace(prompt={}, image=None), lambda: True)
+
+
+
+@pytest.mark.parametrize("value", [
+    "https://user:masked-example@example.com/link", "https://example.com/?access_token=masked-example",
+    "https://example.com/index?x=4&sig=masked-example", "https://example.com/?token=masked-example#link",
+])
+def test_credentials_in_urls_are_filtered_before_model_or_conversation(value):
+    assert "masked-example" not in screen_privacy.scrub(value)
+    assert screen_privacy.scrub("https://example.com/search?q=furniture") == "https://example.com/search?q=furniture"

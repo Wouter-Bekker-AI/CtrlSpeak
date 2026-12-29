@@ -6,7 +6,7 @@
 2. Open **Commands → Controls** and choose **Auto**, **OpenAI Vision**, **Helium** or **Gemini**. Auto tries OpenAI first, then Helium, then Gemini. The line under **Autonomous tasks** explains what it can see. Choosing an unavailable engine shows its setup steps.
 3. Choose **Start assistant** or press **Ctrl + Space**. Check that the switch marked **Autonomous tasks** is on. If you saved Helium while Commands was off, wait for the login check, then turn on the switch if needed. The examples fill in the request field for editing and wait for **Run**.
 4. Type a request directly in **Controls** or the floating Agent Bar (up to 600 characters). You can also click **Listen** or hold **F8** to speak.
-5. Watch the live step readout (`Step N of 30`) and inline result in the bar. High-consequence actions (payments, deletions, and credentials) pause for review. Press **Esc** or click **Stop** to interrupt immediately (or steer with your next message).
+5. Watch the live step readout (`Step N of 30`) and inline result in the bar. For a consequential action, check the app, destination and action on the [review card](DESKTOP_SECURITY.md). **Allow once** applies to the current step. Enter credentials yourself. Press **Esc** or click **Stop** to interrupt immediately (or steer with your next message).
 
 ## Ask about the screen without giving control
 

@@ -33,6 +33,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.26 | Interactive screen guides | Ask for a walkthrough, follow one numbered hint at a time and check the result on a fresh screen. |
 | 0.15.27 | Ask only for screen questions | Choose Ask only in the Agent Bar or Commands to discuss the current screen without handing over mouse or keyboard control. |
 | 0.15.28 | Pointers that stay with their targets | Screen hints now reflow for each display and clear when their target is no longer reliable. |
+| 0.15.29 | One clear review for consequential actions | See the proposed action and destination before approving one desktop step. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 

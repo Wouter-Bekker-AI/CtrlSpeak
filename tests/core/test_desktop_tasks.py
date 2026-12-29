@@ -81,8 +81,8 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(task_model.screen_vision, "_generate", model)
     monkeypatch.setattr(win, "dispatch", dispatch)
     monkeypatch.setattr(win, "protect", lambda *_: None)
-    def run():
-        assert cmd.run_text(GOAL)
+    def run(goal=GOAL):
+        assert cmd.run_text(goal)
         cmd.worker.join(3)
         assert not cmd.busy(), cmd.message
     live.run = run
@@ -362,7 +362,7 @@ def test_common_windows_shortcuts_parse_and_dispatch(rig, monkeypatch, shortcut,
     monkeypatch.setattr(desktop, "_send", lambda keys, valid: rig.actions.append(keys))
     rig.screens = [screen(1, "Search"), screen(2, "Copied")]
     rig.replies = [f"press {shortcut}", 'done "Copied"']
-    rig.run()
+    rig.run({"ctrl+x": "Task cut the selection", "ctrl+v": "Task paste the clipboard"}.get(shortcut, GOAL))
     assert rig.actions == [expected_vks]
     assert rig.cmd.task_detail == "Copied"
 
@@ -2237,3 +2237,104 @@ def test_annotation_does_not_verify_an_unobserved_desktop_change(monkeypatch, tm
     assert len(live.contexts) == 5
     assert "Could not verify the final action" in live.cmd.message
     assert live.cmd.conversation.reply_kind != "done"
+
+
+@pytest.mark.parametrize("label, parent, automation, help_text", [
+    ("Send", "", "", ""), ("ＯＫ", "Delete account", "", ""),
+    ("Confirm", "Transfer funds", "", ""), ("", "", "grantAccessButton", ""),
+    ("", "", "sendMessage", ""), ("", "", "", "Publish changes"),
+    ("Sign\u200bout", "", "", ""), ("Overwrite", "", "", ""),
+])
+def test_sensitive_labels_are_consistent_across_screen_and_model_paths(label, parent, automation, help_text):
+    hit = Hit(TARGET, "button", label, (5, 10, 40, 20), "button", parent=parent,
+              automation=automation, help=help_text)
+    assert hit.needs_review
+    cmd = tasks.parse_action(answer("click #1"), screen(1, "Search"))
+    assert tasks.review_needed(cmd, "Show me the next screen", hit, None, autonomous=True)
+
+
+def _await_permission(cmd):
+    import time
+    end = time.monotonic() + 2
+    while cmd.phase != "review" and cmd.busy() and time.monotonic() < end:
+        time.sleep(.01)
+    assert cmd.phase == "review", cmd.message
+    assert cmd.snapshot()["runningTask"]
+
+
+@pytest.mark.parametrize("action,focus,caption", [
+    ("press ctrl+enter", ("entry", "edit"), "Ctrl + Enter"),
+    ("press alt+s", ("entry", "edit"), "Alt + S"),
+    ("press enter", ("1", "button"), "Send message"),
+    ("press space", ("another", "button"), "Space"),
+    ("press del", ("file", "listitem"), "Delete"),
+    ("press ctrl+v", ("field", "edit"), "Ctrl + V"),
+])
+def test_reviewed_input_cannot_follow_focus_or_reuse_approval(monkeypatch, tmp_path, action, focus, caption):
+    view = _desktop_view(1, label="Send message")
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view], replies=[answer(action)])
+    monkeypatch.setattr(desk, "focused", lambda target: focus)
+    monkeypatch.setattr(desktop, "_send", lambda *args: live.actions.append("sent"))
+    cmd = live.cmd
+    assert cmd.run_text("Find the next tab")
+    _await_permission(cmd)
+    number = cmd.serial
+    assert not live.actions and caption in cmd.message and "Chrome" in cmd.message
+    assert not cmd.approve(number - 1)
+    monkeypatch.setattr(desk, "focused", lambda target: ("next", "edit"))
+    assert cmd.approve(number) and not cmd.approve(number)
+    cmd.worker.join(2)
+    assert not cmd.busy() and not live.actions
+    assert "no longer active" in cmd.message
+
+
+def test_point_probe_keeps_parent_and_blocks_password(monkeypatch):
+    view = SimpleNamespace(window_bounds={})
+    owner = (112, 13, "app", "window")
+    rows = [dict(role="button", id="ok", name="OK", rect=[0, 0, 80, 50]),
+            dict(role="window", id="win", name="Delete all items")]
+    monkeypatch.setattr(win, "probe_point", lambda *_: rows)
+    assert tasks._live_risk_at(view, (20, 12), owner).identity == "ok"
+    rows[-1]["name"] = "Text size"
+    assert tasks._live_risk_at(view, (20, 12), owner) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(win, "probe_point", lambda *_: (_ for _ in ()).throw(win.ProtectedField("protected")))
+        with pytest.raises(win.ProtectedField):
+            tasks._live_risk_at(view, (20, 12), owner)
+
+
+def test_batch_rechecks_focused_button_before_sending_enter(monkeypatch, tmp_path):
+    view = _desktop_view(1, label="Send now")
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view, _desktop_view(2, "blue")],
+                       replies=[dict(answer("press tab"), steps=["press enter"]),
+                                answer('reply "I stopped at the button"')])
+    monkeypatch.setattr(win, "_wait_free", lambda valid: True)
+    monkeypatch.setattr(desk, "focused", lambda _target: ("1", "button") if live.actions else ("entry", "edit"))
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: live.actions.append(keys))
+    live.run("Show me what comes next")
+    assert live.actions == [(9,)]
+    assert len(live.contexts) == 2 and "skipped" in str(live.contexts[-1]["previous_steps"])
+
+
+@pytest.mark.parametrize("first", ("press tab", "malformed instruction"))
+def test_sensitive_step_never_sends_prior_input_or_retries_with_payload(monkeypatch, tmp_path, first):
+    fake = "api_key=synthetic-placeholder"
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1)],
+                       replies=[dict(answer(first), steps=[f'type "{fake}"'])])
+    monkeypatch.setattr(desktop, "_send", lambda *args: live.actions.append("input"))
+    live.run("Fill in this form")
+    assert not live.actions and len(live.contexts) == 1
+    assert fake not in str(live.cmd.snapshot())
+    assert "Sensitive content blocked" in live.cmd.message
+
+
+def test_terminal_preview_has_a_limit_and_redaction():
+    target = desktop.Target(22, 33, 44, "WindowsTerminal.exe")
+    cmd = tasks.parse_action(answer('type "example"'), screen(1, image=Image.new("RGB", (60, 40))))
+    assert tasks.permissions.environment_review(cmd, target)
+    assert '"example"' in tasks.permissions.review_text(cmd, None, target)
+    cmd = tasks.parse_action(answer('type "' + "a"*101 + '"'), screen(1, image=Image.new("RGB", (60, 40))))
+    with pytest.raises(Unavailable, match="too long to review"):
+        tasks.permissions.review_text(cmd, None, target)
+    with pytest.raises(tasks.permissions.SensitiveInstruction):
+        tasks.parse_action(answer('open "https://fake:demo@example.com/test"'), screen(1, image=Image.new("RGB", (60, 40))))

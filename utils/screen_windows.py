@@ -239,6 +239,8 @@ def probe_point(window, point):
             timeout=2.0,
             retry_eof=True,
         )
+        if reply.get("code") == 2:
+            raise ProtectedField("Leave the protected field and try again.")
         if reply.get("ok"):
             return reply.get("data") or []
     except (ValueError, OSError, KeyError, TypeError, EOFError, subprocess.SubprocessError):

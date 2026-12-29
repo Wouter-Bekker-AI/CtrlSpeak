@@ -9,6 +9,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from utils import task_permissions as permissions
 from utils.guide_session import MAX_GUIDE_STEPS, resolve_hint
 from utils import annotations as ann, command_desktop, desktop_windows, screen_vision, screen_windows as win, task_batch, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
@@ -25,15 +26,6 @@ MAX_NOTE_CHARS = 400
 RISK = re.compile(r"\b(send|post|share|commit|submit|upload|download|remove|delete|erase|pay|buy|"
                   r"publish|order|book|email|approve|cancel|log ?in|sign ?in|sign ?out|install|"
                   r"allow|accept|save|close|discard|run|apply|reset|transfer|subscribe)\b", re.I)
-# High-consequence risk gate for autonomous Skydive mode: pause ONLY on
-# payments/purchases, deletions/destructive actions, and credentials/logins.
-AUTONOMOUS_RISK = re.compile(
-    r"\b(pay|buy|purchase|checkout|place order|billing|credit card|cvv|wire transfer|"
-    r"paid subscription|start subscription|subscribe (?:now|to (?:pro|plus|premium|plan))|"
-    r"delete|erase|remove permanently|empty recycle|format|uninstall|destroy|wipe|purge|"
-    r"password|passcode|2fa|two[- ]factor|otp|secret key|api key|credential|sign ?in|log ?in)\b",
-    re.I,
-)
 SEARCH = re.compile(r"\b(search|find|look up|filter|lookup)\b", re.I)
 CLIPBOARD_KEYS = frozenset({("control", "c"), ("control", "x")})
 RECOVERABLE_ERRORS = (
@@ -53,7 +45,7 @@ _REPLY_LINE = re.compile(r'^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?reply\s*:?\s*(".*"
 _FAST_LOCAL_APPS = frozenset({"notepad", "calculator", "file explorer", "settings", "paint"})
 
 
-class _BatchStepAbort(Exception):
+class _BatchStepAbort(Unavailable):
     """Stop remaining steps in a multi-action batch without retrying."""
 
 
@@ -91,7 +83,24 @@ def _risk_at(view, point):
             continue
         left, top, width, height = hit.rect
         if (left <= x < left + width and top <= y < top + height
-                and AUTONOMOUS_RISK.search(" ".join((hit.name, hit.help, hit.automation)))):
+                and permissions.sensitive_control(hit)):
+            return hit
+    return None
+
+
+def _live_risk_at(view, point, owner):
+    """A different monitor or a newly revealed control can be missing from the original UIA list."""
+    if not owner or getattr(view, "window_bounds", None) is None:
+        return None
+    target = command_desktop.Target(owner[0], owner[1], 0, owner[2])
+    rows = win.probe_point(target, point) or ()
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or not row.get("role") or not row.get("id"):
+            continue
+        hit = Hit(target, str(row["role"]), str(row.get("name") or ""), tuple(row.get("rect") or ()),
+                  str(row["id"]), automation=str(row.get("automation") or ""), help=str(row.get("help") or ""),
+                  parent=" / ".join(str(r.get("name") or "") for r in rows[index+1:index+4] if isinstance(r, dict)))
+        if permissions.sensitive_control(hit):
             return hit
     return None
 
@@ -107,6 +116,7 @@ def requested(text):
 def parse_action(answer, view):
     image_size = view.prompt.get("image_size") or (None, None)
     line = answer["action"]
+    permissions.reject_sensitive_lines((line,))
     if not line.isprintable() or len(line) > 2200:
         raise Unavailable("Expected one action. Task stopped.")
     cleaned = line.translate(_SMART_QUOTES).strip()
@@ -128,7 +138,9 @@ def parse_action(answer, view):
         text = _unquote(reply_match.group(1)).strip()
         if not text or len(text) > 1200:
             raise Unavailable("Reply text is missing or too long (max 1200 characters).")
-        return Command("reply", {"text": text}, cleaned)
+        cmd = Command("reply", {"text": text}, cleaned)
+        permissions.reject_sensitive_text(cmd)
+        return cmd
     space = NORM1000 if image_size[0] else PIXELS
     parsed = parse_all(line, elements=view.table, width=image_size[0], height=image_size[1], space=space)
     cmd = parsed[0] if len(parsed) == 1 else None
@@ -138,6 +150,7 @@ def parse_action(answer, view):
     } | ann.FREEFALL_DRAW_VERBS
     if not isinstance(cmd, Command) or cmd.verb not in allowed:
         raise Unavailable("No usable action on this screen. Task stopped.")
+    permissions.reject_sensitive_text(cmd)
     if cmd.verb == "note":
         note_text = str(cmd.args.get("text") or "").strip()
         if not note_text or len(note_text) > MAX_NOTE_CHARS:
@@ -158,21 +171,26 @@ def contains_words(goal, value):
 def review_needed(cmd, goal, hit, previous, *, autonomous=False):
     if cmd.verb == "move":
         return False
+    if permissions.sensitive_control(hit) or permissions.shortcut_review(cmd, goal):
+        return True
+    if cmd.verb in ("type", "el_type"):
+        # Pasting a URL into an address bar is also a navigation path.
+        text = cmd.args["text"].strip()
+        if re.fullmatch(r"(?:[a-z][a-z0-9+.-]*://|www\.)\S+", text, re.I):
+            return review_needed(Command("open", {"text": text}, "open"), goal, None, previous)
     if autonomous:
-        if hit and hit.role != "tabitem":
-            meta = " ".join((hit.name, hit.help, hit.automation))
-            if AUTONOMOUS_RISK.search(meta):
+        if cmd.verb == "open":
+            name = cmd.args["text"]
+            if permissions.environment_review(cmd, None):
                 return True
-        if cmd.verb == "press":
-            combo = tuple(str(k).strip().lower() for k in cmd.args["keys"])
-            mods = set(combo[:-1])
-            primary = combo[-1] if combo else ""
-            if mods == {"option"} and primary == "f4":
-                return not bool(re.search(r"\b(close|quit|exit)\b", goal, re.I))
-            if primary == "forwarddelete":
-                return ("shift" in mods) or bool(AUTONOMOUS_RISK.search(goal))
+            if desk.link(name):
+                return review_needed(cmd, goal, None, previous)
         if cmd.verb in ("type", "el_type"):
-            return bool(AUTONOMOUS_RISK.search(cmd.args.get("text", "")))
+            # Credential-like instructions are sensitive even as plain text.
+            return bool(re.search(r"\b(password|passcode|2fa|otp|secret key|api key|credential)\b",
+                                  cmd.args.get("text", ""), re.I))
+        if hit and hit.role == "region" and permissions.consequential(goal) and not SEARCH.search(goal):
+            return True
         return False
     if hit and (hit.needs_review or RISK.search(hit.name) or hit.anonymous):
         return True
@@ -464,12 +482,31 @@ class Runner:
             and view.scope in ("desktop", "zoom")
         )
         hit = self.target(view, cmd, allow_lively=allow_lively, after_hover=after_hover)
-        risk = _risk_at(view, hit.center) if hit and hit.role == "region" else None
-        if (answer["review"] or review_needed(cmd, self.goal, risk or hit, self.last_field, autonomous=self.autonomous)):
-            detail = ("Type text" if cmd.verb in ("type", "el_type") else cmd.raw) + (" · " + hit.caption if hit else "")
-            if len(detail) > 220:
-                raise Unavailable("Review text too long. Try a shorter task.")
-            self.review(detail, hit)
+        contact = self._contact
+        visual = hit is not None and hit.role == "region"
+        sampled_risk = _live_risk_at(view, hit.center, contact) if visual else None
+        risk = sampled_risk or (_risk_at(view, hit.center) if visual else None)
+        if cmd.verb == "drag":
+            drop = view.pixel(cmd.args["x2"], cmd.args["y2"])
+            drop_owner = win.window_at(drop) if view.scope in ("desktop", "zoom") else None
+            risk = risk or _risk_at(view, drop) or _live_risk_at(view, drop, drop_owner)
+        keyboard = cmd.verb in ("type", "press")
+        focus = desk.focused(view.target) if keyboard else None
+        focused_hit = next((item for item in view.hits.values()
+                            if focus and (item.identity, item.role) == focus), None)
+        dynamic_review = permissions.environment_review(cmd, view.target, focus, focused_hit)
+        if (answer["review"] or dynamic_review or
+                review_needed(cmd, self.goal, risk or hit, self.last_field, autonomous=self.autonomous)):
+            if answer.get("steps"):
+                raise _BatchStepAbort("A newly focused control needs a separate, reviewed action.")
+            display_hit = risk or hit or focused_hit
+            display_target = (command_desktop.Target(contact[0], contact[1], 0, contact[2])
+                              if contact else view.target)
+            detail = permissions.review_text(cmd, display_hit, display_target)
+            self.review(detail, hit or focused_hit)
+            if keyboard and (not desk.same(self.c.desktop.foreground(), view.target)
+                             or desk.focused(view.target) != focus):
+                raise Unavailable("The approved input destination is no longer active.")
             if hit and hit.role == "region":
                 # The user may have spent seconds reading the review. Bind
                 # approval to the same control, pixels and native window.
@@ -492,7 +529,6 @@ class Runner:
         if cmd.verb == "type":
             # A click can enter a password field within the same window.
             # Query UIA after the focus transition, before sending any text.
-            desk.focused(view.target)
             return desk.type_focused(cmd.args["text"], self._keyboard_guard(view.target), self.arrived)
         if not allow_cross_window:
             win.protect(view.target)
@@ -508,7 +544,6 @@ class Runner:
             keys = desk.resolve_keys(combo)
             if not keys:
                 raise Unavailable("Unsupported shortcut. Task stopped.")
-            focus = desk.focused(view.target)
             if not self.autonomous or previous:
                 if previous and previous != focus and focus[1] not in ("edit", "combobox", "document"):
                     raise Unavailable("The input field changed. Task stopped.")
@@ -568,6 +603,9 @@ class Runner:
                     if (not owner or not self._contact or owner[:2] != self._contact[:2]
                             or desk.BLOCKED.search(owner[2]) or desk.BLOCKED.search(owner[3])):
                         raise win.StaleTarget("The target window changed before the click.")
+                    live_risk = _live_risk_at(view, dest, owner)
+                    if live_risk != sampled_risk:
+                        raise win.StaleTarget("The control changed under the pointer.")
                     self.arrived(dest)
                 return win.click_point(hit.center, self.valid, arrived, gesture)
             return win.dispatch(hit, self.valid, self.arrived, gesture)
@@ -728,15 +766,25 @@ class Runner:
             args = cmd.args
             if cmd.verb == "open" and index < len(commands)-1 and desk.link(args["text"]):
                 raise Unavailable("Inspect the browser after opening an address before sending more input.")
+            if permissions.environment_review(cmd, view.target):
+                raise Unavailable("This action requires a single reviewed step.")
+            if permissions.activation(cmd) and any(h.focused and permissions.sensitive_control(h)
+                                                   for h in view.hits.values()):
+                raise Unavailable("The focused control requires a single reviewed step.")
             if cmd.verb == "drag":
-                view.pixel(args["x2"], args["y2"])
+                drop = view.pixel(args["x2"], args["y2"])
+                if _risk_at(view, drop) or (getattr(view, "window_bounds", None) is not None
+                                            and _live_risk_at(view, drop, win.window_at(drop))):
+                    raise Unavailable("The drop target requires a single reviewed step.")
                 point = view.pixel(args["x1"], args["y1"])
             elif cmd.verb in ("click", "double", "move") or (
                     cmd.verb == "scroll" and (args["x"] or args["y"])):
                 point = view.pixel(args["x"], args["y"])
             else:
                 continue
-            if cmd.verb in ("click", "double", "drag") and _risk_at(view, point):
+            if cmd.verb in ("click", "double", "drag") and (
+                    _risk_at(view, point) or (getattr(view, "window_bounds", None) is not None
+                                              and _live_risk_at(view, point, win.window_at(point)))):
                 raise Unavailable("This control requires a single reviewed step.")
 
     def _run_batch(self, current, batch_cmds, answer):
@@ -900,6 +948,7 @@ class Runner:
                 answer = task_model.next_turn(self.c, self.goal, self.history, current, self.valid)
             raw_steps = list(answer.get("steps") or ())
             raw_lines = [answer["action"], *raw_steps]
+            permissions.reject_sensitive_lines(raw_lines)
             try:
                 batch_cmds = task_batch.validate_batch(
                     raw_lines,
@@ -915,6 +964,8 @@ class Runner:
                     draw_verbs=ann.FREEFALL_DRAW_VERBS,
                 )
                 self._check_batch_targets(current, batch_cmds)
+            except permissions.SensitiveInstruction:
+                raise
             except Unavailable as exc:
                 msg = str(exc).casefold()
                 if (not self.autonomous or self.recoveries >= 3 or not self.valid()

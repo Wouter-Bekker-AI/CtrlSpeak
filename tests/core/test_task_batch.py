@@ -46,7 +46,6 @@ def _validate(lines, *, goal="Search for weather in Chrome", autonomous=True, an
 
 @pytest.mark.parametrize("lines", [
     ["click 300 400", 'type "hello world"', "press enter"],
-    ["press ctrl+l", 'type "https://example.com"', "press enter"],
     ['open "Notepad"', 'type "437.6"', "press ctrl+s"],
     ["move 500 500", "wait 300", "click 500 500"],
     ["click 200 300", "press ctrl+a", "press ctrl+c"],
@@ -58,7 +57,18 @@ def test_safe_multi_action_batches_are_accepted(lines):
     assert len(cmds) == len(lines)
 
 
+def test_pasted_navigation_authority_comes_from_user_not_model():
+    lines = ["press ctrl+l", 'type "https://example.com"', "press enter"]
+    assert len(_validate(lines, goal="Go to https://example.com")) == 3
+    with pytest.raises(Unavailable, match="review"):
+        _validate(lines, goal="Find the weather")
+
+
 @pytest.mark.parametrize("lines,expected_err", [
+    (["press ctrl+enter", "press tab"], "requires review"),
+    (["press alt+s", "press tab"], "requires review"),
+    (["press ctrl+v", "press enter"], "requires review"),
+    (["press ctrl+x", "press tab"], "requires review"),
     (["press enter", "click 200 200"], "pre-batch coordinates"),
     (["press ctrl+tab", "press #1"], "pre-batch coordinates"),
     (['type "filter"', "move 300 200"], "pre-batch coordinates"),

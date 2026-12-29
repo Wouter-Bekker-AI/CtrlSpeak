@@ -4,6 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.29 — 2026-12-29
+
+- A new Aurora review card shows the destination app, action and remaining time. Allow once approves one step. Esc cancels.
+- Local checks cover sensitive controls, outgoing messages, permission prompts, terminal input and unexpected clipboard shortcuts. New focus or an unsafe step stops a batch.
+- Passwords, common token formats and secret-bearing links receive stronger filtering before planner retries. A protected Windows control blocks the pointer probe.
+- Use Ask only or Guide for unfamiliar content. See the desktop security guide for what stays visible to a planner and what needs manual review.
+
 ## 0.15.28 — 2026-12-29
 
 - Measure labels at the monitor’s actual scale, separate crowded instructions and move the Agent Bar out of the way when space allows.

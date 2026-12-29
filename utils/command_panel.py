@@ -956,6 +956,7 @@ class CommandPanel:
             window.setGeometry(screen.geometry())
             window.rootObject().setProperty("points", group)
             window.show()
+            _ensure_click_through(window)
 
     def _annotations(self, items):
         groups = project_annotations_to_screens(items or [], QGuiApplication.screens())
@@ -1058,6 +1059,7 @@ class CommandPanel:
             if info.get("assistant") and info.get("rect") and info["phase"] == "result":
                 self.outline.setGeometry(display_bounds(info["rect"]).adjusted(-5, -5, 5, 5))
                 self.outline.show()
+                _ensure_click_through(self.outline)
                 self.panel.hide()
                 return
             self.panel.hide()
@@ -1071,7 +1073,7 @@ class CommandPanel:
         multi = len(info.get("steps", [])) > 1
         w, h = min(430, area.width()), (245 if multi else 188) if review else 166
         if info.get("runningTask") and review:
-            h = 264
+            h = 284 if len(info.get("message", "")) > 120 else 248
         if info.get("choices"):
             review = True
             h = 144 + 47 * len(info["choices"])
@@ -1082,6 +1084,7 @@ class CommandPanel:
         self.panel.rootObject().setProperty("info", info)
         self.panel.setGeometry(x, y, w, h)
         self.panel.show()
+        _exclude_from_capture(self.panel)
         origin = self.screen.geometry().topLeft()
         scale = self.screen.devicePixelRatio()
         self.commands.panel = (origin.x() + round((x - origin.x()) * scale), origin.y() + round((y - origin.y()) * scale),
@@ -1089,6 +1092,7 @@ class CommandPanel:
         if rect.isValid():
             self.outline.setGeometry(rect.adjusted(-5, -5, 5, 5))
             self.outline.show()
+            _ensure_click_through(self.outline)
         else:
             self.outline.hide()
 

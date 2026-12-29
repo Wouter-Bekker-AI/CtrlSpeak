@@ -311,9 +311,11 @@ internal static class ScreenReader {
             var node = AutomationElement.FromPoint(new Point(x, y));
             var walker = TreeWalker.ControlViewWalker;
             for (int i = 0; i < 8 && node != null; i++) {
+                // A protected leaf must not fall through to an ordinary ancestor.
+                var cur = node.Current;
+                if (cur.IsPassword) return null;
                 if (SameWindow(node, root, pid)) {
-                    var cur = node.Current;
-                    if (!cur.IsPassword && cur.IsEnabled && !cur.IsOffscreen) {
+                    if (cur.IsEnabled && !cur.IsOffscreen) {
                         var r = cur.BoundingRectangle;
                         var runtime = node.GetRuntimeId();
                         if (!r.IsEmpty && runtime != null) {
@@ -377,7 +379,7 @@ internal static class ScreenReader {
         }
         if (op == "probe") {
             data = ProbePoint(root, pid, px, py);
-            return 0;
+            return data == null ? 2 : 0;
         }
         ResetState(req);
         if (op == "activate") {

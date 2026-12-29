@@ -631,6 +631,20 @@ def main() -> int:
                 dry.refresh()
                 QTest.qWait(60)
                 assert not dry.annotations
+                fixture.update(phase="review", visible=True, title="Review task step",
+                               message="Click · Send message  ·  Mail", runningTask=True,
+                               seconds=23, number=71, rect=None, choices=[], steps=[])
+                dry.refresh()
+                QTest.qWait(220)
+                assert dry.panel.isVisible()
+                approve_step = dry.panel.rootObject().findChild(QQuickItem, "approveStepButton")
+                assert approve_step and approve_step.property("text") == "Allow once"
+                if output:
+                    assert dry.panel.grabWindow().save(str(output / "assistant-review.png"))
+                    screenshot_names.append("assistant-review.png")
+                fixture.update(seconds=0)
+                dry.refresh()
+                assert not approve_step.isEnabled()
             finally:
                 dry.dispose()
             from utils.qt_gui import QtTrayFlyout

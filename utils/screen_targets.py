@@ -8,6 +8,7 @@ import re
 import unicodedata
 
 from utils.command_intents import Unavailable, normalized
+from utils.task_permissions import sensitive_control
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,7 @@ class Hit:
 
     @property
     def needs_review(self):
-        return (self.suggestion or self.source == "Gemini" or (self.role != "tabitem" and
+        return (self.suggestion or self.source == "Gemini" or sensitive_control(self) or (self.role != "tabitem" and
                 bool(_SENSITIVE.search(" ".join((self.name, self.help, self.automation))))))
 
 
