@@ -12,8 +12,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          run-id: 52445775926
-          name: ctrlspeak-views-0.15.31-to-0.15.32
+          run-id: 52452029883
+          name: ctrlspeak-views-0.15.19-to-0.15.36
           github-token: ${{ github.token }}
           path: isolated-views
       - name: Validate and display only the five isolated application views
