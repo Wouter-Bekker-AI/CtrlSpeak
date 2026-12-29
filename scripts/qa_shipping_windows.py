@@ -196,6 +196,26 @@ def verify_controls(pid):
     u.GetForegroundWindow.restype=w.HWND
     capture=Path('qa-views')
     capture.mkdir()
+    def scroll_to(label, direction):
+        # At the hosted runner's 976x640 client size several settings are below the fold.
+        for step in range(10):
+            assert in_sandbox(pid) and owner(main)==pid and u.GetForegroundWindow()==main
+            rows=json.loads(subprocess.check_output([str(native),str(main),str(pid),'scan'],timeout=12).decode('utf-8-sig'))
+            rect=w.RECT()
+            assert u.GetWindowRect(w.HWND(main),c.byref(rect))
+            for row in rows:
+                x,y,ww,hh=row['rect']
+                if row['name']==label and y>rect.top+45 and y+hh<rect.bottom-15:
+                    print('Scrolled to', label, 'after',step,'wheel inputs')
+                    return
+            x,y=rect.right-60,rect.bottom-135
+            assert u.GetAncestor(u.WindowFromPoint(w.POINT(x,y)),2)==main
+            assert u.SetCursorPos(x,y)
+            time.sleep(.1)
+            assert u.GetAncestor(u.WindowFromPoint(w.POINT(x,y)),2)==main and in_sandbox(pid)
+            u.mouse_event(0x0800,0,0,direction*480,0)
+            time.sleep(.45)
+        raise AssertionError('Did not find '+label)
     def inspect(page, expected):
         time.sleep(.65)
         assert in_sandbox(pid) and owner(main)==pid and u.GetForegroundWindow()==main
@@ -212,8 +232,14 @@ def verify_controls(pid):
         print('Captured isolated window', page, image.size)
     click('Commands')
     inspect('controls', ['Controls','Google AI','Workflows','Activity','Start assistant'])
+    scroll_to('Ready on startup',-1)
+    inspect('startup',['Ready on startup'])
+    scroll_to('Google AI',1)
     click('Google AI')
-    inspect('google',['Controls','Google AI','Workflows','Activity','Rescan'])
+    inspect('google',['Controls','Google AI','Workflows','Activity'])
+    scroll_to('Rescan',-1)
+    inspect('setup',['Rescan'])
+    scroll_to('Activity',1)
     click('Activity')
     inspect('activity',['Controls','Google AI','Workflows','Activity'])
     click('Controls')
