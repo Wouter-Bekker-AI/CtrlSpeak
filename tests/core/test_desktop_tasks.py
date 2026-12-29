@@ -2223,3 +2223,17 @@ def test_ask_only_interruption_does_not_convert_to_a_paused_task(monkeypatch, tm
     assert c.ask_only and not c.conversation_context()
     assert "Late answer" not in str(c.conversation_card())
     assert not c.snapshot()["pausedTask"] and c.set_ask_only(False)
+
+
+
+def test_annotation_does_not_verify_an_unobserved_desktop_change(monkeypatch, tmp_path):
+    screen = _desktop_view(1, label="Unchanged")
+    final = dict(answer('done "Item archived"'), annotations=[dict(kind="box", element=1, text="Archive")])
+    live = _openai_rig(monkeypatch, tmp_path, screens=[screen], replies=[
+        answer('press ctrl+f'), final, final, final, final])
+    monkeypatch.setattr(tasks.command_desktop, "_send", lambda keys, valid: None)
+    monkeypatch.setattr(win, "_wait_free", lambda valid, timeout=.25: True)
+    live.run("Find archive in this window")
+    assert len(live.contexts) == 5
+    assert "Could not verify the final action" in live.cmd.message
+    assert live.cmd.conversation.reply_kind != "done"

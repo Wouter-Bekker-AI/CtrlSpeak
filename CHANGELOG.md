@@ -4,6 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.28 — 2026-12-29
+
+- Measure labels at the monitor’s actual scale, separate crowded instructions and move the Agent Bar out of the way when space allows.
+- Reject missing controls and coordinates outside your monitors. Keep arrows with their targets at a monitor seam.
+- Retire stale pointers after window changes, scrolling or typing. The guide keeps its text and refreshes when you ask.
+- Use window geometry for the periodic check, without new screenshots or model requests. A mark cannot count as evidence that another action worked.
+
 ## 0.15.27 — 2026-12-29
 
 - Ask a follow-up by voice or text. Each question uses one fresh screen observation with the selected engine and can consume provider quota.

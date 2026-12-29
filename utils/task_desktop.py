@@ -933,7 +933,8 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
             prompt["local_ocr"] = [" ".join(w["text"] for w in line)[:128] for line in text[:36]]
         except Unavailable:
             pass
-    return View(target, box, table, hits, prompt, image, tuple(apps))
+    return View(target, box, table, hits, prompt, image, tuple(apps),
+                window_bounds={(target.hwnd, target.pid): box})
 
 
 def _app_exe(app, table=APP_PATHS):

@@ -185,7 +185,7 @@ def verify():
                 assert context["guide"]["mode"] == "show_only"
                 row = next(r for r in context["current_screen"]["controls"]
                            if r["label"] == "Guide" and r["role"] == "tabitem")
-                if hints:
+                if context["guide"]["next_step"] > 1:
                     assert context["guide"]["user_clicked_highlight"]
                     assert row.get("selected_or_on") is not False
                     action = 'done "Guide"'
@@ -210,6 +210,24 @@ def verify():
                 done()
                 assert window.property("currentPage") == "Commands" and len(hints) == 1
                 assert commands.guide and commands.annotations, commands.message
+                assert commands._anchors and panel.annotations
+                # A real Win32 resize should dismiss a stale pointer without
+                # submitting a new request. Refresh only on explicit Check.
+                original_size = window.size()
+                window.resize(original_size.width() - 55, original_size.height() - 22)
+                QTest.qWait(350)
+                refresh()
+                assert window.size() != original_size and not commands.annotations and len(hints) == 1
+                assert commands.guide and "Check screen" in commands.guide.notice
+                window.resize(original_size)
+                QTest.qWait(200)
+                click(panel.dock.rootObject(), "dockGuideCheckButton")
+                done()
+                assert len(hints) == 2 and commands.annotations and commands.guide.cursor == 0
+                QTest.qWait(340)
+                refresh()
+                assert commands.annotations, "A stationary target must stay visible under the overlay"
+                print("Aurora dropped stale marks after a native resize and refreshed only on Check", flush=True)
                 x, y, width, height = commands.annotations[0]["rect"]
                 nav = next(item for item in visible_items(window.contentItem())
                            if item.property("text") == "Guide" and hasattr(item, "clicked"))
@@ -218,11 +236,11 @@ def verify():
                 QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
                 QTest.qWait(180)
                 refresh()
-                assert window.property("currentPage") == "Guide" and len(hints) == 1
+                assert window.property("currentPage") == "Guide" and len(hints) == 2
                 assert not commands.annotations and commands.guide.touched
                 click(panel.dock.rootObject(), "dockGuideNextButton")
                 done()
-                assert commands.guide.complete and len(hints) == 2, commands.message
+                assert commands.guide.complete and len(hints) == 3, commands.message
                 click(panel.dock.rootObject(), "dockGuideEndButton")
                 assert not commands.guide and not commands.annotations
             print("Aurora guide waited for user input and verified fresh UIA state on Next", flush=True)

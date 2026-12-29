@@ -210,16 +210,12 @@ Item {
             readonly property string labelText: modelData && modelData.text ? String(modelData.text).trim() : ""
             readonly property var lr: modelData && modelData.labelRect && modelData.labelRect.length === 4 ? modelData.labelRect : null
             readonly property var tokens: root.colorTokens(modelData ? modelData.color : "aurora")
-            readonly property real pillW: lr ? Math.min(300, Math.max(lr[2], Math.ceil(labelMetrics.advanceWidth) + 34)) : 0
-            readonly property real pillH: lr ? Math.max(lr[3], Math.min(112, Math.ceil(pillLabel.implicitHeight) + 16)) : 0
-
-            TextMetrics {
-                id: labelMetrics
-                font.family: Theme.fontFamily
-                font.pixelSize: 13
-                font.weight: Font.DemiBold
-                text: labelText
-            }
+            // Geometry and connector endpoints are measured in logical pixels
+            // together. Independently resizing a label here would cover targets.
+            readonly property real pillW: lr ? lr[2] : 0
+            readonly property real pillH: lr ? lr[3] : 0
+            Accessible.role: Accessible.StaticText
+            Accessible.name: labelText
 
             objectName: "annotationCallout-" + index
             visible: labelText.length > 0 && lr !== null
@@ -288,7 +284,7 @@ Item {
                     text: labelText
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    maximumLineCount: 4
+                    maximumLineCount: 6
                     elide: Text.ElideRight
                     font.family: Theme.fontFamily
                     font.pixelSize: 13

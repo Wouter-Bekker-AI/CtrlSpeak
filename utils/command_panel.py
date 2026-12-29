@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import sys
 
 from PySide6.QtCore import QMetaObject, QRect, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QCursor, QGuiApplication
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QGuiApplication
 from PySide6.QtQuick import QQuickView
 
+from utils import annotations as marks_layout
 from utils.config_paths import get_app_base_dir
 
 WORKING_PHASES = frozenset({"listening", "recognizing", "checking", "aiming", "running", "review", "verify", "choose"})
@@ -100,7 +102,7 @@ def _win32_physical_monitors():
 def _resolve_screen_physical_rects(screens, physical_monitors=None):
     """Map each QScreen to its physical virtual-desktop rect (left, top, width, height)."""
     monitors = list(_win32_physical_monitors()) if physical_monitors is None else list(physical_monitors)
-    by_name = {name.lower(): rect for name, *rect in monitors if name}
+    by_name = {name.lower(): idx for idx, (name, *_) in enumerate(monitors) if name}
     used = set()
     mapping = {}
     for screen in screens:
@@ -108,9 +110,9 @@ def _resolve_screen_physical_rects(screens, physical_monitors=None):
         dpr = float(screen.devicePixelRatio() or 1.0)
         name = str(screen.name() or "").lower()
         matched = by_name.get(name)
-        if matched is not None and name not in used:
-            used.add(name)
-            mapping[screen] = tuple(matched)
+        if matched is not None and matched not in used:
+            used.add(matched)
+            mapping[screen] = tuple(monitors[matched][1:])
             continue
         # Fallback match by closest top-left origin among unused physical monitors.
         best_idx = None
@@ -138,12 +140,12 @@ def _resolve_screen_physical_rects(screens, physical_monitors=None):
 
 def _mark_anchor_point(mark):
     """Select the primary physical anchor point (x, y) used to route a mark to a monitor."""
+    target = mark.get("targetRect") or mark.get("rect")
+    if isinstance(target, (list, tuple)) and len(target) == 4:
+        return float(target[0]) + float(target[2]) * .5, float(target[1]) + float(target[3]) * .5
     end = mark.get("end")
     if isinstance(end, (list, tuple)) and len(end) == 2:
         return float(end[0]), float(end[1])
-    rect = mark.get("rect")
-    if isinstance(rect, (list, tuple)) and len(rect) == 4:
-        return float(rect[0]) + float(rect[2]) * 0.5, float(rect[1]) + float(rect[3]) * 0.5
     start = mark.get("start")
     if isinstance(start, (list, tuple)) and len(start) == 2:
         return float(start[0]), float(start[1])
@@ -175,20 +177,9 @@ def project_annotations_to_screens(annotations, screens, *, physical_monitors=No
                     target_screen = screen
                     break
         if target_screen is None:
-            screen_num = raw.get("screen")
-            if isinstance(screen_num, int) and 1 <= screen_num <= len(screens):
-                target_screen = screens[screen_num - 1]
-        if target_screen is None and anchor is not None:
-            ax, ay = anchor
-            target_screen = min(
-                screens,
-                key=lambda s: (
-                    (phys_by_screen[s][0] + phys_by_screen[s][2] * 0.5 - ax) ** 2
-                    + (phys_by_screen[s][1] + phys_by_screen[s][3] * 0.5 - ay) ** 2
-                ),
-            )
-        if target_screen is None:
-            target_screen = screens[0]
+            # Never transplant an old highlight to an unrelated display
+            # after a monitor is removed or the virtual layout changes.
+            continue
 
         pl, pt, pw, ph = phys_by_screen[target_screen]
         geom = target_screen.geometry()
@@ -216,6 +207,7 @@ def project_annotations_to_screens(annotations, screens, *, physical_monitors=No
             "id": str(raw.get("id") or ""),
             "kind": kind,
             "rect": _rect(raw.get("rect")),
+            "targetRect": _rect(raw.get("targetRect")),
             "start": _pt(raw.get("start")),
             "end": _pt(raw.get("end")),
             "labelRect": _rect(raw.get("labelRect")),
@@ -227,6 +219,78 @@ def project_annotations_to_screens(annotations, screens, *, physical_monitors=No
         }
         grouped.setdefault(target_screen, []).append(projected)
     return grouped
+
+
+def layout_annotation_labels(group, width, height):
+    """Reflow after DPI projection. QML draws these same measured logical rectangles."""
+    font = QFont("Segoe UI" if sys.platform == "win32" else "DejaVu Sans")
+    font.setPixelSize(13)
+    font.setWeight(QFont.Weight.DemiBold)
+    metrics = QFontMetricsF(font)
+    screen = (0, 0, int(width), int(height))
+    blocked = [m.get("targetRect") or m.get("rect") for m in group]
+    blocked = [box for box in blocked if box]
+    output = []
+    for original in group:
+        mark = dict(original)
+        output.append(mark)
+        label = mark.get("labelRect")
+        text = mark.get("text")
+        if not label or not text:
+            continue
+        w = min(300, max(40, width - 24), max(88, math.ceil(metrics.horizontalAdvance(text)) + 34))
+        wrap = int(Qt.TextFlag.TextWordWrap) | int(Qt.TextFlag.TextWrapAnywhere)
+        area = metrics.boundingRect(QRect(0, 0, max(12, w - 31), 1000), wrap, text)
+        h = min(math.ceil(6 * metrics.lineSpacing()) + 20, max(36, math.ceil(area.height()) + 20))
+        target = mark.get("targetRect") or mark.get("rect")
+        if mark["kind"] == "arrow" and mark.get("start"):
+            x, y = mark["start"]
+            target = [x - 3, y - 3, 6, 6]
+        if not target and mark.get("end") and mark.get("arrow"):
+            x, y = mark["end"]
+            target = [x - 3, y - 3, 6, 6]
+        if target:
+            box, side = marks_layout._place_pill_relative(
+                target, w, h, screen, mark.get("placement"), blocked,
+                gap=36 if mark.get("arrow") and mark["kind"] != "arrow" else 14)
+            mark["placement"] = side
+            if mark.get("arrow") and mark["kind"] != "arrow":
+                start, end = marks_layout._connector_endpoints(box, target)
+                mark["start"] = start
+                mark["end"] = [max(3, min(width - 4, end[0])), max(3, min(height - 4, end[1]))]
+        else:
+            cx, cy = label[0] + label[2] / 2, label[1] + label[3] / 2
+            box = marks_layout._clamp_rect(round(cx - w/2), round(cy - h/2), w, h, screen)
+            if any(marks_layout._rects_overlap(box, other) for other in blocked):
+                box, _ = marks_layout._place_pill_relative(
+                    [cx - 3, cy - 3, 6, 6], w, h, screen, "auto", blocked, gap=14)
+        mark["labelRect"] = box
+        blocked.append(box)
+    return output
+
+
+def avoid_marks(dock, area, obstacles):
+    """Temporarily slide the Agent Bar away from a target without changing its saved anchor."""
+    x, y, w, h = dock
+    l, t, width, height = area
+    if not obstacles:
+        return dock
+
+    def score(rect):
+        collisions = sum(marks_layout._rects_overlap(rect, block, pad=6) for block in obstacles)
+        return collisions, abs(rect[0] - x) + abs(rect[1] - y)
+
+    if score(dock)[0] == 0:
+        return dock
+    left, right = l + 12, l + width - w - 12
+    top, bottom = t + 8, t + height - h - 16
+    if right < left or bottom < top:
+        return dock
+    candidates = [dock]
+    for xx in (x, left, right):
+        for yy in (y, top, bottom, (top + bottom)//2):
+            candidates.append((xx, yy, w, h))
+    return min(candidates, key=score)
 
 
 def _exclude_from_capture(window):
@@ -485,6 +549,8 @@ class CommandPanel:
         self.ripple.timeout.connect(self.pointer.hide)
         self.numbers = {}
         self.annotations = {}
+        self._annotation_obstacles = {}
+        self._annotation_screen_layout = None
         self.last = None
         self.screen = None
         self._dock_screen = None
@@ -601,6 +667,8 @@ class CommandPanel:
             )
         else:
             x, y, w, h = dock_rectangle(area.x(), area.y(), area.width(), area.height(), pref_w, pref_h)
+        if not self._dragging_dock and screen in self._annotation_obstacles:
+            x, y, w, h = avoid_marks((x, y, w, h), area.getRect(), self._annotation_obstacles[screen])
         if self.dock.screen() is not screen:
             self.dock.setScreen(screen)
         self.dock.setGeometry(x, y, w, h)
@@ -891,17 +959,26 @@ class CommandPanel:
 
     def _annotations(self, items):
         groups = project_annotations_to_screens(items or [], QGuiApplication.screens())
+        self._annotation_obstacles.clear()
         for screen in list(self.annotations.keys() - groups.keys()):
             old = self.annotations.pop(screen)
             old.rootObject().setProperty("marks", [])
             old.hide()
             old.deleteLater()
         for screen, group in groups.items():
+            geometry = screen.geometry()
+            group = layout_annotation_labels(group, geometry.width(), geometry.height())
+            self._annotation_obstacles[screen] = [
+                [geometry.x() + box[0], geometry.y() + box[1], box[2], box[3]]
+                for m in group for box in (m.get("rect") or m.get("targetRect"), m.get("labelRect"))
+                if box
+            ]
             if screen not in self.annotations:
                 self.annotations[screen] = view("AssistantAnnotations.qml", True, exclude_from_capture=False)
             window = self.annotations[screen]
             window.setScreen(screen)
             window.setGeometry(screen.geometry())
+            window.rootObject().setProperty("reducedMotion", bool((self.last or {}).get("reducedMotion")))
             window.rootObject().setProperty("marks", group)
             window.show()
             _ensure_click_through(window)
@@ -918,6 +995,17 @@ class CommandPanel:
 
     def refresh(self):
         info = self.commands.snapshot()
+        if info.get("annotations"):
+            layout = tuple((s.name(), s.geometry().getRect(), s.devicePixelRatio())
+                           for s in QGuiApplication.screens())
+            if (self._annotation_screen_layout is not None and layout != self._annotation_screen_layout
+                    and info["annotations"] == (self.last or {}).get("annotations")):
+                # Do not guess where an old pointer went after a DPI or display change.
+                self.commands.marks_after_input()
+                info = self.commands.snapshot()
+            self._annotation_screen_layout = layout
+        else:
+            self._annotation_screen_layout = None
         if info.get("assistant"):
             # Short-lived dock text stays outside snapshot(), activity history, and logs.
             card_fn = getattr(self.commands, "conversation_card", None)
@@ -958,9 +1046,11 @@ class CommandPanel:
             return
         if info.get("numbers") != (self.last or {}).get("numbers"):
             self._numbers(info.get("numbers") or [])
-        if info.get("annotations") != (self.last or {}).get("annotations"):
-            self._annotations(info.get("annotations") or [])
+        old = self.last or {}
         self.last = info
+        if (info.get("annotations") != old.get("annotations")
+                or (info.get("annotations") and info.get("reducedMotion") != old.get("reducedMotion"))):
+            self._annotations(info.get("annotations") or [])
         self._assistant(info)
         if toggled:
             self.toggle_agent_bar()

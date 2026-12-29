@@ -13,6 +13,7 @@ from utils import command_planner, config_paths, task_openai
 from utils.screen_assistant import ScreenAssistant
 from utils.screen_privacy import scrub
 from utils.spoken_reply import LocalReader
+from utils import annotations as ann
 from utils.guide_session import GUIDE_TTL, Guide
 from utils.command_ai import Decision, safe_goal
 from utils.command_intents import Intent, Unavailable, normalized, parse, recognize
@@ -131,6 +132,8 @@ class Commands:
         self.rect = None
         self.annotations = []
         self.annotations_until = 0.0
+        self._anchors = ()
+        self._anchor_due = 0.
         self.batch_step = 0
         self.batch_total = 0
         self.batch_label = ""
@@ -266,17 +269,48 @@ class Commands:
         with self.lock:
             return self.conversation.last_reply
 
-    def set_annotations(self, marks, *, ttl=45.0):
-        """Publish resolved physical-pixel visual annotations to the overlay."""
+    def set_annotations(self, marks, *, ttl=45.0, observation=None):
+        """Only publish a layer if its targets are still in the observed windows."""
+        cleaned = [dict(m) for m in (marks or ()) if isinstance(m, dict)]
+        try:
+            anchors = ann.bind_anchors(observation, cleaned)
+        except (OSError, Unavailable):
+            self.clear_annotations()
+            return False
         with self.lock:
-            cleaned = [dict(m) for m in (marks or ()) if isinstance(m, dict)]
             self.annotations = cleaned
+            self._anchors = anchors
+            self._anchor_due = self.clock() + ann.ANCHOR_CHECK_SECONDS
             self.annotations_until = (self.clock() + max(1.0, float(ttl))) if cleaned else 0.0
+            return True
 
     def clear_annotations(self):
         with self.lock:
             self.annotations = []
-            self.annotations_until = 0.0
+            self._anchors = ()
+            self._anchor_due = self.annotations_until = 0.
+
+    def _check_anchors(self):
+        with self.lock:
+            if not self._anchors or self.clock() < self._anchor_due:
+                return
+            anchors = self._anchors
+            self._anchor_due = self.clock() + ann.ANCHOR_CHECK_SECONDS
+        # Do not hold the command lock while asking Windows about another app.
+        if not ann.anchors_current(anchors):
+            with self.lock:
+                if anchors is self._anchors:
+                    self.clear_annotations()
+                    if self.guide:
+                        self.guide.notice = "Window changed · Check screen for a fresh highlight."
+
+    def marks_after_input(self, point=None):
+        """A physical edit invalidates hints. Keep the conversation and never call a model."""
+        with self.lock:
+            if self.guide:
+                self.guide_interaction(point)
+            elif self.annotations:
+                self.clear_annotations()
 
     def set_batch_progress(self, step: int, total: int, label: str = "") -> None:
         with self.lock:
@@ -356,7 +390,7 @@ class Commands:
                 return
             if point is not None:
                 for mark in self.annotations:
-                    rect = mark.get("rect")
+                    rect = mark.get("targetRect") or mark.get("rect")
                     if rect:
                         x, y, w, h = rect
                         if x <= point[0] < x + w and y <= point[1] < y + h:
@@ -1078,6 +1112,7 @@ class Commands:
             self._review(job, evidence)
 
     def poll(self, healthy=True):
+        self._check_anchors()
         with self.lock:
             if not healthy or not self.host.client_enabled:
                 self.speaker.stop()

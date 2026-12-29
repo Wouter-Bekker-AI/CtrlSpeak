@@ -606,7 +606,28 @@ def main() -> int:
                     screenshot_names.append("assistant-annotations.png")
                     assert dry.dock.grabWindow().save(str(output / "assistant-dock-marks.png"))
                     screenshot_names.append("assistant-dock-marks.png")
-                fixture.update(annotations=[])
+                # Five simultaneous steps on a dense toolbar. Render the real
+                # overlay at the current screen scale, including reduced motion.
+                marks = []
+                for i, label in enumerate(("Open Display", "Choose a screen", "Select Scale", "Read the preview", "Keep changes")):
+                    pos = px0 + round((pgeom.width() / 2 - 155 + i * 68) * pdpr)
+                    y = py0 + round(pgeom.height() * .48 * pdpr)
+                    marks.append(dict(id=f"step{i}", kind="box", screen=1,
+                                      rect=[pos, y, round(45 * pdpr), round(31 * pdpr)],
+                                      labelRect=[pos, y - 42, 124, 32], text=f"{i + 1}  ·  {label}",
+                                      color=("blue", "purple", "cyan", "amber", "green")[i],
+                                      placement="above", arrow=True, curved=False))
+                fixture.update(annotations=marks, reducedMotion=True)
+                dry.refresh()
+                QTest.qWait(90)
+                overlay = next(iter(dry.annotations.values()))
+                assert overlay.rootObject().property("reducedMotion")
+                rendered = overlay.rootObject().property("marks")
+                assert len(rendered.toVariant() if hasattr(rendered, "toVariant") else rendered) == 5
+                if output:
+                    assert overlay.grabWindow().save(str(output / "assistant-dense-hints.png"))
+                    screenshot_names.append("assistant-dense-hints.png")
+                fixture.update(annotations=[], reducedMotion=False)
                 dry.refresh()
                 QTest.qWait(60)
                 assert not dry.annotations

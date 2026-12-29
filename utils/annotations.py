@@ -6,6 +6,7 @@ physical virtual-desktop pixel dicts consumed by CommandPanel & AssistantAnnotat
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import re
 import time
@@ -19,6 +20,7 @@ ANNOTATION_KINDS = ("box", "arrow", "callout", "clear")
 ANNOTATION_COLORS = ("aurora", "blue", "cyan", "green", "amber", "red", "purple")
 ANNOTATION_PLACEMENTS = ("auto", "above", "below", "left", "right")
 ANNOTATION_TTL_SECONDS = 45.0
+ANCHOR_CHECK_SECONDS = .30
 MAX_ANNOTATIONS_PER_TURN = 8
 MAX_ACTIVE_ANNOTATIONS = 12
 MAX_TEXT_CHARS = 160
@@ -111,26 +113,30 @@ def _monitor_for_point(px: int, py: int, monitors: Sequence[Mapping[str, Any]]) 
         ml, mt, mr, mb = mon["rect"]
         if ml <= px < mr and mt <= py < mb:
             return int(mon["number"]), (ml, mt, mr, mb)
-    # Nearest monitor fallback if point sits on a border or slightly outside.
-    best = monitors[0]
-    best_dist = float("inf")
-    for mon in monitors:
-        ml, mt, mr, mb = mon["rect"]
-        cx = max(ml, min(mr, px))
-        cy = max(mt, min(mb, py))
-        dist = (px - cx) ** 2 + (py - cy) ** 2
-        if dist < best_dist:
-            best_dist = dist
-            best = mon
-    ml, mt, mr, mb = best["rect"]
-    return int(best["number"]), (ml, mt, mr, mb)
+    raise ValueError("Annotation target is outside the visible monitors.")
+
+
+def _clip_target(rect, bounds):
+    x, y, w, h = rect
+    l, t, r, b = bounds
+    x1, y1 = max(x, l), max(y, t)
+    x2, y2 = min(x + w, r), min(y + h, b)
+    if x2 <= x1 or y2 <= y1:
+        raise ValueError("Annotation target is no longer visible.")
+    return [x1, y1, x2 - x1, y2 - y1]
+
+
+def _check_grid(*values):
+    if any(n < 0 or n > 1000 for n in values):
+        raise ValueError("Annotation coordinates must be on the current image.")
 
 
 def _grid_point_to_physical(view: Any, gx: float, gy: float) -> tuple[int, int]:
     bounds = getattr(view, "bounds", None) or (0, 0, 1920, 1080)
     l, t, r, b = (int(v) for v in bounds)
-    gx_c = max(0.0, min(1000.0, float(gx)))
-    gy_c = max(0.0, min(1000.0, float(gy)))
+    _check_grid(gx, gy)
+    gx_c = float(gx)
+    gy_c = float(gy)
     px = l + round(gx_c * max(1, r - l) / 1000.0)
     py = t + round(gy_c * max(1, b - t) / 1000.0)
     return max(l, min(r - 1, px)), max(t, min(b - 1, py))
@@ -141,15 +147,11 @@ def _grid_rect_to_physical(view: Any, gx: float, gy: float, gw: float, gh: float
     l, t, r, b = (int(v) for v in bounds)
     span_w = max(1, r - l)
     span_h = max(1, b - t)
-    x1 = l + round(max(0.0, min(1000.0, float(gx))) * span_w / 1000.0)
-    y1 = t + round(max(0.0, min(1000.0, float(gy))) * span_h / 1000.0)
-    w = max(12, round(max(0.0, min(1000.0, float(gw))) * span_w / 1000.0))
-    h = max(12, round(max(0.0, min(1000.0, float(gh))) * span_h / 1000.0))
-    if x1 + w > r:
-        w = max(12, r - x1)
-    if y1 + h > b:
-        h = max(12, b - y1)
-    return [int(x1), int(y1), int(w), int(h)]
+    _check_grid(gx, gy, gw, gh)
+    x1, y1 = _grid_point_to_physical(view, gx, gy)
+    width = max(12, round(gw * span_w / 1000.0))
+    height = max(12, round(gh * span_h / 1000.0))
+    return _clip_target([x1, y1, width, height], (l, t, r, b))
 
 
 def _element_physical_rect(view: Any, elem_id: int) -> list[int] | None:
@@ -158,7 +160,7 @@ def _element_physical_rect(view: Any, elem_id: int) -> list[int] | None:
     if hit is None or not getattr(hit, "rect", None) or len(hit.rect) != 4:
         return None
     x, y, w, h = (int(v) for v in hit.rect)
-    return [x, y, max(12, w), max(12, h)]
+    return [x, y, w, h] if w > 0 and h > 0 else None
 
 
 def _estimate_pill_size(text: str) -> tuple[int, int]:
@@ -257,6 +259,19 @@ def _place_pill_relative(
                 break
 
     assert best_rect is not None
+    if best_score >= 200:
+        # Dense toolbars often need a second row of hints. Search bounded
+        # lanes around the target before allowing two labels to overlap.
+        for lane in range(1, min(12, len(occupied) + 2)):
+            for side in order:
+                rx, ry = raw_pos(side)
+                for sign in (-1, 1):
+                    dx, dy = ((sign * lane * (pill_w + 10), 0) if side in ("above", "below")
+                              else (0, sign * lane * (pill_h + 10)))
+                    candidate = _clamp_rect(rx + dx, ry + dy, pill_w, pill_h, mon_rect, margin)
+                    if (not _rects_overlap(candidate, target_rect, pad=4)
+                            and not any(_rects_overlap(candidate, occ, pad=6) for occ in occupied)):
+                        return candidate, side
     return best_rect, best_side
 
 
@@ -451,6 +466,8 @@ def resolve_annotation(
     elem_rect: list[int] | None = None
     if isinstance(elem_raw, int) and not isinstance(elem_raw, bool) and elem_raw > 0:
         elem_rect = _element_physical_rect(view, elem_raw)
+        if elem_rect is None:
+            raise ValueError("This control is missing from the current view.")
 
     gx, gy = _coerce_num(raw.get("x")), _coerce_num(raw.get("y"))
     gw, gh = _coerce_num(raw.get("w")), _coerce_num(raw.get("h"))
@@ -465,6 +482,7 @@ def resolve_annotation(
             raise ValueError("Box annotation needs element #N or x, y, w, h.")
         cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
         screen_num, mon_rect = _monitor_for_point(cx, cy, monitors)
+        rect = _clip_target(rect, mon_rect)
         label_rect = None
         start = end = None
         want_arrow = bool(raw.get("arrow")) if raw.get("arrow") is not None else False
@@ -506,9 +524,12 @@ def resolve_annotation(
             snap_box = _containing_compact_control(view, ex, ey)
         else:
             raise ValueError("Arrow annotation needs (x, y) and (x2, y2) or element #N.")
-        if snap_box is not None:
-            ex, ey = _snap_point_to_box_edge((sx, sy), snap_box, margin=5)
+        # The actual target determines the screen. An arrowhead snapped
+        # outside its edge must never change its owner at a display seam.
         screen_num, mon_rect = _monitor_for_point(ex, ey, monitors)
+        target = _clip_target(snap_box or [ex - 3, ey - 3, 6, 6], mon_rect)
+        if snap_box is not None:
+            ex, ey = _snap_point_to_box_edge((sx, sy), target, margin=5)
         ml, mt, mr, mb = mon_rect
         sx = max(ml + 8, min(mr - 8, sx))
         sy = max(mt + 8, min(mb - 8, sy))
@@ -535,6 +556,7 @@ def resolve_annotation(
             "kind": "arrow",
             "screen": screen_num,
             "rect": None,
+            "targetRect": target,
             "start": [int(sx), int(sy)],
             "end": [int(ex), int(ey)],
             "labelRect": label_rect,
@@ -561,6 +583,7 @@ def resolve_annotation(
         raise ValueError("Callout annotation needs element #N or (x, y).")
 
     screen_num, mon_rect = _monitor_for_point(tcx, tcy, monitors)
+    target_rect = _clip_target(target_rect, mon_rect)
     pw, ph = _estimate_pill_size(text)
 
     if not want_arrow and elem_rect is None and placement == "auto":
@@ -602,6 +625,7 @@ def resolve_annotation(
         "kind": "callout",
         "screen": screen_num,
         "rect": None,
+        "targetRect": target_rect,
         "start": start,
         "end": end,
         "labelRect": label_rect,
@@ -640,7 +664,7 @@ def apply_annotations(
                 budget.cleared()
             cleared = True
             continue
-        occupied = [m["labelRect"] for m in marks if m.get("labelRect")]
+        occupied = [m["labelRect"] for m in marks if m.get("labelRect") and m.get("id") != item.get("id")]
         seq += 1
         try:
             resolved = resolve_annotation(item, view, occupied_pills=occupied, auto_id=f"m{seq}")
@@ -648,6 +672,8 @@ def apply_annotations(
             continue
         if resolved is None:
             continue
+        if type(item.get("element")) is int and item["element"] > 0:
+            resolved["element"] = item["element"]
         if budget is not None:
             fake_cmd = type("_Cmd", (), {"verb": resolved["kind"], "args": {"id": resolved["id"]}})()
             if budget.check(fake_cmd, now) is not None:
@@ -671,3 +697,66 @@ def apply_annotations(
     if cleared:
         return marks, "Verified · Cleared on-screen annotations"
     return marks, ""
+
+
+@dataclass(frozen=True)
+class Anchor:
+    """Local geometry only. No screenshots, text, titles or UIA handles retained."""
+    window: Any
+    bounds: tuple
+    point: tuple
+
+
+def bind_anchors(view, marks):
+    """Bind a layer to its original visible windows before showing any part of it."""
+    from utils import command_desktop, screen_windows as win
+    from utils.command_intents import Unavailable
+
+    owners = getattr(view, "window_bounds", None)
+    if owners is None:
+        # Pure geometry previews and callers without an observed desktop.
+        return ()
+    anchors = []
+    for mark in marks:
+        rect = mark.get("targetRect") or mark.get("rect")
+        if not rect:
+            # Pure floating text has no underlying control.
+            continue
+        x, y, width, height = rect
+        point = (x + width // 2, y + height // 2)
+        owner = win.window_at(point)
+        if not owner or owner[:2] not in owners:
+            raise Unavailable("The highlighted window changed.")
+        hwnd, pid, app, _ = owner
+        if mark.get("element"):
+            hit = view.hits.get(mark["element"])
+            if not hit or (hit.window.hwnd, hit.window.pid) != (hwnd, pid):
+                raise Unavailable("The highlighted control is covered.")
+        bounds = tuple(owners[hwnd, pid])
+        if not (bounds[0] <= point[0] < bounds[2] and bounds[1] <= point[1] < bounds[3]):
+            raise Unavailable("The highlighted target moved.")
+        target = command_desktop.Target(hwnd, pid, 0, app)
+        anchors.append(Anchor(target, bounds, point))
+    result = tuple(anchors)
+    if result and not anchors_current(result):
+        raise Unavailable("The highlighted window changed.")
+    return result
+
+
+def anchors_current(anchors):
+    """One bounds and identity check per window plus a hit test per pointer."""
+    from utils import screen_windows as win
+    from utils.command_intents import Unavailable
+
+    checked = set()
+    try:
+        for anchor in anchors:
+            if anchor.window not in checked:
+                if win.bounds(anchor.window) != anchor.bounds:
+                    return False
+                checked.add(anchor.window)
+            if not win.visible(anchor.window, anchor.point):
+                return False
+    except (OSError, Unavailable):
+        return False
+    return True

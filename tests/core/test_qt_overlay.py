@@ -995,3 +995,38 @@ def test_agent_bar_batch_narration_uipi_notice_and_speculative_prefetch(qt_app):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
         qInstallMessageHandler(prev_handler)
+
+
+def test_callout_reflow_uses_logical_metrics_and_keeps_the_dock_out_of_the_way(qt_app):
+    from utils import annotations as ann
+    from utils.command_panel import avoid_marks, layout_annotation_labels
+    raw = [dict(kind="callout", targetRect=[560 + i * 50, 610, 40, 24], labelRect=[560, 540, 72, 16],
+                text=f"{i+1} · Select the desired display and open the resolution selector.", arrow=True,
+                placement="above") for i in range(5)]
+    laid_out = layout_annotation_labels(raw, 1280, 720)
+    for i, mark in enumerate(laid_out):
+        x, y, w, h = mark["labelRect"]
+        assert 8 <= x and 8 <= y and x + w <= 1272 and y + h <= 712 and h >= 48
+        assert mark["start"] and mark["end"] and mark["labelRect"] != raw[i]["labelRect"]
+        assert not any(ann._rects_overlap(mark["labelRect"], m["labelRect"], pad=0)
+                       for m in laid_out[:i])
+        assert not any(ann._rects_overlap(mark["labelRect"], m["targetRect"], pad=0)
+                       for m in laid_out)
+    old = (296, 568, 688, 136)
+    area = (0, 0, 1280, 720)
+    blocks = [box for m in laid_out for box in (m["targetRect"], m["labelRect"])]
+    moved = avoid_marks(old, area, blocks)
+    assert moved != old and not any(ann._rects_overlap(moved, box) for box in blocks)
+    assert avoid_marks(old, area, []) == old
+
+
+def test_monitor_projection_never_reassigns_an_unplugged_monitor_or_dead_zone(qt_app):
+    from utils.command_panel import project_annotations_to_screens
+    from PySide6.QtGui import QGuiApplication
+    primary = QGuiApplication.primaryScreen()
+    screens = [primary]
+    physical = [(primary.name(), 0, 0, 2560, 1440)]
+    mark = dict(kind="box", rect=[3300, 120, 150, 40], screen=1, labelRect=[2300, 50, 120, 25])
+    assert not project_annotations_to_screens([mark], screens, physical_monitors=physical)
+    arrow = dict(kind="arrow", targetRect=[2600, 45, 52, 28], end=[2559, 56], start=[2580, 44])
+    assert not project_annotations_to_screens([arrow], screens, physical_monitors=physical)

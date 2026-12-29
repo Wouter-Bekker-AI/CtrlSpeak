@@ -23,6 +23,12 @@ With **Autonomous tasks** enabled, choose **Guide me** in the empty Agent Bar or
 - **Back** and then **Forward** review previous text locally. Old positions are never reused. **Check screen** can replace that hint and its later history.
 - Choose **End guide** or press **Esc** to leave before asking the assistant to act. A guide holds up to 24 hints in memory and expires after 15 minutes of inactivity.
 
+## How pointers stay aligned
+
+Labels use the display’s scale and avoid nearby controls. The Agent Bar can temporarily shift away from a pointer. Marks have no mouse input of their own. A click, scroll or key outside the bar clears the layer. A guide keeps the hint text and lets you choose **Check screen**.
+
+While a target is marked, CtrlSpeak rechecks its window identity, bounds and visibility roughly three times per second. This uses Windows geometry without taking more images. Moving or covering a window, changing display scale or disconnecting a display can dismiss marks. An app can still rearrange content inside a stationary window without user input. Refresh a guide if its text looks out of date. A highlight by itself cannot verify an app action.
+
 ## What happens during a task
 
 CtrlSpeak inspects the foreground window and presents up to 150 visible controls. The planner proposes a step or up to six predictable actions. A batch stops if a different window takes the keyboard. CtrlSpeak checks the proposed target, performs the action and inspects the new screen. The next turn receives the updated controls and previous outcomes. When a control moves before input is sent, CtrlSpeak can refresh the screen twice. It stops if input delivery is uncertain. A completion report needs visible text from the latest observation. Verify consequential outcomes in the app itself.

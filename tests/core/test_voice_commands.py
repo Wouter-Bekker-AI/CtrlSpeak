@@ -1073,3 +1073,71 @@ def test_manual_type_during_restart_gap_does_not_turn_mic_back_on(rig, monkeypat
     assert c.conversation_context()["pending_question"] == "Which file?"
     c.cancel()
     assert not c.snapshot()["hasConversation"]
+
+
+@pytest.mark.parametrize("change", ["move", "covered", "closed", "protected"])
+def test_annotation_owner_recheck_clears_stale_marks_without_capturing_pixels(rig, monkeypatch, change):
+    from utils import screen_windows as win, screen_vision
+    from utils.guide_session import Guide
+    from utils.command_intents import Unavailable
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+    c.guide = Guide("Show me", "gemini", rig.now)
+    initial = (0, 0, 1024, 768)
+    view = SimpleNamespace(window_bounds={(101, 50): initial})
+    mark = dict(kind="callout", targetRect=[150, 160, 40, 40], text="Choose here")
+    checks = []
+    monkeypatch.setattr(win, "window_at", lambda pt: (101, 50, "Chrome", "Private window title"))
+    monkeypatch.setattr(win, "bounds", lambda w: checks.append(w.hwnd) or initial)
+    monkeypatch.setattr(win, "visible", lambda w, p: True)
+    monkeypatch.setattr(screen_vision, "capture", lambda *a, **k: pytest.fail("unexpected screenshot"))
+    assert c.set_annotations([mark, mark], observation=view)
+    assert "Private window title" not in repr(c._anchors) + repr(c.snapshot())
+    assert len(checks) == 1  # Deduplicated per window.
+    rig.now += .10
+    c.poll()
+    assert len(checks) == 1 and c.annotations
+    if change == "covered":
+        monkeypatch.setattr(win, "visible", lambda w, p: False)
+    elif change == "move":
+        monkeypatch.setattr(win, "bounds", lambda w: (200, 0, 1224, 768))
+    else:
+        def unavailable(w):
+            raise Unavailable("Access restricted") if change == "protected" else OSError("Gone")
+        monkeypatch.setattr(win, "bounds", unavailable)
+    rig.now += .25
+    c.poll()
+    assert not c.annotations and not c._anchors and "Check screen" in c.guide.notice
+    assert not c.request and not rig.calls
+
+
+def test_annotation_wrong_owner_late_poll_and_physical_input(rig, monkeypatch):
+    from utils import screen_windows as win
+    from utils import annotations as ann
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+    view = SimpleNamespace(window_bounds={(101, 50): (0, 0, 1024, 768)})
+    original = dict(kind="box", rect=[100, 100, 40, 20], text="First")
+    monkeypatch.setattr(win, "window_at", lambda p: (101, 90, "Other", ""))
+    assert not c.set_annotations([original], observation=view)
+    assert not c.annotations
+    view.window_bounds[(101, 90)] = (0, 0, 1024, 768)
+    view.hits = {1: SimpleNamespace(window=rig.target)}
+    assert not c.set_annotations([dict(original, element=1)], observation=view)
+    assert not c.annotations
+    monkeypatch.setattr(win, "window_at", lambda p: (101, 50, "Chrome", ""))
+    monkeypatch.setattr(win, "bounds", lambda w: (0, 0, 1024, 768))
+    monkeypatch.setattr(win, "visible", lambda w, p: True)
+    assert c.set_annotations([original], observation=view)
+    replacement = dict(original, text="Replacement")
+
+    def late_result(_anchors):
+        c.set_annotations([replacement])
+        return False
+
+    monkeypatch.setattr(ann, "anchors_current", late_result)
+    rig.now += 1
+    c.poll()
+    assert c.annotations == [replacement]
+    c.marks_after_input()
+    assert not c.annotations

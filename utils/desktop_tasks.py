@@ -442,6 +442,10 @@ class Runner:
                 return f"Zoomed into monitor {num}"
             self.zoom_box = view.desktop_rect(cmd.args["x"], cmd.args["y"], cmd.args["w"], cmd.args["h"])
             return "Zoomed into requested region"
+        if getattr(self.c, "annotations", None):
+            # A prior pointer cannot describe or verify the next desktop state.
+            self.c.clear_annotations()
+            self.drew_annotations = False
         allow_cross_window = view.scope in ("desktop", "zoom") and cmd.verb in ("move", "click", "double", "drag", "scroll", "window")
         if cmd.verb not in ("open", "window") and not allow_cross_window and (not view.target or desk.BLOCKED.search(view.target.app)):
             raise Unavailable("Choose an ordinary app for this task.")
@@ -635,11 +639,10 @@ class Runner:
         existing = list(getattr(self.c, "annotations", ()))
         updated, summary = ann.apply_annotations(existing, items, view, budget=self.draw_budget)
         if hasattr(self.c, "set_annotations"):
-            self.c.set_annotations(updated, ttl=ann.ANNOTATION_TTL_SECONDS)
+            if not self.c.set_annotations(updated, ttl=ann.ANNOTATION_TTL_SECONDS, observation=view):
+                return ""
         if summary:
-            self.verified_outcomes.append(summary)
-            if updated:
-                self.drew_annotations = True
+            self.drew_annotations = bool(updated)
         return summary
 
     def _set_batch_progress(self, step: int, total: int, label: str = "") -> None:
@@ -1042,7 +1045,7 @@ class Runner:
                     and self.autonomous
                     and evidence
                     and (
-                        self.drew_annotations
+                        (self.drew_annotations and self.mutations == 0 and self.c.annotations)
                         or (
                             self.mutations > 0
                             and self.last_changed
@@ -1050,7 +1053,7 @@ class Runner:
                         )
                     )
                 )
-                if (self.mutations and not self.last_changed and not self.drew_annotations) or not (strict_ok or visual_only_ok):
+                if (self.mutations and not self.last_changed) or not (strict_ok or visual_only_ok):
                     if self.autonomous and self.recoveries < 3 and self.valid() and turn < LIMIT:
                         self.recoveries += 1
                         self.ocr = True

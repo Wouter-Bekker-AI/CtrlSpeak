@@ -196,3 +196,53 @@ def test_secret_prompt_blocked_links_stripped_id_update_clear_and_freefall_parit
     spec_a = ann.from_freefall_command(cmd_arrow, view)
     resolved_a = ann.resolve_annotation(spec_a, view)
     assert resolved_a["kind"] == "arrow" and resolved_a["curved"] is False and resolved_a["text"] == "Pointing"
+
+
+@pytest.mark.parametrize("mark", [
+    dict(kind="box", x=725, y=875, w=40, h=30),
+    dict(kind="callout", x=700, y=850, text="No screen here"),
+    dict(kind="arrow", x=750, y=230, x2=800, y2=900),
+    dict(kind="callout", x=-2, y=300, text="Outside"),
+    dict(kind="box", x=50, y=1001, w=10, h=10),
+    dict(kind="box", element=400, x=100, y=100, w=20, h=20),
+])
+def test_gaps_out_of_range_points_and_missing_ids_do_not_become_other_targets(mark):
+    view = _dual_monitor_view()
+    with pytest.raises(ValueError):
+        ann.resolve_annotation(mark, view)
+    assert ann.apply_annotations([], [mark], view) == ([], "")
+
+
+def test_target_stays_on_its_monitor_and_at_the_visible_edge_after_snapping():
+    view = _dual_monitor_view()
+    view.hits[3] = Hit(view.target, "button", "Close", (2560, 0, 34, 30), "close")
+    arrow = ann.resolve_annotation(dict(kind="arrow", x=360, y=5, element=3), view)
+    assert arrow["screen"] == 2 and all(2560 <= p[0] < 4480 for p in (arrow["start"], arrow["end"]))
+    assert arrow["targetRect"] == [2560, 0, 34, 30]
+    edge = ann.resolve_annotation(dict(kind="box", x=1000, y=700, w=10, h=10), view)
+    assert edge["rect"][0] + edge["rect"][2] == 4480
+    view.hits[4] = Hit(view.target, "button", "Partial", (2558, 115, 46, 24), "partial")
+    clipped = ann.resolve_annotation(dict(kind="box", element=4), view)
+    assert clipped["screen"] == 2 and clipped["rect"] == [2560, 115, 44, 24]
+
+
+def test_negative_origin_with_zoomed_capture_keeps_pointer_on_left_monitor():
+    view = _dual_monitor_view()
+    view.prompt["monitors"] = [dict(number=1, rect=[0, 0, 2560, 1440]),
+                                dict(number=2, rect=[-1920, -100, 0, 980])]
+    view.bounds = (-1580, -80, -980, 420)
+    mark = ann.resolve_annotation(dict(kind="callout", x=500, y=500, text="Left"), view)
+    assert mark["screen"] == 2 and mark["end"] == [-1280, 170]
+    assert mark["labelRect"][0] < 0
+
+
+def test_dense_lane_placement_keeps_eight_labels_separate():
+    view = _dual_monitor_view()
+    specs = [dict(kind="callout", element=1, id=f"box{i}", text=f"Step {i} on the timeline")
+             for i in range(8)]
+    result, _ = ann.apply_annotations([], specs, view)
+    assert len(result) == 8
+    for index, mark in enumerate(result):
+        assert not ann._rects_overlap(mark["labelRect"], mark["targetRect"], pad=0)
+        assert not any(ann._rects_overlap(mark["labelRect"], prev["labelRect"], pad=0)
+                       for prev in result[:index])
