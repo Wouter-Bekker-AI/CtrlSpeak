@@ -14,7 +14,7 @@ ColumnLayout {
     readonly property bool compact: width < 740
     readonly property string outcome: ({
         done: "Completion reported", reply: "Answered", question: "Asked a question",
-        paused: "Paused", cancelled: "Cancelled", guide: "Guided", stopped: "Stopped"
+        paused: "Paused", cancelled: "Cancelled", guide: "Guided", stopped: "Stopped", unverified: "Result unverified"
     })[last.result] || "Finished"
     readonly property string mode: ({ask: "Ask only", guide: "Guide", run: "Task"})[last.mode] || "Task"
     readonly property string engine: ({openai: "OpenAI", helium: "Helium", gemini: "Gemini"})[last.engine] || "Assistant"

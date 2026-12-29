@@ -507,7 +507,7 @@ class View:
                     return True
         return False
 
-    def corroborates(self, evidence, *, verified_outcomes=()):
+    def corroborates(self, evidence, *, verified_outcomes=(), focused=False, owner=None):
         """Require on-screen corroboration before reporting a result.
 
         Supports exact substring matches plus fail-closed multi-clause and
@@ -520,10 +520,20 @@ class View:
         if not needle:
             return False
 
-        labels = [self.prompt.get("app", ""), *self.prompt.get("local_ocr", []), *verified_outcomes]
-        labels.extend(el["label"] for el in self.prompt["controls"]
-                      if el["role"] != "tabitem" or el.get("selected_or_on") is not False)
+        # A total on a different display is not evidence for the current
+        # action. Preserve the existing multi-app check for explicit comparisons.
+        named_apps = set(needle.split()) & _SINGLE_WORD_KNOWN_APPS
+        focused = focused and len(named_apps) < 2 and self.scope in ("desktop", "zoom")
+        background = focused and owner is not None and (
+            self.target is None or owner != (self.target.hwnd, self.target.pid))
+        labels = list(verified_outcomes)
+        if not background:
+            labels.extend([self.prompt.get("app", ""), *self.prompt.get("local_ocr", [])])
+            labels.extend(el["label"] for el in self.prompt["controls"]
+                          if el["role"] != "tabitem" or el.get("selected_or_on") is not False)
         for row in self.prompt.get("open_windows") or ():
+            if background or (focused and (not row.get("active") or row.get("minimized"))):
+                continue
             app_name = str(row.get("app", ""))
             labels.append(app_name)
             labels.append(str(row.get("title", "")))
@@ -531,7 +541,7 @@ class View:
                 labels.append(f"fullscreen full screen {app_name} screen {row.get('screen', '')}")
             if row.get("maximized"):
                 labels.append(f"maximized {app_name} screen {row.get('screen', '')}")
-        state = self.prompt.get("active_window_state")
+        state = None if background else self.prompt.get("active_window_state")
         if state == "fullscreen":
             labels.append("fullscreen full screen")
         elif state == "maximized":
@@ -586,11 +596,12 @@ class View:
             return True
         if self.image is not None and self.prompt.get("image_size"):
             ocr_targets = []
-            if self.scope == "desktop":
-                native = _crop_native(self.raw_image, self.raw_bounds, self.target_bounds)
+            if self.scope == "desktop" or focused:
+                rect = (self.window_bounds or {}).get(owner, ()) if background else self.target_bounds
+                native = _crop_native(self.raw_image, self.raw_bounds, rect)
                 if native is not None:
                     ocr_targets.append(native)
-            if "local_ocr" not in self.prompt or not ocr_targets:
+            if not focused and ("local_ocr" not in self.prompt or not ocr_targets):
                 ocr_targets.append(self.image)
             accumulated = list(labels)
             for candidate in ocr_targets:

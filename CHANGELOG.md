@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.34 — 2026-12-29
+
+- Keep activity in another window or on another monitor from making a stalled click look successful. Measure the changed portion of the target, including off-centre and background windows.
+- Check native window state, the named display and local evidence before accepting a completion claim. Conflicting numbers or an unverified screen change leave a clear message in Activity.
+- Allow a final local observation for late results. An unsupported completion claim no longer triggers three extra planner calls or another attempt to send input.
+
 ## 0.15.33 — 2026-12-29
 
 - Choose Earlier and Latest to review recent responses locally. Alt + Up and Alt + Down work in the input. Copy uses the visible response. Typing returns to the current exchange.

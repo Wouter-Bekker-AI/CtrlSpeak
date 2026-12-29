@@ -2274,7 +2274,10 @@ def test_annotation_does_not_verify_an_unobserved_desktop_change(monkeypatch, tm
     monkeypatch.setattr(tasks.command_desktop, "_send", lambda keys, valid: None)
     monkeypatch.setattr(win, "_wait_free", lambda valid, timeout=.25: True)
     live.run("Find archive in this window")
-    assert len(live.contexts) == 5
+    assert len(live.contexts) == 2  # A failed final check must not spend three extra planner turns.
+    report = json.loads(live.cmd.task_report())
+    assert report["actions"] == ["key"] and report["result"] == "unverified"
+    assert report["observations"] >= 3 and not live.cmd.task_detail
     assert "Could not verify the final action" in live.cmd.message
     assert live.cmd.conversation.reply_kind != "done"
 
@@ -2525,3 +2528,83 @@ def test_history_stays_local_and_drops_expired_turns_private_arguments_and_old_o
     assert c.conversation_card()["earlierReplies"] == ["Part 5", "Part 4"]
     c.clear_conversation()
     assert not c.conversation_card()["earlierReplies"] and not c.conversation_context()
+
+
+def _change_area(before, box, fill="black"):
+    from dataclasses import replace
+    import copy
+    raw = before.raw_image.copy()
+    raw.paste(fill, box)
+    return replace(before, raw_image=raw, image=desk.downscale(raw, 2048), prompt=copy.deepcopy(before.prompt))
+
+
+@pytest.mark.parametrize("claim, related", [
+    ("Save succeeded", "other monitor"),
+    ("Ready", "background fullscreen"),
+    ("Total 8371.20", "new page"),
+    ("Video fills screen 1", "moving video"),
+    ("Transaction completed", "two sparse pixels"),
+])
+def test_foreground_task_rejects_unrelated_motion_and_unsupported_specifics(monkeypatch, tmp_path, claim, related):
+    view = _desktop_view(1, label="Ready")
+    if related in ("other monitor", "background fullscreen"):
+        after = _change_area(view, (2620, 20, 4300, 1000))
+        if related == "background fullscreen":
+            after.prompt["open_windows"].append(dict(app="Video", screen=2, title="Movie", active=False,
+                                                     fullscreen=True, minimized=False))
+    elif related == "two sparse pixels":
+        # Even two small patches can have a bounding box as large as a display.
+        after = _change_area(_change_area(view, (60, 55, 68, 63)), (470, 372, 478, 380))
+    else:
+        after = _change_area(view, (52, 60, 496, 396))
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view, after],
+                       replies=[answer("press f")] + [answer(f'done "{claim}"')] * 4)
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: live.actions.append(keys))
+    live.run("Check the current window")
+    assert live.actions == [(ord("F"),)]
+    assert "reports completion" not in live.cmd.message
+    assert json.loads(live.cmd.task_report())["result"] == "unverified"
+    assert len(live.contexts) == 2
+    assert not live.cmd.conversation_context()
+    if related in ("other monitor", "background fullscreen"):
+        assert not live.contexts[1]["previous_steps"][0]["screen_changed"]
+
+
+def test_unrelated_monitor_cannot_clear_duplicate_click_guard(monkeypatch, tmp_path):
+    view = _desktop_view(1, label="Details")
+    video = _change_area(view, (2600, 100, 4400, 1000))
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view, video, view, video, view],
+                       replies=[answer("click 30 80")] * 5)
+    monkeypatch.setattr(win, "click_point", lambda pt, valid, arrived, g: live.actions.append(pt) or arrived(pt) or "Click sent")
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (box[2]-box[0], box[3]-box[1]), "white"))
+    live.run("Show the details")
+    assert len(live.actions) == 1, live.cmd.message
+    assert "Repeated" in live.cmd.message or "repeat" in live.cmd.message.casefold()
+
+
+def test_late_result_is_verified_locally_without_dispatch_or_an_extra_model_turn(monkeypatch, tmp_path):
+    view = _desktop_view(1, label="Draft")
+    result = _desktop_view(2, label="Saved 412")
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view, view, view, result],
+                       replies=[answer("press ctrl+s"), answer('done "Saved 412"')])
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: live.actions.append(keys))
+    live.run("Save this draft")
+    assert len(live.actions) == 1 and len(live.contexts) == 2, live.cmd.message
+    report = json.loads(live.cmd.task_report())
+    assert report["result"] == "done" and report["evidence"] == "screen"
+    assert report["turns"] == 2 and report["observations"] == 4
+
+
+def test_unverified_result_removes_old_success_card_and_visual_claim(monkeypatch, tmp_path):
+    view = _desktop_view(1, label="Draft")
+    after = _change_area(view, (65, 66, 458, 375))
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view, after],
+                       replies=[answer("press tab"), answer('done "Transaction succeeded"')])
+    live.cmd.record_conversation(goal="Previous task", kind="done", reply="Old success")
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: live.actions.append(keys))
+    live.run("Check my draft")
+    report = json.loads(live.cmd.task_report())
+    assert report["result"] == "unverified" and report["evidence"] == "visual"
+    assert "verify" in live.cmd.message and not live.cmd.task_detail
+    assert not live.cmd.conversation_card()["reply"] and not live.cmd.heard
+    assert not live.cmd.conversation_context() and len(live.actions) == 1

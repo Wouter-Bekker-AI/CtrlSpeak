@@ -81,6 +81,53 @@ def launch_fixture_browser(root):
                              "--disable-features=ChromeWhatsNewUI,PrivacySandboxSettings4", *pages])
 
 
+def verify_window_changes():
+    """Use actual DWM rectangles and transient captures of two disposable Qt windows."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QWidget
+    from PySide6.QtTest import QTest
+    from utils import command_desktop, screen_vision, screen_windows, task_desktop, task_evidence
+
+    left, right = QWidget(), QWidget()
+    try:
+        for widget, x in ((left, 48), (right, 376)):
+            widget.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+            widget.setWindowTitle("CtrlSpeak synthetic progress check")
+            widget.setGeometry(x, 54, 244, 172)
+            widget.setStyleSheet("background-color: white")
+            widget.show()
+        QTest.qWait(200)
+        targets = [command_desktop.Target(int(widget.winId()), os.getpid(), 0, "Fixture")
+                   for widget in (left, right)]
+        a, b = (screen_windows.bounds(t) for t in targets)
+        assert a[2] < b[0], (a, b)
+        frame = (a[0], min(a[1], b[1]), b[2], max(a[3], b[3]))
+        other = task_evidence.identity(targets[1])
+
+        def observe():
+            image = screen_vision.capture(frame)
+            return task_desktop.View(targets[0], frame, None, {}, {"controls": []}, image, (),
+                                     scope="desktop", raw_image=image, raw_bounds=frame, target_bounds=a,
+                                     window_bounds={other: b})
+
+        first = observe()
+        right.setStyleSheet("background-color: black")
+        right.repaint()
+        QTest.qWait(180)
+        second = observe()
+        assert first.changed(second), "Background fixture did not repaint"
+        assert not task_evidence.compare(first, second)[0], "Unrelated activity advanced a task"
+        assert task_evidence.compare(first, second, owner=other)[1] > .8
+        left.setStyleSheet("background-color: black")
+        left.repaint()
+        QTest.qWait(180)
+        assert task_evidence.compare(second, observe())[1] > .8
+        print("Windows physical capture accepted target changes and ignored the adjacent window", flush=True)
+    finally:
+        left.close()
+        right.close()
+
+
 def verify(root):
     from PySide6.QtWidgets import QApplication, QTabWidget, QPushButton, QCheckBox, QVBoxLayout, QWidget
     from PySide6.QtTest import QTest, QSignalSpy
@@ -274,7 +321,7 @@ def verify(root):
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
     assert not tabs.isMinimized()
-    other.setWindowTitle("CtrlSpeak 0.15.33 · Aurora Glass")
+    other.setWindowTitle("CtrlSpeak 0.15.34 · Aurora Glass")
     speak("Minimize the Control Speak window", pointer=False)
     assert other.isMinimized()
     speak("Restore it", pointer=False)
@@ -395,6 +442,7 @@ def verify(root):
         print("Autonomous Windows browser search confirmed through a fresh result observation", flush=True)
         cmd.set_decision("", 1, False)
         tabs.close()
+        verify_window_changes()
     finally:
         if proc.poll() is None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)

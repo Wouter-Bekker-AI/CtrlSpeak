@@ -51,6 +51,12 @@ CtrlSpeak inspects the foreground window and presents up to 150 visible controls
 
 The assistant can switch to an open app, launch an installed or built-in Windows app, open an HTTPS site, arrange windows across displays (`window`), activate UIA controls, click/double-click/right-click/drag/scroll visually across monitors, zoom 1:1 with `inspect`, jot cross-turn facts with `note`, type multiline and indented text into verified fields, press Windows shortcuts (including Save As and developer hotkeys), or wait for a page to settle. It guards dead-zone coordinates outside connected monitors, blacks out visible password-manager windows before upload, and supports up to 30 steps and three minutes per task. Review prompts expire after 30 seconds. Elevated apps and protected fields are unsupported.
 
+## How a task ends
+
+After input, CtrlSpeak looks for changes in the window that received the action. A video on another screen or two blinking indicators should not unlock a repeated click. A change of pixels alone does not confirm a number, a saved file or successful delivery. A fullscreen claim must match the active window and the named display.
+
+If the planner declares a task complete but the result is unclear, CtrlSpeak can recheck the window locally once for a delayed update. It will not send another planner request or replay the action just to verify that claim. **Result unverified** means you should inspect the app before repeating anything. The task might already have taken effect.
+
 ## What leaves the PC
 
 In OpenAI Vision mode, CtrlSpeak captures the stitched virtual desktop (with visible password managers blacked out and CtrlSpeak overlays excluded from capture) and sends the request to the OpenAI Responses API (`store: false`) using your Windows Credential Manager key alongside visible active-window control labels, monitor geometry, and step history. In Gemini mode, **Gemini vision** permits sharing the active window area with Gemini 3.5 Flash-Lite. Helium task turns receive text only.

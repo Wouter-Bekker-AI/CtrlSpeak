@@ -127,6 +127,7 @@ common_hiddenimports = [
     'utils.task_batch',
     'utils.task_permissions',
     'utils.task_trace',
+    'utils.task_evidence',
     'utils.screen_privacy',
     'utils.spoken_reply',
     'utils.guide_session',

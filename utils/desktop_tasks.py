@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from utils import task_permissions as permissions
 from utils.task_trace import RunTrace
+from utils import task_evidence
 from utils.guide_session import MAX_GUIDE_STEPS, resolve_hint
 from utils import annotations as ann, command_desktop, desktop_windows, screen_vision, screen_windows as win, task_batch, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
@@ -243,6 +244,8 @@ class Runner:
         self.last_changed = False
         self.last_visual_delta = 0.0
         self.last_structural_change = False
+        self._contact = None
+        self.last_owner = None
         self.mutations = 0
         self.seq = 0
         self.refreshes = 0
@@ -589,6 +592,7 @@ class Runner:
             if allow_cross_window and point is not None:
                 owner = win.window_at(point)
                 if owner:
+                    self._contact = owner
                     target_win = command_desktop.Target(owner[0], owner[1], 0, owner[2])
             max_ticks = 24 if self.autonomous else 8
             if dy:
@@ -634,12 +638,18 @@ class Runner:
             return desk.same(live, expected) and (not expected.focus or expected.focus == live.focus)
         return valid
 
-    def finish(self, status, detail="", *, reply_kind=""):
+    def finish(self, status, detail="", *, reply_kind="", unverified=False):
         with self.c.lock:
             if self.c.request is self.job:
                 clean = detail.strip()[:1200] if reply_kind in ("reply", "question") else " ".join(detail.split())[:1200]
                 clean = scrub(clean)
                 self.c.task_detail = clean
+                if unverified:
+                    # Do not paint the old success card over this failure.
+                    self.c.conversation.clear()
+                    self.c.clear_annotations()
+                    self.c.heard = ""
+                    self.job.answer_kind = "unverified"
                 if reply_kind and hasattr(self.c, "record_conversation"):
                     self.c.record_conversation(
                         goal=self.goal,
@@ -655,11 +665,12 @@ class Runner:
         before_wins = {
             (r.get("app"), r.get("screen"), r.get("title")): r
             for r in (before.prompt.get("open_windows") or ())
-            if isinstance(r, dict)
+            if isinstance(r, dict) and r.get("active") and not r.get("minimized")
         }
         after_wins = list(after.prompt.get("open_windows") or ())
         for row in after_wins:
-            if not isinstance(row, dict):
+            # Another app entering fullscreen is not a result of this action.
+            if not isinstance(row, dict) or not row.get("active") or row.get("minimized"):
                 continue
             key = (row.get("app"), row.get("screen"), row.get("title"))
             prev = before_wins.get(key)
@@ -667,7 +678,7 @@ class Runner:
                 # Match by (app, screen) when title changes on fullscreen/navigation.
                 prev = next(
                     (r for r in (before.prompt.get("open_windows") or ())
-                     if isinstance(r, dict) and r.get("app") == row.get("app") and r.get("screen") == row.get("screen")),
+                     if isinstance(r, dict) and r.get("active") and r.get("app") == row.get("app") and r.get("screen") == row.get("screen")),
                     None,
                 )
             app_name = row.get("app", "")
@@ -711,27 +722,35 @@ class Runner:
         if hasattr(self.c, "set_elevated_notice"):
             self.c.set_elevated_notice(_format_uipi_notice(message))
 
-    def _finalize_post_settle(self, current, after, primary_verb, action_text, expected_text, observed_text, *, verified=False):
-        changed, delta = current.comparison(after)
+    def _finalize_post_settle(self, current, after, primary_verb, action_text, expected_text, observed_text,
+                              *, verified=False, owner=None):
+        if primary_verb not in ("wait", "inspect", "note", "move"):
+            self.last_owner = owner or task_evidence.identity(current.target)
+        changed, delta = task_evidence.compare(current, after, owner=self.last_owner)
         if (self.autonomous and not changed and not verified
                 and not observed_text.startswith("Shortcut sent · Clipboard")
                 and primary_verb not in ("wait", "inspect", "note", "move") and self.valid()):
             # One bounded late-settle re-observe for async page/app rendering.
             if not self.job.cancelled.wait(.30) and self.valid():
                 after = self.observe()
-                changed, delta = current.comparison(after)
-        structural = self._structural_outcomes(current, after)
+                changed, delta = task_evidence.compare(current, after, owner=self.last_owner)
+        if not desk.same(current.target, after.target) and after.target:
+            self.last_owner = task_evidence.identity(after.target)
+        foreground = self.last_owner in (None, task_evidence.identity(after.target))
+        structural = self._structural_outcomes(current, after) if foreground else []
         if structural:
             self.verified_outcomes.extend(structural)
-        self.last_structural_change = bool(structural)
-        self.last_visual_delta = delta if delta is not None else float(bool(structural))
+        if primary_verb != "move" and (primary_verb != "wait" or changed or structural):
+            self.last_structural_change = bool(structural)
+            self.last_visual_delta = delta if delta is not None else 0.
         if structural and not changed:
             changed = True
-        if changed or verified:
-            self.recent.clear()
-            self.recent_points.clear()
-        if primary_verb != "wait" or changed:
-            self.last_changed = changed or verified
+        if primary_verb != "move":
+            if changed or verified:
+                self.recent.clear()
+                self.recent_points.clear()
+            if primary_verb != "wait" or changed:
+                self.last_changed = changed or verified
         self.history.append(dict(action=action_text, expected=expected_text, observed=observed_text,
                                  screen_changed=changed))
         return after
@@ -811,9 +830,10 @@ class Runner:
         completed_results = []
         last_cmd = None
         last_mutating_cmd = None
+        last_owner = None
         aborted_msg = ""
         hover_revealed = False
-        any_verified = False
+        final_verified = False
 
         try:
             for idx, step_cmd in enumerate(batch_cmds):
@@ -868,9 +888,10 @@ class Runner:
                 if step_cmd.verb not in ("wait", "inspect", "move", "note"):
                     self.mutations += 1
                     last_mutating_cmd = step_cmd
+                    last_owner = self._contact[:2] if self._contact else task_evidence.identity(batch_view.target)
+                    final_verified = res.startswith("Verified · ")
                 if res.startswith("Verified · "):
                     self.verified_outcomes.append(res)
-                    any_verified = True
         finally:
             self.trace.batch(interrupted=len(completed_cmds) < total)
             self._set_batch_progress(0, 0, "")
@@ -890,8 +911,50 @@ class Runner:
         after = self.settle(settle_cmd, current)
         return self._finalize_post_settle(
             current, after, settle_cmd.verb, action_text, answer["expect"], observed_text,
-            verified=any_verified,
+            verified=final_verified, owner=last_owner,
         )
+
+    def _completion_evidence(self, view, evidence):
+        if not evidence or (self.mutations and not self.last_changed):
+            return ""
+        focused = bool(self.full_desktop and self.mutations)
+        foreground = self.last_owner in (None, task_evidence.identity(view.target))
+        if focused and foreground and task_evidence.window_claim(view, evidence) is False:
+            return ""
+        if view.corroborates(evidence, verified_outcomes=self.verified_outcomes,
+                             focused=focused, owner=self.last_owner):
+            return "screen"
+        if not self.autonomous:
+            return ""
+        if not self.mutations and self.drew_annotations and self.c.annotations:
+            return "marks"
+        if (foreground and self.mutations and self.last_structural_change
+                and task_evidence.simple_window_claim(view, evidence)):
+            return "screen"
+        return ""
+
+    def _complete(self, current, evidence):
+        reason = self._completion_evidence(current, evidence)
+        if not reason and self.autonomous and self.mutations and self.valid():
+            # The planner has declared itself done. Allow one local check for
+            # late-rendering results. Do not buy another turn or replay input.
+            if not self.job.cancelled.wait(.16) and self.valid():
+                after = self.observe()
+                if desk.same(current.target, after.target):
+                    changed, delta = task_evidence.compare(current, after, owner=self.last_owner)
+                    structural = (self._structural_outcomes(current, after)
+                                  if self.last_owner in (None, task_evidence.identity(after.target)) else ())
+                    self.last_changed |= bool(changed or structural)
+                    self.last_structural_change |= bool(structural)
+                    self.last_visual_delta = max(self.last_visual_delta, delta or 0.)
+                    reason = self._completion_evidence(after, evidence)
+        if not reason:
+            if self.last_visual_delta >= .015:
+                self.trace.evidence("visual")
+            return self.finish("Could not verify the final action. Check the app.", unverified=True)
+        self.trace.evidence(reason)
+        unit = "action" if self.mutations == 1 else "actions"
+        return self.finish(f"{self.route} reports completion · {self.mutations} {unit}", evidence, reply_kind="done")
 
     def _ask_turn(self, current):
         """One fresh observation and one reply. No action handlers or retries are reachable."""
@@ -1048,7 +1111,7 @@ class Runner:
                         raise
                     self.refreshes += 1
                     after = self.observe()
-                    changed = current.changed(after)
+                    changed, _ = task_evidence.compare(current, after, owner=self._contact[:2] if self._contact else None)
                     self.history.append(dict(
                         action=" ; ".join(c.as_written for c in batch_cmds),
                         expected=answer["expect"],
@@ -1110,41 +1173,7 @@ class Runner:
                                          observed=obs, screen_changed=False))
                 continue
             if cmd.verb == "done":
-                evidence = cmd.args["text"].strip()
-                strict_ok = current.corroborates(evidence, verified_outcomes=self.verified_outcomes)
-                visual_only_ok = bool(
-                    not strict_ok
-                    and self.autonomous
-                    and evidence
-                    and (
-                        (self.drew_annotations and self.mutations == 0 and self.c.annotations)
-                        or (
-                            self.mutations > 0
-                            and self.last_changed
-                            and (self.last_structural_change or self.last_visual_delta >= 0.015)
-                        )
-                    )
-                )
-                if (self.mutations and not self.last_changed) or not (strict_ok or visual_only_ok):
-                    if self.autonomous and self.recoveries < 3 and self.valid() and turn < LIMIT:
-                        self.recoveries += 1
-                        self.ocr = True
-                        after = self.observe()
-                        changed = current.changed(after)
-                        if changed:
-                            self.last_changed = True
-                        self.history.append(dict(
-                            action=cmd.as_written,
-                            expected=answer["expect"],
-                            observed="Could not corroborate done evidence on screen yet; inspect local_ocr/screen and either finish remaining work or quote exact visible text.",
-                            screen_changed=changed,
-                        ))
-                        current = after
-                        continue
-                    return self.finish("Could not verify the final action. Check the app.")
-                self.trace.evidence("screen" if strict_ok else "marks" if self.mutations == 0 else "visual")
-                unit = "action" if self.mutations == 1 else "actions"
-                return self.finish(f"{self.route} reports completion · {self.mutations} {unit}", evidence, reply_kind="done")
+                return self._complete(current, cmd.args["text"].strip())
             if turn == LIMIT:
                 break
             # Adapt Freefall Brain._repeats and _after_repeat to one action per turn.
@@ -1196,7 +1225,7 @@ class Runner:
                     raise
                 self.refreshes += 1
                 after = self.observe()
-                changed = current.changed(after)
+                changed, _ = task_evidence.compare(current, after, owner=self._contact[:2] if self._contact else None)
                 self.history.append(dict(action=cmd.as_written, expected=answer["expect"],
                                          observed="Target moved. No action sent. Reassess the new screen.",
                                          screen_changed=changed))
@@ -1240,6 +1269,6 @@ class Runner:
             after = self.settle(cmd, current)
             current = self._finalize_post_settle(
                 current, after, cmd.verb, cmd.as_written, answer["expect"], result,
-                verified=result.startswith("Verified · "),
+                verified=result.startswith("Verified · "), owner=self._contact[:2] if self._contact else None,
             )
         self.finish("Task stopped · Step limit reached")

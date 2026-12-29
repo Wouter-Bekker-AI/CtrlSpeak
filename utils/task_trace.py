@@ -21,7 +21,7 @@ _VERBS = {
 }
 _PROVIDERS = ("openai", "helium", "gemini")
 _MODES = ("run", "ask", "guide")
-_RESULTS = ("done", "reply", "question", "paused", "cancelled", "guide", "stopped")
+_RESULTS = ("done", "reply", "question", "paused", "cancelled", "guide", "stopped", "unverified")
 _EVIDENCE = ("none", "screen", "visual", "marks")
 
 

@@ -25,3 +25,8 @@ OpenAI Vision receives a desktop image that can include all monitors. Gemini can
 Recognized vault and security windows are masked, Windows password fields are guarded and common credential formats are removed from structured text. The image can still contain private documents, notifications, account details, QR codes or secrets that are visible as ordinary pixels. Hide sensitive material on every display before starting. Avoid dictating or pasting secrets into the assistant. An on-device review is not permission to send credentials to a planner.
 
 See [Autonomous tasks](DESKTOP_TASKS.md) for setup, provider selection, follow-up speech and troubleshooting.
+
+
+## Evidence after input
+
+A stale or misleading completion claim must not initiate another potentially consequential operation. The desktop runner compares masked frames in physical window coordinates, tracks the recipient of background scroll input, and limits its final recheck to local observation. It uses Freefall’s thumbnail helper under the existing MIT notice. Activity records an unverified outcome when a result cannot be corroborated and the dock drops earlier success cards. Window metadata and OCR are still observations of an app. External services can report a different state. Independently check delivery, payment and storage status before repeating an action.
