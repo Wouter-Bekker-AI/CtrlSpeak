@@ -464,6 +464,7 @@ class CommandPanel:
         dock_root.clearConversation.connect(self._clear_conversation)
         dock_root.clearAnnotations.connect(self._clear_annotations)
         dock_root.copyReply.connect(self._copy_reply)
+        dock_root.readReply.connect(self._read_reply)
         dock_root.overrideListening.connect(self._override_listening_with_text)
         dock_root.startListeningFromInput.connect(self._start_listening_from_input)
         dock_root.dragStarted.connect(self._start_dock_drag)
@@ -620,6 +621,9 @@ class CommandPanel:
             focusable = False
         root = self.dock.rootObject()
         if focusable:
+            speaker = getattr(self.commands, "speaker", None)
+            if speaker is not None:
+                speaker.stop()
             if not self._dock_focusable:
                 self._prev_hwnd = _capture_foreground_hwnd(self._dock_win_id())
                 self._dock_focusable = True
@@ -695,6 +699,16 @@ class CommandPanel:
         if callable(clearer):
             clearer()
         self._annotations([])
+        self.refresh()
+
+    def _read_reply(self):
+        speaker = getattr(self.commands, "speaker", None)
+        if speaker is None:
+            return
+        if speaker.active:
+            speaker.stop()
+        else:
+            self.commands.read_reply()
         self.refresh()
 
     def _copy_reply(self, text):

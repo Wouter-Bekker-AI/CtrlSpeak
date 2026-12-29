@@ -167,7 +167,7 @@ class AuroraBridge(QObject):
                            taskModels=list(config_paths.SUPPORTED_TASK_MODELS), openaiTasksReady=False,
                            agentBarHotkey=str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]),
                            agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
-                           assistantAutoEnable=True, assistantVoiceFollowups=False,
+                           assistantAutoEnable=True, assistantVoiceFollowups=False, assistantSpeakReplies=False,
                            awaitingReply=False, pausedTask=False, replyKind="",
                            persistentCard=False, hasConversation=False,
                            keyPhrasesSupported=not offline,
@@ -314,6 +314,7 @@ class AuroraBridge(QObject):
             agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
             assistantAutoEnable=auto_enable,
             assistantVoiceFollowups=saved.get("assistant_voice_followups") is True,
+            assistantSpeakReplies=saved.get("assistant_speak_replies") is True,
             **self._read_key_phrases_fields(saved),
         )
 
@@ -933,6 +934,19 @@ class AuroraBridge(QObject):
         try:
             self._persist({"assistant_voice_followups": enabled})
             self._publish(assistantVoiceFollowups=enabled, commandError="")
+        except ValueError as error:
+            self._publish(commandError=str(error))
+        self.poll()
+
+    @Slot(bool)
+    def setAssistantSpeakReplies(self, enabled):
+        if self._offline or not self._state["commandsSupported"] or not isinstance(enabled, bool):
+            return
+        if not enabled:
+            self.system.commands.speaker.stop()
+        try:
+            self._persist({"assistant_speak_replies": enabled})
+            self._publish(assistantSpeakReplies=enabled, commandError="")
         except ValueError as error:
             self._publish(commandError=str(error))
         self.poll()

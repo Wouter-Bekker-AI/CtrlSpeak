@@ -1015,3 +1015,18 @@ def test_followup_preference_is_opt_in_and_persists_without_opening_mic(google, 
     b.setAssistantVoiceFollowups(True)
     assert not b.state["assistantVoiceFollowups"]
     assert "save" in b.state["commandError"]
+
+
+def test_spoken_replies_preference_is_local_opt_in_and_reversible(google, monkeypatch):
+    b, _, _ = google
+    assert not b.state["assistantSpeakReplies"]
+    b.setAssistantSpeakReplies(True)
+    assert b.state["assistantSpeakReplies"]
+    assert config_paths.load_settings()["assistant_speak_replies"] is True
+    assert not b.system.commands.speaker.active
+    b.setAssistantSpeakReplies(False)
+    assert not b.state["assistantSpeakReplies"]
+    assert not config_paths.load_settings()["assistant_speak_replies"]
+    monkeypatch.setattr(config_paths, "save_settings", lambda: False)
+    b.setAssistantSpeakReplies(True)
+    assert not b.state["assistantSpeakReplies"] and "save" in b.state["commandError"]

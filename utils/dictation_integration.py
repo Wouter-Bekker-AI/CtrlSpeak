@@ -285,6 +285,13 @@ class DesktopDictationController:
                     self._await_release.add(name)
                 return
             if self.commands and self.commands.enabled:
+                if name in (self.gestures.primary_key, self.gestures.secondary_key):
+                    speaker = getattr(self.commands, "speaker", None)
+                    if speaker is not None:
+                        if not self.commands.busy():
+                            self.commands.pause_listening()
+                        else:
+                            speaker.stop()
                 dock_focused = bool(getattr(self.commands, "dock_input_focused", False))
                 if name == "esc" or self.commands.busy() or (not dock_focused and not self._has_persistent_card()):
                     self.commands.cancel()

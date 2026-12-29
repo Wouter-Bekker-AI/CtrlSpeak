@@ -262,7 +262,7 @@ def main() -> int:
         stack.enter_context(patch("pyaudio.PyAudio", _forbidden))
 
         from PySide6.QtCore import Qt, qInstallMessageHandler, qVersion
-        from PySide6.QtQuick import QQuickWindow
+        from PySide6.QtQuick import QQuickItem, QQuickWindow
         from PySide6.QtTest import QTest
         from utils.config_paths import load_settings
         from utils.qt_gui import ManagementWindow, ensure_management_ui_thread, get_application
@@ -450,6 +450,18 @@ def main() -> int:
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-reply.png"))
                     screenshot_names.append("assistant-reply.png")
+                mock_commands.agent_reply = "The calculation is 611. Would you like a breakdown?"
+                fixture.update(readingReply=True, handsFree=True, replyKind="reply", persistentCard=True,
+                               message="Windows voice playing", conversationTurns=2, hasConversation=True)
+                dry.refresh()
+                QTest.qWait(150)
+                assert "Reading aloud" in dry.dock.rootObject().property("replySecondary")
+                read_button = dry.dock.rootObject().findChild(QQuickItem, "dockReadReplyButton")
+                assert read_button.isVisible() and read_button.property("text") == "Stop"
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-reading.png"))
+                    screenshot_names.append("assistant-reading.png")
+                fixture.update(readingReply=False, handsFree=False)
                 mock_commands.task_detail = ""
                 mock_commands.agent_reply = "Which file should I update with the summary: Report_Q1.txt or Report_Q2.txt?"
                 fixture.update(

@@ -561,24 +561,45 @@ ScrollView {
                 anchors.fill: parent
                 anchors.leftMargin: 15; anchors.rightMargin: 15
                 anchors.topMargin: 13; anchors.bottomMargin: 13
-                spacing: 13
-                GlassSwitch {
-                    objectName: "voiceFollowupSwitch"
-                    text: "Voice follow-ups"
-                    font.pixelSize: 13; font.weight: Font.DemiBold
-                    checked: !!page.s.assistantVoiceFollowups
-                    enabled: page.s.commandsSupported === true
-                    onClicked: page.backend.setAssistantVoiceFollowups(checked)
+                spacing: 16
+                ColumnLayout {
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0
+                    spacing: 3
+                    GlassSwitch {
+                        objectName: "voiceFollowupSwitch"
+                        text: "Voice follow-ups"
+                        Accessible.description: followupDescription.text
+                        font.pixelSize: 13; font.weight: Font.DemiBold
+                        checked: !!page.s.assistantVoiceFollowups
+                        enabled: page.s.commandsSupported === true
+                        onClicked: page.backend.setAssistantVoiceFollowups(checked)
+                    }
+                    Label {
+                        id: followupDescription
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        wrapMode: Text.Wrap; font.pixelSize: 12; color: "#46577D"
+                        text: "After a spoken question, the mic listens for 12 seconds. Your speech route and any API charges still apply."
+                    }
                 }
-                Rectangle {
-                    width: 1; color: "#D2E2F9"; Layout.fillHeight: true
-                }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    wrapMode: Text.Wrap; font.pixelSize: 12; color: "#46577D"
-                    text: "After you hold " + (page.c.key || "f8").toUpperCase() +
-                          " to ask, listen for a reply for 12 seconds. Esc stops. Your speech route and any API charges still apply."
+                Rectangle { width: 1; color: "#D2E2F9"; Layout.fillHeight: true }
+                ColumnLayout {
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0
+                    spacing: 3
+                    GlassSwitch {
+                        objectName: "speakRepliesSwitch"
+                        text: "Read answers aloud"
+                        Accessible.description: speechDescription.text
+                        font.pixelSize: 13; font.weight: Font.DemiBold
+                        checked: !!page.s.assistantSpeakReplies
+                        enabled: page.s.commandsSupported === true
+                        onClicked: page.backend.setAssistantSpeakReplies(checked)
+                    }
+                    Label {
+                        id: speechDescription
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        wrapMode: Text.Wrap; font.pixelSize: 12; color: "#46577D"
+                        text: "Use a local Windows voice for short answers to spoken requests. Others nearby can hear. Esc stops playback."
+                    }
                 }
             }
         }

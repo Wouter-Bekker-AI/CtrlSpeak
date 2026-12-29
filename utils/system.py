@@ -399,7 +399,7 @@ def get_passive_listener():
             _passive_listener = PassivePhraseListener(
                 pyaudio_context=_managed_pyaudio,
                 yield_event=_passive_yield_event,
-                is_busy=is_transcription_busy,
+                is_busy=lambda: commands.speaker.guarded or is_transcription_busy(),
                 is_client_enabled=lambda: bool(client_enabled),
                 resolve_device_index=_resolve_input_device_index,
                 action_handler=_handle_key_phrase_internal_action,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import time
 from utils import command_planner, config_paths, task_openai
 from utils.screen_assistant import ScreenAssistant
 from utils.screen_privacy import scrub
+from utils.spoken_reply import LocalReader
 from utils.command_ai import Decision, safe_goal
 from utils.command_intents import Intent, Unavailable, normalized, parse, recognize
 from utils.config_paths import get_logger
@@ -105,6 +107,7 @@ class Commands:
         self.assistant = ScreenAssistant(self)
         self.listen_after = self.level = 0.
         self.followup_until = 0.
+        self.speaker = LocalReader(host, clock=clock)
         self.heard = self.task_detail = ''
         self.conversation = ConversationState()
         self.planner = ""
@@ -295,8 +298,22 @@ class Commands:
         except Exception:
             return False
 
+    def read_reply(self):
+        """Read just the current reply on explicit request, never a previous turn."""
+        with getattr(self.host, "_transcription_state_lock", nullcontext()):
+            if getattr(self.host, "is_transcription_busy", lambda: False)():
+                return False
+            with self.lock:
+                if (self.busy() or not self.assistant.enabled or not self.host.client_enabled
+                        or self.conversation.reply_kind not in ("question", "reply")
+                        or not self.conversation_context()):
+                    return False
+                self.pause_listening()
+                return self.speaker.speak(self.conversation.last_reply)
+
     def clear_conversation(self) -> None:
         with self.lock:
+            self.speaker.stop()
             if self.followup_until:
                 self.pause_listening()
             self.discard_capture()
@@ -396,6 +413,7 @@ class Commands:
             job = self.request
             if job and self.phase != "listening":
                 return False
+            self.speaker.stop()
             self.assistant.live = False
             self.followup_until = self.level = 0.
             if job:
@@ -437,6 +455,8 @@ class Commands:
                         conversationTurns=len(conv.turns),
                         followupSeconds=max(0, min(FOLLOWUP_SECONDS, int(self.followup_until - now + .999))),
                         followupActive=bool(self.followup_until),
+                        readingReply=self.speaker.active,
+                        speechNotice=self.speaker.error,
                         reducedMotion=self.host.settings.get("reduced_motion") is True,
                         voiceDetected=bool(job and job.speaking and self.phase == "listening"),
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
@@ -462,8 +482,11 @@ class Commands:
                     or self.phase == "recognizing"):
                 self.assistant.live = False
             self.listen_after = self.clock() + .45
-            if (job.voice and job.answer_kind in ("reply", "question")
-                    and not self.assistant.live and not job.cancelled.is_set() and self._allow_followup()):
+            spoke = job.voice and job.answer_kind in ("reply", "question") and not job.cancelled.is_set()
+            if (spoke and self.host.settings.get("assistant_speak_replies") is True
+                    and self.assistant.enabled and self.host.client_enabled):
+                self.speaker.speak(self.conversation.last_reply, automatic=True)
+            if spoke and not self.assistant.live and self._allow_followup():
                 self.assistant.live = True
                 self.followup_until = self.listen_after + FOLLOWUP_SECONDS
             self.rect, self.panel = outline, None
@@ -487,6 +510,7 @@ class Commands:
 
     def cancel(self, message="Cancelled", *, preserve_pause=True):
         with self.lock:
+            self.speaker.stop()
             self.discard_capture()
             self.assistant.live = False
             self.followup_until = 0.
@@ -552,6 +576,8 @@ class Commands:
             self._finish(job, reason.get(self.phase, "Command interrupted. Try again."))
 
     def listen(self):
+        if self.speaker.active:
+            self.pause_listening()
         owner = getattr(self.host, "_dictation_controller", None)
         if owner and owner.listen_hands_free():
             return
@@ -587,6 +613,7 @@ class Commands:
                 return False
             if continuing and not self.assistant.live:
                 return False
+            self.speaker.stop()
             if self.followup_until:
                 if not continuing:
                     self.pause_listening()
@@ -941,6 +968,14 @@ class Commands:
 
     def poll(self, healthy=True):
         with self.lock:
+            if not healthy or not self.host.client_enabled:
+                self.speaker.stop()
+            # Do not send our own output to the speech route. The reply timer
+            # starts after playback and the short speaker echo tail.
+            if self.speaker.guarded and self.assistant.live and not self.request:
+                self.listen_after = self.clock() + .12
+                if self.followup_until:
+                    self.followup_until = self.listen_after + FOLLOWUP_SECONDS
             if self.followup_until and (not healthy or not self._allow_followup() or (
                     self.clock() >= self.followup_until and not (self.request and self.request.speaking))):
                 self.pause_listening()
@@ -953,6 +988,7 @@ class Commands:
             if self.conversation.active() and self.conversation.updated_at:
                 if (self.clock() - self.conversation.updated_at) >= CONVERSATION_TTL:
                     self.conversation.clear()
+                    self.speaker.stop()
                     if not job:
                         self.task_detail = ""
             if self.clock() >= self.until and (not job or self.phase == "listening"):

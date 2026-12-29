@@ -62,6 +62,27 @@ def verify(root):
     from types import SimpleNamespace
     from unittest.mock import patch
 
+    # This exercises the shipping native speech entry point without an audio
+    # device, a network provider or any sound played on the runner.
+    def synthesize(text):
+        return subprocess.run([str(win.reader()), "speak-test"], input=text.encode("utf-8"),
+                              capture_output=True, timeout=25, check=False)
+
+    bad = synthesize("<speak>Not accepted as markup.</speak>")
+    assert bad.returncode == 5 and not bad.stdout
+    rendered = synthesize("CtrlSpeak. Which window did you mean?")
+    if rendered.returncode == 6:
+        import winreg
+        path = r"SOFTWARE\Microsoft\Speech\Voices\Tokens"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as tokens:
+            names = [winreg.EnumKey(tokens, idx) for idx in range(winreg.QueryInfoKey(tokens)[0])]
+        assert not any(name.upper().startswith(("TTS_MS_", "MSTTS_V")) for name in names)
+        print("Windows has no installed desktop voice. Verified text-only fallback and markup rejection.", flush=True)
+    else:
+        assert rendered.returncode == 0, (rendered.returncode, rendered.stderr[:120])
+        assert int(rendered.stdout) > 1000
+        print("Windows local voice rendered into memory. Bytes", int(rendered.stdout), flush=True)
+
     app = QApplication.instance() or QApplication(["screen-fixture"])
 
     def run(fn, *args):
@@ -222,7 +243,7 @@ def verify(root):
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
     assert not tabs.isMinimized()
-    other.setWindowTitle("CtrlSpeak 0.15.24 · Aurora Glass")
+    other.setWindowTitle("CtrlSpeak 0.15.25 · Aurora Glass")
     speak("Minimize the Control Speak window", pointer=False)
     assert other.isMinimized()
     speak("Restore it", pointer=False)

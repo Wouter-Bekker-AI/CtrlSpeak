@@ -22,6 +22,7 @@ Item {
     signal clearConversation()
     signal clearAnnotations()
     signal copyReply(string text)
+    signal readReply()
     signal overrideListening(string initialText)
     signal startListeningFromInput()
     signal dragStarted()
@@ -34,6 +35,7 @@ Item {
     readonly property bool reducedMotion: !!info.reducedMotion
     readonly property bool timedFollowup: hearing && !!info.followupActive
     readonly property bool userSpeaking: hearing && !!info.voiceDetected
+    readonly property bool reading: !!info.readingReply
     readonly property int remaining: Math.max(0, Math.min(12, Number(info.followupSeconds || 0)))
     readonly property bool working: !!info.visible && info.phase !== "result" && info.phase !== "idle"
     readonly property bool runningTask: !!info.runningTask
@@ -127,6 +129,7 @@ Item {
     readonly property string replySecondary: {
         if (hasNumbers) return ""
         var msg = String(info.message || "").trim()
+        if (reading) return "Reading aloud · Mic paused"
         if (hearing && persistentCard) return "Speak now or choose Type"
         if (awaitingReply) return msg && msg !== replyPrimary ? msg : "Waiting for your reply · Type above or × to clear"
         if (pausedTask) return msg && msg !== replyPrimary ? msg : "Paused · Type above to continue or steer, or × to clear"
@@ -313,7 +316,7 @@ Item {
                 AssistantOrb {
                     Layout.preferredWidth: 38
                     Layout.preferredHeight: 38
-                    pulsing: !dock.reducedMotion && (dock.working || dock.hearing || !!dock.info.handsFree)
+                    pulsing: !dock.reducedMotion && (dock.working || dock.reading || !!dock.info.handsFree)
                     listening: dock.hearing
                     level: dock.level
                 }
@@ -575,10 +578,10 @@ Item {
                     objectName: "listenAssistant"
                     implicitWidth: 78
                     implicitHeight: 34
-                    visible: !dock.working && !dock.info.handsFree
+                    visible: !dock.working && (!dock.info.handsFree || dock.reading)
                     hoverEnabled: true
                     text: "Listen"
-                    Accessible.name: "Start hands-free listening"
+                    Accessible.name: dock.reading ? "Interrupt speech and start listening" : "Start hands-free listening"
                     background: Rectangle {
                         radius: 17
                         border.width: 1
@@ -617,7 +620,7 @@ Item {
                     objectName: "dockStopButton"
                     implicitHeight: 34
                     implicitWidth: Math.max(76, stopLabel.implicitWidth + 24)
-                    visible: dock.working || !!dock.info.handsFree
+                    visible: dock.working || (!!dock.info.handsFree && !dock.reading)
                     hoverEnabled: true
                     readonly property bool isStop: dock.runningTask || (dock.working && !dock.hearing)
                     text: isStop ? "Stop · Esc" : dock.info.handsFree ? "Pause · Esc" : "Cancel"
@@ -955,6 +958,15 @@ Item {
                                 }
                             }
 
+                            Label {
+                                objectName: "dockSpeechError"
+                                visible: !!dock.info.speechNotice
+                                Layout.fillWidth: true
+                                text: dock.info.speechNotice || ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: Theme.warning; font.pixelSize: 12
+                            }
                             Flickable {
                                 id: replyScroll
                                 objectName: "dockReplyScroll"
@@ -999,6 +1011,44 @@ Item {
                         RowLayout {
                             Layout.alignment: Qt.AlignTop
                             spacing: 4
+
+                            Button {
+                                id: readReplyBtn
+                                objectName: "dockReadReplyButton"
+                                visible: !dock.working && !dock.hasNumbers && (dock.awaitingReply || dock.replyKind === "reply")
+                                implicitHeight: 26
+                                implicitWidth: readRow.implicitWidth + 20
+                                hoverEnabled: true
+                                text: dock.reading ? "Stop" : "Read"
+                                Accessible.name: dock.reading ? "Stop reading aloud" : "Read reply aloud with Windows"
+                                background: Rectangle {
+                                    radius: 13
+                                    color: dock.reading ? "#D4E5FF" : readReplyBtn.hovered ? "#EEF4FF" : "white"
+                                    border.color: readReplyBtn.visualFocus ? Theme.accent : "#B8CCF8"
+                                    Behavior on color { enabled: !dock.reducedMotion; ColorAnimation { duration: 120 } }
+                                }
+                                contentItem: Item {
+                                    Row {
+                                        id: readRow
+                                        anchors.centerIn: parent
+                                        spacing: 4
+                                        Image {
+                                            source: "../../assets/aurora/agent-speaker.svg"
+                                            sourceSize: Qt.size(32,32)
+                                            width: 15; height: 15
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            Accessible.ignored: true
+                                        }
+                                        Text {
+                                            text: readReplyBtn.text
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            font.family: Theme.fontFamily; font.pixelSize: 11
+                                            font.weight: Font.DemiBold; color: "#1946A9"
+                                        }
+                                    }
+                                }
+                                onClicked: dock.readReply()
+                            }
 
                             Button {
                                 id: copyReplyBtn

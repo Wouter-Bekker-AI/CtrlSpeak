@@ -14,7 +14,7 @@ def build():
     refs = ["/reference:" + str(framework / "WPF" / (lib + ".dll"))
             for lib in ("WindowsBase", "UIAutomationClient", "UIAutomationTypes")]
     subprocess.run([str(framework / "csc.exe"), "/nologo", "/optimize+", "/platform:x64",
-                    "/reference:System.Web.Extensions.dll", *refs, "/out:" + str(target), str(source)],
+                    "/reference:System.Web.Extensions.dll", "/reference:Microsoft.CSharp.dll", *refs, "/out:" + str(target), str(source)],
                    check=True, timeout=50)
     return target
 

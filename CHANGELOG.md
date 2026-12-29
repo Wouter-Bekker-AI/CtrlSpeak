@@ -4,6 +4,13 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.25 — 2026-12-29
+
+- Choose Read beside an answer or turn on Read answers aloud under Commands to hear short replies to spoken requests. Automatic playback starts off.
+- Readout uses a local Microsoft desktop voice. No text is sent to another service for playback. CtrlSpeak skips potential secrets, links and markup, though others nearby can still hear private content.
+- Listening for key phrases pauses during speech. The voice follow-up countdown waits for playback to finish. You can interrupt with Listen, Esc or a dictation key.
+- The visual answer remains available if a voice is missing or Windows audio is unavailable.
+
 ## 0.15.24 — 2026-12-29
 
 - Turn on Voice follow-ups in Commands to get a visible 12-second reply window after a spoken question. Silence sends no audio. Typed requests leave it off.

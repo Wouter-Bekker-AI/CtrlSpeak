@@ -393,6 +393,21 @@ def test_agent_bar_persistent_cards_copy_clear_and_voice_typing_handoff(qt_app):
         assert scroll is not None and scroll.property("contentHeight") > scroll.property("height")
         assert root.property("preferredHeight") <= 300
 
+        def set_reading(active):
+            events.append(("voice", active))
+            fixture["readingReply"] = active
+            commands.speaker.active = active
+        commands.speaker = SimpleNamespace(active=False, stop=lambda: set_reading(False))
+        commands.read_reply = lambda: set_reading(True)
+        read_btn = root.findChild(QQuickItem, "dockReadReplyButton")
+        assert read_btn is not None and read_btn.isVisible()
+        assert QMetaObject.invokeMethod(read_btn, "click")
+        assert read_btn.property("text") == "Stop"
+        assert "Mic paused" in root.property("replySecondary")
+        assert QMetaObject.invokeMethod(read_btn, "click")
+        assert events[-2:] == [("voice", True), ("voice", False)]
+        assert read_btn.property("text") == "Read"
+
         copy_btn = root.findChild(QQuickItem, "dockCopyReplyButton")
         assert copy_btn is not None and QMetaObject.invokeMethod(copy_btn, "click")
         QTest.qWait(30)

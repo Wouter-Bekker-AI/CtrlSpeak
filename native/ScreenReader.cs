@@ -442,12 +442,48 @@ internal static class ScreenReader {
         }
     }
 
+    // A one-shot child, deliberately separate from the persistent UIA pipe.
+    // Use the Windows desktop voice tokens only. No cloud speech, file or XML mode.
+    static int SpeakLocal(bool test) {
+        string line = Console.In.ReadToEnd().Trim();
+        if (line.Length == 0 || line.Length > 2400 || line.IndexOfAny(new[] { '<', '>', '\0' }) >= 0) return 5;
+        dynamic voice = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpVoice", true));
+        dynamic tokens = voice.GetVoices("", "");
+        const string location = @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\Tokens\";
+        bool found = false;
+        for (int i = 0; i < tokens.Count; ++i) {
+            dynamic token = tokens.Item(i);
+            string id = (string)token.Id;
+            if (!id.StartsWith(location + "TTS_MS_", StringComparison.OrdinalIgnoreCase) &&
+                !id.StartsWith(location + "MSTTS_V", StringComparison.OrdinalIgnoreCase)) continue;
+            voice.Voice = token;
+            found = true;
+            break;
+        }
+        if (!found) return 6;
+        dynamic memory = null;
+        if (test) {
+            memory = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpMemoryStream", true));
+            voice.AudioOutputStream = memory;
+        }
+        const int SVSFIsNotXML = 16;
+        voice.Speak(line, SVSFIsNotXML);
+        if (test) {
+            byte[] pcm = (byte[])memory.GetData();
+            if (pcm == null || pcm.Length < 1000) return 7;
+            Console.WriteLine(pcm.Length);
+        }
+        return 0;
+    }
+
     [MTAThread]
     static int Main(string[] args) {
         try {
             SetProcessDpiAwarenessContext(new IntPtr(-4));
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
             Console.InputEncoding = new System.Text.UTF8Encoding(false);
+            if (args.Length == 1 && (args[0] == "speak" || args[0] == "speak-test"))
+                return SpeakLocal(args[0] == "speak-test");
             var json = new JavaScriptSerializer();
             json.MaxJsonLength = 8388608;
             if (args.Length >= 1 && args[0] == "serve") {
