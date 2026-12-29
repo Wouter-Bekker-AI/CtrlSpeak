@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -109,10 +110,16 @@ def one(qt, folder, mode):
                 field = next((r for r in controls if r["role"] == "edit" and r["label"] == "City filter"), None)
                 assert field, [(r["role"], r["label"]) for r in controls]
                 x, y = field["grid"]
+                if mode == "serial":
+                    return dict(action=f"click {x} {y}", expect="City filter focused", review=False)
                 return dict(action=f"click {x} {y}", steps=['type "lilac"', "press enter"],
                             expect="Found lilac", review=False)
-            assert len(turns) == 2
-            if mode == "normal":
+            if mode == "serial" and len(turns) == 2:
+                return dict(action='type "lilac"', expect="Query entered", review=False)
+            if mode == "serial" and len(turns) == 3:
+                return dict(action="press enter", expect="Found lilac", review=False)
+            assert len(turns) == (4 if mode == "serial" else 2)
+            if mode in ("normal", "serial"):
                 assert any(c["label"] == "Found lilac" for c in controls), controls
                 return dict(action='done "Found lilac"', expect="result visible", review=False)
             assert "skipped" in str(state["previous_steps"]).lower(), state["previous_steps"]
@@ -143,17 +150,21 @@ def one(qt, folder, mode):
             report = json.loads(cmd.task_report() or "{}")
             print("Native sequence", mode, "events", kinds, "turns", turns, "time", round(elapsed,2),
                   "stages", sorted(phases), "outcome", cmd.message, "report", report)
-            assert kinds.count("pointer") == 1 and len(turns) == 2
+            assert kinds.count("pointer") == 1 and len(turns) == (4 if mode == "serial" else 2)
             assert not any(e[2] for e in entries)
             assert "wrong enter" not in kinds and "wrong text" not in kinds
-            assert report["batches"] == 1 and report["interruptedBatches"] == int(mode != "normal")
-            if mode == "normal":
+            assert report["batches"] == int(mode != "serial")
+            assert report["interruptedBatches"] == int(mode in ("on-click", "on-text"))
+            if mode in ("normal", "serial"):
+                assert report["result"] == "done" and report["actions"] == ["click", "type", "key"]
+                assert report["turns"] == len(turns) and not report["replans"]
                 assert kinds.count("search") == 1 and entries[-1] == ["search", "lilac", ""]
             elif mode == "on-click":
                 assert kinds == ["pointer"]
             else:
                 assert entries[-1] == ["input", "lilac", ""] and "search" not in kinds
             print("Passed", mode, "scale", os.environ["QT_SCALE_FACTOR"], flush=True)
+            return report["totalMs"]
     finally:
         if panel:
             panel.dispose()
@@ -174,3 +185,14 @@ if __name__ == "__main__":
             qt.setQuitOnLastWindowClosed(False)
             for mode in ("normal", "on-click", "on-text"):
                 one(qt, Path(temp)/mode, mode)
+            # Measure the same form with the same pointer pace after setup.
+            # Alternate order so neither path always benefits from a hot cache.
+            times = {"serial": [], "normal": []}
+            for pair in range(6):
+                order = ["normal", "serial"] if pair % 2 else ["serial", "normal"]
+                for mode in order:
+                    ms = one(qt, Path(temp)/f"{pair}-{mode}", mode)
+                    times[mode].append(ms)
+            result = {"scale": os.environ["QT_SCALE_FACTOR"], "times": times,
+                      "serial": statistics.median(times["serial"]), "batch": statistics.median(times["normal"])}
+            print("Offline paired milliseconds", json.dumps(result), flush=True)
