@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -172,6 +173,35 @@ def verify():
             assert window.property("currentPage") == "Guide" and len(turns) == 2, turns
             assert commands.task_detail == "Guide", commands.message
             print("Aurora autonomous task switch, Run and verified Guide navigation passed", flush=True)
+
+            window.setProperty("currentPage", "Commands")
+            QTest.qWait(180)
+            click(window, "voiceFollowupSwitch")
+            assert app.bridge.state["assistantVoiceFollowups"] and not commands.assistant.live
+            commands.record_conversation(goal="Explain this", kind="question", reply="Which file?")
+            entered = threading.Event()
+
+            def silence(_path, stop, endpoint):
+                entered.set()
+                assert stop.wait(4)
+
+            with patch.object(system, "record_audio", silence), patch(
+                    "utils.voice_commands.recognize", side_effect=AssertionError("Unexpected transcription")) as speech:
+                click(panel.dock.rootObject(), "listenAssistant")
+                assert entered.wait(2)
+                refresh()
+                assert panel.dock.rootObject().property("hasResultBanner")
+                # Simulate the low-level hook before Qt gets the physical button press.
+                x, y, w, h = commands.dock_rect
+                owner._click(x + w // 2, y + h // 2, SimpleNamespace(name="left"), True)
+                click(panel.dock.rootObject(), "dockTypeOverrideButton")
+                commands.worker.join(2)
+                assert not commands.busy() and not commands.assistant.live
+                assert commands.conversation_card()["reply"] == "Which file?"
+                assert panel.dock.rootObject().property("inputActive")
+                speech.assert_not_called()
+            assert not panel.dock.flags() & Qt.WindowDoesNotAcceptFocus
+            print("Aurora Listen to Type handoff kept the question and dropped microphone audio", flush=True)
     finally:
         commands.configure(False, False, False, commands.key)
         panel.dispose()

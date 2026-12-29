@@ -997,3 +997,21 @@ def test_helium_can_be_saved_while_commands_are_off_without_arming(google, monke
     path = "other/agy.exe"
     b.enablePlanner(True)
     assert not b.state["heliumSaved"] and not b.state["commands"]["enabled"]
+
+
+def test_followup_preference_is_opt_in_and_persists_without_opening_mic(google, monkeypatch):
+    b, _, _ = google
+    c = b.system.commands
+    assert not b.state["assistantVoiceFollowups"]
+    b.setAssistantVoiceFollowups(True)
+    assert b.state["assistantVoiceFollowups"] is True
+    assert config_paths.load_settings()["assistant_voice_followups"] is True
+    assert not c.assistant.live and c.request is None
+    c.followup_until, c.assistant.live = 15, True
+    b.setAssistantVoiceFollowups(False)
+    assert not c.assistant.live and not c.followup_until
+    assert config_paths.load_settings()["assistant_voice_followups"] is False
+    monkeypatch.setattr(config_paths, "save_settings", lambda: False)
+    b.setAssistantVoiceFollowups(True)
+    assert not b.state["assistantVoiceFollowups"]
+    assert "save" in b.state["commandError"]

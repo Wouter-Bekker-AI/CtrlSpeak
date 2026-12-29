@@ -382,9 +382,16 @@ class DesktopDictationController:
         if not self._closed and pressed and self.commands and self.commands.enabled:
             in_dock = False
             dock_rect = getattr(self.commands, "dock_rect", None)
-            if dock_rect and not self.commands.busy() and getattr(button, "name", "") == "left":
+            if dock_rect and getattr(button, "name", "") == "left":
                 a, b, w, h = dock_rect
                 in_dock = a <= x < a + w and b <= y < b + h
+                if in_dock and self.commands.busy():
+                    # Mouse-down arrives before the QML Type button. Cut the
+                    # mic immediately, keeping the question for the typed answer.
+                    # Every other busy phase still honors physical takeover.
+                    pause = getattr(self.commands, "pause_listening", None)
+                    in_dock = (getattr(self.commands, "phase", None) == "listening"
+                               and callable(pause) and pause())
             if not in_dock and not self._has_persistent_card():
                 self.commands.mouse(x, y, getattr(button, "name", "") == "left")
         if not self._closed and pressed and self.busy():

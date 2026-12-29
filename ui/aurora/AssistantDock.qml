@@ -31,6 +31,10 @@ Item {
     signal layoutChanged()
 
     readonly property bool hearing: info.phase === "listening"
+    readonly property bool reducedMotion: !!info.reducedMotion
+    readonly property bool timedFollowup: hearing && !!info.followupActive
+    readonly property bool userSpeaking: hearing && !!info.voiceDetected
+    readonly property int remaining: Math.max(0, Math.min(12, Number(info.followupSeconds || 0)))
     readonly property bool working: !!info.visible && info.phase !== "result" && info.phase !== "idle"
     readonly property bool runningTask: !!info.runningTask
     readonly property string shortcut: (info.key || "f8").toUpperCase()
@@ -45,7 +49,7 @@ Item {
     readonly property string promptPlaceholder: {
         if (awaitingReply) return "Reply to CtrlSpeak…"
         if (pausedTask) return "Continue or steer…"
-        if (replyKind === "reply") return "Ask a follow-up…"
+        if (replyKind === "reply" || replyKind === "done") return "Ask a follow-up…"
         return "Ask CtrlSpeak to do something…"
     }
 
@@ -81,11 +85,13 @@ Item {
     readonly property bool hasBatch: batchTotal > 1 && batchStep > 0
     readonly property string elevatedNotice: String(info.elevatedNotice || "").trim()
     readonly property bool hasElevatedNotice: elevatedNotice.length > 0
-    readonly property bool hasResultBanner: !working && (
-        hasNumbers || persistentCard || info.phase === "result"
+    readonly property bool hasResultBanner: (hearing && persistentCard) || (!working && (
+        hasNumbers || persistentCard
         || (!!info.visible && (!!info.message || !!info.heard || agentReply.length > 0))
-    )
+    ))
     readonly property string stepReadout: {
+        if (userSpeaking) return "Listening to you…"
+        if (timedFollowup) return "Listening for your reply  ·  " + remaining + "s"
         if (hearing) return info.handsFree ? "Listening · Hands-free" : "Listening"
         var msg = String(info.message || "").trim()
         var stepNum = Number(info.step || 0)
@@ -121,6 +127,7 @@ Item {
     readonly property string replySecondary: {
         if (hasNumbers) return ""
         var msg = String(info.message || "").trim()
+        if (hearing && persistentCard) return "Speak now or choose Type"
         if (awaitingReply) return msg && msg !== replyPrimary ? msg : "Waiting for your reply · Type above or × to clear"
         if (pausedTask) return msg && msg !== replyPrimary ? msg : "Paused · Type above to continue or steer, or × to clear"
         if (replyKind === "reply") {
@@ -184,7 +191,10 @@ Item {
     onWorkingChanged: if (working) pickerOpen = false
     onPreferredHeightChanged: layoutChanged()
     onPickerOpenChanged: layoutChanged()
-    onReplyPrimaryChanged: copiedFeedback = false
+    onReplyPrimaryChanged: {
+        copiedFeedback = false
+        if (replyScroll) replyScroll.contentY = 0
+    }
 
     Timer {
         id: copiedTimer
@@ -220,7 +230,8 @@ Item {
         anchors.margins: 6
         radius: 23
         border.width: 1.5
-        border.color: dock.hearing ? "#20D3BE" : dock.inputActive ? "#4C83F7" : "#CEDBF8"
+        border.color: dock.hearing ? "#20C1B2" : dock.inputActive ? "#4C83F7" : "#CEDBF8"
+        Behavior on border.color { enabled: !dock.reducedMotion; ColorAnimation { duration: 140 } }
         gradient: Gradient {
             orientation: Gradient.Horizontal
             GradientStop { position: 0.0; color: "#E8F7FF" }
@@ -302,7 +313,7 @@ Item {
                 AssistantOrb {
                     Layout.preferredWidth: 38
                     Layout.preferredHeight: 38
-                    pulsing: dock.working || dock.hearing || !!dock.info.handsFree
+                    pulsing: !dock.reducedMotion && (dock.working || dock.hearing || !!dock.info.handsFree)
                     listening: dock.hearing
                     level: dock.level
                 }
@@ -419,16 +430,39 @@ Item {
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             visible: text.length > 0
-                            text: dock.info.heard ? "“" + dock.info.heard + "”"
+                            text: dock.hearing && dock.persistentCard ? "Esc stops the microphone"
+                                  : dock.info.heard ? "“" + dock.info.heard + "”"
                                   : (dock.hearing ? ((dock.info.message || "Esc pauses") + " · Click Type to type instead") : "")
                         }
                     }
 
+                    Rectangle {
+                        objectName: "dockFollowupMeter"
+                        anchors.top: statusCol.bottom
+                        anchors.topMargin: 3
+                        width: parent.width
+                        height: 3; radius: 1.5
+                        visible: dock.timedFollowup && !dock.userSpeaking
+                        color: "#C7E5EA"
+                        Accessible.role: Accessible.ProgressBar
+                        Accessible.name: "Voice reply time remaining, " + dock.remaining + " seconds"
+                        Rectangle {
+                            height: parent.height
+                            width: parent.width * dock.remaining / 12
+                            radius: 1.5
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: "#256AF5" }
+                                GradientStop { position: 1; color: "#00A78A" }
+                            }
+                            Behavior on width { enabled: !dock.reducedMotion && dock.timedFollowup; NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
+                        }
+                    }
                     MouseArea {
                         anchors.fill: statusCol
                         visible: dock.hearing
                         cursorShape: Qt.IBeamCursor
-                        onClicked: dock.overrideListening("")
+                        onPressed: dock.overrideListening("")
                     }
                 }
 
@@ -457,7 +491,7 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
-                    onClicked: dock.overrideListening("")
+                    onPressed: dock.overrideListening("")
                 }
 
                 Button {
@@ -502,7 +536,8 @@ Item {
                         radius: 16
                         color: dock.pickerOpen ? "#DCE8FF" : modelPill.hovered && modelPill.enabled ? "#E9F1FF" : "#EFF4FF"
                         border.width: 1
-                        border.color: dock.pickerOpen ? Theme.accent : "#C7D6FA"
+                        border.color: dock.pickerOpen || modelPill.visualFocus ? Theme.accent : "#C7D6FA"
+                        Behavior on color { enabled: !dock.reducedMotion; ColorAnimation { duration: 120 } }
                     }
                     contentItem: RowLayout {
                         id: pillRow

@@ -289,3 +289,28 @@ def test_insufficient_space_stops_before_any_download_or_replacement(signed_delt
     with pytest.raises(u.UpdateError,match='insufficient_space'):
         u.download_release(f.release,f.transaction,session=f.session)
     assert not f.session.calls and f.base.read_bytes()==before
+
+
+def test_deadline_checked_on_immediate_success_before_accepting_candidate(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    output = tmp_path / "candidate"
+    times = iter((100., 101.1))
+    monkeypatch.setattr(binary, "time", SimpleNamespace(monotonic=lambda: next(times)))
+    monkeypatch.setattr(binary, "verified_tool", lambda: tmp_path / "fixture")
+
+    def finished(*_args, **_kwargs):
+        output.write_bytes(b"would pass a size-only check")
+        return SimpleNamespace(poll=lambda: 0, returncode=0)
+
+    monkeypatch.setattr(binary.subprocess, "Popen", finished)
+    with pytest.raises(binary.PatchError, match="deadline"):
+        binary.run_tool([], output=output, maximum_output=1000, timeout=1)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
+def test_invalid_deadline_never_launches_tool(tmp_path, timeout, monkeypatch):
+    monkeypatch.setattr(binary, "verified_tool", lambda: pytest.fail("unexpected process launch"))
+    with pytest.raises(binary.PatchError, match="deadline"):
+        binary.run_tool([], output=tmp_path / "out", maximum_output=1000, timeout=timeout)

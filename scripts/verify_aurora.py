@@ -464,6 +464,16 @@ def main() -> int:
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-question.png"))
                     screenshot_names.append("assistant-question.png")
+                fixture.update(phase="listening", visible=True, handsFree=True, followupActive=True,
+                               followupSeconds=8, voiceDetected=False, message="Speak now or choose Type")
+                dry.refresh()
+                QTest.qWait(250)
+                assert dry.dock.rootObject().property("hasResultBanner")
+                assert "8s" in dry.dock.rootObject().property("stepReadout")
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-followup.png"))
+                    screenshot_names.append("assistant-followup.png")
+                fixture.update(phase="idle", visible=False, handsFree=False, followupActive=False, followupSeconds=0)
                 mock_commands.agent_reply = "Stopped after Step 4 of 24 on Chrome. Your form draft is still open."
                 fixture.update(
                     replyKind="paused", awaitingReply=False, pausedTask=True, persistentCard=True,

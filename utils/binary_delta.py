@@ -1,5 +1,6 @@
 """Bounded native VCDIFF encoding/application; never patches an installed file."""
 from pathlib import Path
+import math
 import os
 import signal
 import subprocess
@@ -30,6 +31,9 @@ def run_tool(arguments, *, output, maximum_output, timeout=120, cancel=None):
     output = Path(output)
     if cancel is not None and cancel.is_set():
         raise PatchCancelled("Patch operation cancelled")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise PatchError("Patch operation exceeded its deadline")
+    deadline = time.monotonic() + timeout
     environment = dict(os.environ)
     environment.pop("XDELTA", None)
     environment.pop("XDELTA3", None)
@@ -40,7 +44,6 @@ def run_tool(arguments, *, output, maximum_output, timeout=120, cancel=None):
     try:
         process = subprocess.Popen([str(verified_tool()), *map(str, arguments)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment, **options)
-        deadline = time.monotonic() + timeout
         while process.poll() is None:
             if cancel is not None and cancel.is_set():
                 raise PatchCancelled("Patch operation cancelled")
@@ -51,6 +54,10 @@ def run_tool(arguments, *, output, maximum_output, timeout=120, cancel=None):
             time.sleep(0.05)
         if cancel is not None and cancel.is_set():
             raise PatchCancelled("Patch operation cancelled")
+        # A very fast child can finish before the first poll. Include process
+        # startup and recheck the deadline even if the loop never ran.
+        if time.monotonic() >= deadline:
+            raise PatchError("Patch operation exceeded its deadline")
         if output.is_file() and output.stat().st_size > maximum_output:
             raise PatchTooLarge("Patch output exceeds the signed size limit")
         if process.returncode or not output.is_file():

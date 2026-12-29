@@ -214,6 +214,9 @@ def test_agent_bar_focus_handoff_model_switch_and_non_activating_execution(qt_ap
         assert root.property("hasResultBanner") is True
         assert root.property("replyPrimary") == "611"
         assert "gpt-6.3-astra" in root.property("replySecondary")
+        fixture.update(visible=False)
+        panel.refresh()
+        assert not root.property("hasResultBanner")
     finally:
         panel.dispose()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

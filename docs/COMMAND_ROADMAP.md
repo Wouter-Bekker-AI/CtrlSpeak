@@ -28,6 +28,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.21 | Reliable multi-step input | Keep a sequence of clicks and keystrokes in the intended window, even when a dialog appears. |
 | 0.15.22 | Screen privacy and provider boundaries | Keep protected windows out of screen observations and discard unused captures automatically. |
 | 0.15.23 | Desktop Agent controls | See which engine can see your screen, find Autonomous tasks at a glance and save Helium before starting the assistant. |
+| 0.15.24 | Voice follow-ups | Continue a spoken conversation without holding the command key for each reply. |
 | 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 

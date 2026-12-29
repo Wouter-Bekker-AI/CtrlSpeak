@@ -998,3 +998,78 @@ def test_v01520_snapshot_batch_narration_uipi_notice_and_prepare_capture(rig, mo
     c.set_task_provider("openai")
     assert c.prepare_capture() is True
     assert len(calls) == 1
+
+
+def _voice_answer(rig, kind="question", *, opted_in=True, voice_input=True):
+    c = rig.cmd
+    c.host.settings["assistant_voice_followups"] = opted_in
+    c.configure(True, True, True, "f8")
+    c.assistant.enabled = c.assistant.tasks = True
+    c.openai_key = "synthetic"
+    job = c.request = voice.Request(1, rig.now, rig.target, voice=voice_input)
+    c.phase = "checking"
+    c.record_conversation(goal="Read the report", reply="Which file?", kind=kind)
+    c._finish(job, "Replied")
+    return c
+
+
+@pytest.mark.parametrize("kind,enabled,spoken", [
+    ("question", False, True), ("question", True, False), ("done", True, True),
+    ("paused", True, True), ("reply", True, False),
+])
+def test_no_followup_without_opted_in_spoken_question_or_reply(rig, kind, enabled, spoken):
+    c = _voice_answer(rig, kind, opted_in=enabled, voice_input=spoken)
+    assert not c.assistant.live and not c.snapshot()["followupActive"]
+
+
+@pytest.mark.parametrize("reason", ["timeout", "dock", "provider", "disabled", "unhealthy", "cleared"])
+def test_automatic_followup_window_is_bounded_and_discarded_before_transcription(rig, monkeypatch, reason):
+    c = _voice_answer(rig)
+    c.host.RATE = 16000
+    pending = threading.Event()
+    def record(path, stop, endpoint):
+        pending.set()
+        assert stop.wait(3)
+        path.write_bytes(b"unsubmitted" * 400)
+    c.host.record_audio = record
+    recognitions = []
+    monkeypatch.setattr(voice, "recognize", lambda *_: recognitions.append(True))
+    rig.now += .5
+    assert c.start(continuing=True) and pending.wait(1)
+    job = c.request
+    assert job.timed_followup
+    rig.now += 4
+    c.poll()
+    assert c.snapshot()["followupSeconds"] == 8
+    if reason == "timeout":
+        rig.now += 8
+    elif reason == "disabled":
+        c.host.settings["assistant_voice_followups"] = False
+    elif reason == "provider":
+        c.task_provider = "helium"
+    elif reason == "dock":
+        c.dock_rect = 10, 10, 200, 50
+        rig.owner._click(30, 25, SimpleNamespace(name="left"), True)
+    elif reason == "cleared":
+        c.clear_conversation()
+    c.poll(healthy=reason != "unhealthy")
+    c.worker.join(2)
+    assert job.stop.is_set() and job.cancelled.is_set()
+    assert not c.busy() and not c.assistant.live and not c.followup_until
+    assert not recognitions
+    if reason == "cleared" or reason == "provider":
+        assert c.conversation_context() is None
+    else:
+        assert c.conversation_context()["pending_question"] == "Which file?"
+
+
+def test_manual_type_during_restart_gap_does_not_turn_mic_back_on(rig, monkeypatch):
+    c = _voice_answer(rig)
+    monkeypatch.setattr(c, "_spawn", lambda job, _handler: None)
+    assert c.followup_until
+    assert c.run_text("Quarter two")
+    assert not c.assistant.live and not c.followup_until
+    assert c.request.route == "Typed" and not c.request.voice
+    assert c.conversation_context()["pending_question"] == "Which file?"
+    c.cancel()
+    assert not c.snapshot()["hasConversation"]

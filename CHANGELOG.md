@@ -4,6 +4,14 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.24 — 2026-12-29
+
+- Turn on Voice follow-ups in Commands to get a visible 12-second reply window after a spoken question. Silence sends no audio. Typed requests leave it off.
+- The Agent Bar keeps the question visible while listening. Choose Type to discard pending audio without losing the conversation. A reply that starts in time can finish naturally.
+- Follow-up requests can refer to a just-completed task. The conversation stays in memory for up to 15 minutes, clears on engine changes and never grants approval for another action.
+- Fixed an expired result staying visible after dismissal and reset scrolling when a new answer arrives.
+- Fixed an updater race that could accept a patch completed after its deadline if it exited before the first process poll.
+
 ## 0.15.23 — 2026-12-29
 
 - Reorganized Commands around a single request field, editable examples, keyboard-friendly navigation and a clearly labelled Autonomous tasks switch. Examples wait for Run.

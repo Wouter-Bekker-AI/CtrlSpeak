@@ -1919,3 +1919,88 @@ def test_window_replaced_during_glide_is_detected_before_click(monkeypatch, tmp_
     live.run("Click the matching control")
     assert not delivered
     assert len(live.contexts) == 2
+
+
+def test_voice_question_followup_vad_and_typed_handoff_end_to_end(monkeypatch, tmp_path):
+    """Use the real recording boundary, VAD, task runner and conversation context."""
+    from utils import voice_commands
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1)], replies=[
+        answer('say "Which report?"'), answer('reply "Second quarter selected."'),
+        answer('reply "Here is the summary."'),
+    ])
+    cmd, now = live.cmd, [80.0]
+    cmd.clock = lambda: now[0]
+    host = cmd.host
+    host.RATE = 16000
+    host.settings["assistant_voice_followups"] = True
+    host.create_recording_file_path = lambda: tmp_path / "synthetic.wav"
+    host.cleanup_recording_file = lambda path: path.unlink(missing_ok=True)
+    host._set_pyaudio_capture_pending = lambda _pending: None
+    transcripts = iter(["Read me the report.", "The second quarter."])
+    captures = []
+    monkeypatch.setattr(desk, "prefetch_desktop", lambda *_: captures.append("prefetch"))
+    monkeypatch.setattr(voice_commands, "recognize", lambda *_: (next(transcripts), "Synthetic"))
+    def record_press(path, stop, endpoint):
+        assert stop.wait(2)
+        path.write_bytes(b"first" * 100)
+    host.record_audio = record_press
+    assert cmd.start()
+    now[0] += .6
+    cmd.release()
+    cmd.worker.join(3)
+    assert not cmd.busy() and cmd.snapshot()["awaitingReply"]
+    assert cmd.assistant.live and cmd.snapshot()["followupSeconds"] == 12
+    assert "Which report" not in repr(cmd.snapshot())
+
+    def record_answer(path, stop, endpoint):
+        quiet = bytes(3200)
+        voice = bytes([0, 32]) * 1600
+        for piece in [quiet] * 3 + [voice] * 6:
+            assert endpoint(piece) is None
+        assert cmd.snapshot()["voiceDetected"]
+        # Starting before the countdown ends allows finishing the current utterance.
+        now[0] += 13
+        cmd.poll()
+        assert not stop.is_set()
+        for _ in range(20):
+            pcm = endpoint(quiet)
+            if pcm:
+                path.write_bytes(pcm)
+                return
+        raise AssertionError("Synthetic speech did not reach its endpoint")
+    now[0] += .6
+    host.record_audio = record_answer
+    assert cmd.start(continuing=True)
+    cmd.worker.join(3)
+    assert not cmd.busy() and cmd.agent_reply == "Second quarter selected.", cmd.message
+    assert live.contexts[-1]["conversation"]["pending_question"] == "Which report?"
+    assert cmd.snapshot()["followupActive"]
+    assert captures == ["prefetch"]  # No capture to wait for a reply.
+    arrived = threading.Event()
+    def never_submit(path, stop, endpoint):
+        arrived.set()
+        assert stop.wait(2)
+    host.record_audio = never_submit
+    now[0] += .6
+    assert cmd.start(continuing=True) and arrived.wait(2)
+    assert cmd.pause_listening()
+    cmd.worker.join(3)
+    assert not cmd.busy() and not cmd.assistant.live
+    assert not cmd.start(continuing=True)  # stale automatic restart after a mode change
+    assert cmd.conversation_card()["reply"] == "Second quarter selected."
+    live.run("Summarize it.")
+    assert live.contexts[-1]["conversation"]["turns"][-1]["text"] == "Second quarter selected."
+    assert not cmd.assistant.live and not cmd.snapshot()["followupActive"]
+    assert not (tmp_path / "synthetic.wav").exists()
+
+
+def test_completed_turn_is_context_only_until_expiry_or_provider_change(monkeypatch, tmp_path):
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1)], replies=[
+        answer('done "Ready"'), answer('reply "Already visible."'),
+    ])
+    live.run("Check the status")
+    live.run("Can you explain it?")
+    assert live.contexts[-1]["conversation"]["turns"][-1]["kind"] == "done"
+    assert not live.actions
+    live.cmd.set_task_provider("gemini")
+    assert live.cmd.conversation_context() is None

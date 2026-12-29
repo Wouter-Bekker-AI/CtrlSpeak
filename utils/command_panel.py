@@ -454,7 +454,7 @@ class CommandPanel:
         self.panel.rootObject().choose.connect(lambda n, i: commands.assistant.choose(n, i))
         self.dock = view("AssistantDock.qml")
         dock_root = self.dock.rootObject()
-        dock_root.pause.connect(commands.cancel)
+        dock_root.pause.connect(self._pause_dock)
         dock_root.listen.connect(lambda: commands.listen())
         dock_root.stop.connect(lambda: commands.configure(False, False, False, commands.key))
         dock_root.submitPrompt.connect(self._submit_prompt)
@@ -667,6 +667,8 @@ class CommandPanel:
                 pass
 
     def _activate_dock_input(self):
+        if (self.last or {}).get("followupActive"):
+            self._pause_dock()
         if not self._dock_focusable:
             self._prepare_capture()
         self._set_dock_focusable(True)
@@ -710,10 +712,17 @@ class CommandPanel:
             listener()
         self.refresh()
 
+    def _pause_dock(self):
+        pause = getattr(self.commands, "pause_listening", None)
+        was_listening = self.last and (self.last.get("phase") == "listening" or self.last.get("followupActive"))
+        if not (was_listening and callable(pause) and pause()):
+            self.commands.cancel()
+        self.refresh()
+
     def _override_listening_with_text(self, initial_text=""):
-        cancel = getattr(self.commands, "cancel", None)
-        if callable(cancel):
-            cancel()
+        pause = getattr(self.commands, "pause_listening", None)
+        if not callable(pause) or not pause():
+            self.commands.cancel()
         self.refresh()
         if self.last and self.last.get("phase") == "listening":
             self.last = dict(self.last, phase="idle", visible=False, handsFree=False)
@@ -768,9 +777,9 @@ class CommandPanel:
         phase = self.last.get("phase", "idle")
         if phase in HIDE_DOCK_PHASES:
             return False
-        if phase == "listening":
-            self._prepare_capture()
+        if phase == "listening" or self.last.get("followupActive"):
             self._override_listening_with_text("")
+            self._prepare_capture()
             return True
         if self.dock.isVisible() and self._dock_focusable:
             self._set_dock_focusable(False, restore_prev=True)

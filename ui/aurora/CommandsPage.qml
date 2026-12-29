@@ -550,6 +550,39 @@ ScrollView {
             }
         }
 
+        GlassCard {
+            visible: page.section === 0
+            objectName: "agentConversationSettings"
+            Layout.fillWidth: true
+            implicitHeight: conversationRow.implicitHeight + 26
+            tint: "#F3FAFF"
+            RowLayout {
+                id: conversationRow
+                anchors.fill: parent
+                anchors.leftMargin: 15; anchors.rightMargin: 15
+                anchors.topMargin: 13; anchors.bottomMargin: 13
+                spacing: 13
+                GlassSwitch {
+                    objectName: "voiceFollowupSwitch"
+                    text: "Voice follow-ups"
+                    font.pixelSize: 13; font.weight: Font.DemiBold
+                    checked: !!page.s.assistantVoiceFollowups
+                    enabled: page.s.commandsSupported === true
+                    onClicked: page.backend.setAssistantVoiceFollowups(checked)
+                }
+                Rectangle {
+                    width: 1; color: "#D2E2F9"; Layout.fillHeight: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap; font.pixelSize: 12; color: "#46577D"
+                    text: "After you hold " + (page.c.key || "f8").toUpperCase() +
+                          " to ask, listen for a reply for 12 seconds. Esc stops. Your speech route and any API charges still apply."
+                }
+            }
+        }
+
         // Collapsed Advanced & Legacy Options disclosure card
         GlassCard {
             Layout.fillWidth: true

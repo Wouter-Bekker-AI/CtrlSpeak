@@ -21,6 +21,7 @@ KEYS = ("f8", "f9", "f10")
 TIMEOUT = 15.0
 TASK_LIMIT = 30
 CONVERSATION_TTL = 900.0
+FOLLOWUP_SECONDS = 12
 MAX_REPLY_CHARS = 1200
 
 
@@ -80,6 +81,10 @@ class Request:
     sent: int = 0
     confirmed: int = 0
     source: str = ""
+    voice: bool = False
+    timed_followup: bool = False
+    speaking: bool = False
+    answer_kind: str = ""
 
 
 def same_context(before, after, action):
@@ -99,6 +104,7 @@ class Commands:
         self.decision = Decision()
         self.assistant = ScreenAssistant(self)
         self.listen_after = self.level = 0.
+        self.followup_until = 0.
         self.heard = self.task_detail = ''
         self.conversation = ConversationState()
         self.planner = ""
@@ -291,6 +297,8 @@ class Commands:
 
     def clear_conversation(self) -> None:
         with self.lock:
+            if self.followup_until:
+                self.pause_listening()
             self.discard_capture()
             self.conversation.clear()
             self.task_detail = ""
@@ -332,7 +340,7 @@ class Commands:
                 ctx["paused_goal"] = conv.paused_goal
             if conv.paused_steps:
                 ctx["paused_steps"] = list(conv.paused_steps[-8:])
-            if conv.turns and (conv.pending_question or conv.paused_goal or conv.reply_kind == "reply"):
+            if conv.turns and (conv.pending_question or conv.paused_goal or conv.reply_kind in ("reply", "done")):
                 ctx["turns"] = list(conv.turns[-6:])
             return ctx or None
 
@@ -370,6 +378,36 @@ class Commands:
                 if kind == "paused" else []
             )
             conv.updated_at = self.clock()
+            if self.request is not None:
+                self.request.answer_kind = kind
+
+    def _allow_followup(self):
+        """Only an explicitly enabled, still-current voice conversation may reopen the mic."""
+        return (self.host.settings.get("assistant_voice_followups") is True
+                and self.enabled and self.host.client_enabled and self.assistant.enabled
+                and self.assistant.tasks and not getattr(self, "dock_input_focused", False)
+                and self.conversation.reply_kind in ("question", "reply")
+                and bool(self.conversation.provider)
+                and self.conversation.provider == self.effective_task_provider())
+
+    def pause_listening(self):
+        """Discard unsubmitted microphone audio. Keep a previous reply available for typing."""
+        with self.lock:
+            job = self.request
+            if job and self.phase != "listening":
+                return False
+            self.assistant.live = False
+            self.followup_until = self.level = 0.
+            if job:
+                job.cancelled.set()
+                job.stop.set()
+                self.request = None
+                self.discard_capture()
+                self.phase = "result" if self.conversation.persistent() else "idle"
+                self.title, self.message = "Ready", "Microphone paused"
+                self.heard = ""
+                self.until = 0
+            return True
 
     def snapshot(self):
         with self.lock:
@@ -397,6 +435,10 @@ class Commands:
                         persistentCard=conv.persistent(),
                         hasConversation=conv.active(),
                         conversationTurns=len(conv.turns),
+                        followupSeconds=max(0, min(FOLLOWUP_SECONDS, int(self.followup_until - now + .999))),
+                        followupActive=bool(self.followup_until),
+                        reducedMotion=self.host.settings.get("reduced_motion") is True,
+                        voiceDetected=bool(job and job.speaking and self.phase == "listening"),
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
                         tasks=self.assistant.tasks, runningTask=running_task,
                         numberPage=self.assistant.page+1, numberPages=len(self.assistant.pages),
@@ -415,9 +457,15 @@ class Commands:
                 return
             self.discard_capture()
             self.request = None
-            if (self.phase == "listening" and not job.released) or self.phase == "recognizing":
+            self.followup_until = 0.
+            if (job.timed_followup or (self.phase == "listening" and not job.released)
+                    or self.phase == "recognizing"):
                 self.assistant.live = False
             self.listen_after = self.clock() + .45
+            if (job.voice and job.answer_kind in ("reply", "question")
+                    and not self.assistant.live and not job.cancelled.is_set() and self._allow_followup()):
+                self.assistant.live = True
+                self.followup_until = self.listen_after + FOLLOWUP_SECONDS
             self.rect, self.panel = outline, None
             self.batch_step = 0
             self.batch_total = 0
@@ -441,6 +489,7 @@ class Commands:
         with self.lock:
             self.discard_capture()
             self.assistant.live = False
+            self.followup_until = 0.
             self.assistant.clear_numbers()
             self.clear_annotations()
             self.batch_step = 0
@@ -520,6 +569,8 @@ class Commands:
                 if (not self.enabled or not self.assistant.enabled or self.busy() or
                         not self.host.client_enabled or not text.strip() or len(text) > 600):
                     return False
+                # A typed answer in the short gap before a mic restart always wins.
+                self.pause_listening()
                 self.serial += 1
                 self.elevated_notice = ""
                 self.batch_step = self.batch_total = 0
@@ -534,16 +585,27 @@ class Commands:
         with self.lock:
             if not self.enabled or self.busy() or not self.host.client_enabled:
                 return False
+            if continuing and not self.assistant.live:
+                return False
+            if self.followup_until:
+                if not continuing:
+                    self.pause_listening()
+                elif not self._allow_followup() or self.clock() >= self.followup_until:
+                    self.pause_listening()
+                    return False
             self.serial += 1
             self.elevated_notice = ""
             self.batch_step = self.batch_total = 0
             self.batch_label = ""
-            job = self.request = Request(self.serial, self.clock(), self.desktop.foreground())
+            job = self.request = Request(self.serial, self.clock(), self.desktop.foreground(),
+                                         voice=True, timed_followup=bool(self.followup_until))
             self.rect = self.panel = None
             self.phase, self.title = "listening", "Listening for a command"
             if self.assistant.enabled:
                 self.message = "Hands-free · Esc pauses" if continuing else "Release to act · Tap for hands-free"
-                if self.assistant.tasks and self.effective_task_provider() == "openai":
+                if job.timed_followup:
+                    self.message = "Speak now or choose Type"
+                if not job.timed_followup and self.assistant.tasks and self.effective_task_provider() == "openai":
                     prefetch_target = job.target
             else:
                 self.message = "Release " + self.key.upper() + " to preview  ·  Esc cancels"
@@ -559,7 +621,7 @@ class Commands:
     def release(self):
         with self.lock:
             job = self.request
-            if job and self.phase == "listening":
+            if job and self.phase == "listening" and not job.timed_followup:
                 job.released = self.clock()
                 if self.assistant.enabled and job.released - job.started < .23:
                     job.released = 0
@@ -588,6 +650,26 @@ class Commands:
                     cal_chunks = []
                     calibrated = False
 
+                    def listen_chunk(chunk):
+                        for event in vad.feed(chunk, emit_speech=False):
+                            with self.lock:
+                                if not self._current(job) or job.stop.is_set():
+                                    return None
+                                if job.timed_followup and (not self._allow_followup() or (
+                                        not job.speaking and self.clock() >= self.followup_until)):
+                                    self.pause_listening()
+                                    return None
+                                if event.kind == "start":
+                                    job.speaking = True
+                                elif event.kind == "end":
+                                    job.released = self.clock()
+                                    if job.timed_followup:
+                                        self.followup_until = 0.
+                                        self.assistant.live = False
+                                    self.phase, self.title, self.message = "recognizing", "Transcribing…", "Esc pauses"
+                                    return event.pcm
+                        return None
+
                     def endpoint(chunk):
                         nonlocal cal_samples, calibrated
                         db = rms_dbfs(chunk)
@@ -611,22 +693,12 @@ class Commands:
                                 # replay those initial chunks so the first syllable is not clipped.
                                 if floor > -24.0 or spread >= vad.margin_db:
                                     for prior in cal_chunks:
-                                        for event in vad.feed(prior, emit_speech=False):
-                                            if event.kind == "end":
-                                                with self.lock:
-                                                    if self._current(job):
-                                                        job.released = self.clock()
-                                                        self.phase, self.title, self.message = "recognizing", "Transcribing…", "Esc pauses"
-                                                        return event.pcm
+                                        pcm = listen_chunk(prior)
+                                        if pcm:
+                                            return pcm
                                 cal_chunks.clear()
                                 return None
-                            for event in vad.feed(chunk, emit_speech=False):
-                                if event.kind == "end":
-                                    with self.lock:
-                                        if self._current(job):
-                                            job.released = self.clock()
-                                            self.phase, self.title, self.message = "recognizing", "Transcribing…", "Esc pauses"
-                                            return event.pcm
+                            return listen_chunk(chunk)
                         return None
 
                     self.host.record_audio(path, job.stop, endpoint=endpoint)
@@ -869,6 +941,9 @@ class Commands:
 
     def poll(self, healthy=True):
         with self.lock:
+            if self.followup_until and (not healthy or not self._allow_followup() or (
+                    self.clock() >= self.followup_until and not (self.request and self.request.speaking))):
+                self.pause_listening()
             if self.annotations and self.annotations_until and self.clock() >= self.annotations_until:
                 self.clear_annotations()
             if self.assistant.badges and (not healthy or self.clock() >= self.assistant.expires or
