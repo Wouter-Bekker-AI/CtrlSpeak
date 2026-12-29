@@ -72,9 +72,16 @@ del archive
 profile = config_paths.get_config_dir()
 assert profile.resolve().is_relative_to(work)
 settings = profile / 'settings.json'
-settings.write_text(json.dumps(dict(config_paths.DEFAULT_SETTINGS, mode='client', transcription_backend='api',
+prefs_at_install=dict(config_paths.DEFAULT_SETTINGS, mode='client', transcription_backend='api',
     api_url="http://127.0.0.1:9", show_whats_new_on_update=False, reduced_motion=True,
-    assistant_auto_enable=False, key_phrases_enabled=False, audio_cue_volume=17)))
+    assistant_auto_enable=False, key_phrases_enabled=False, audio_cue_volume=17)
+if source=="0.15.19":
+    # The four assistant preferences introduced after the older release did not exist.
+    for field in ("task_pace", "assistant_voice_followups", "assistant_speak_replies","key_phrases_pause_playback"):
+        prefs_at_install.pop(field)
+else:
+    prefs_at_install.update(task_pace="quick",key_phrases_pause_playback=True)
+settings.write_text(json.dumps(prefs_at_install))
 marker = profile/'models'/'qa-model-marker.txt'
 marker.write_text('keep me')
 
@@ -269,6 +276,12 @@ def run():
     assert marker.read_text()=='keep me'
     prefs=json.loads(settings.read_text())
     assert prefs['audio_cue_volume']==17 and not prefs['assistant_auto_enable'] and not prefs['key_phrases_enabled']
+    if source=="0.15.19":
+        assert not prefs.get("assistant_voice_followups") and not prefs.get("assistant_speak_replies")
+        assert prefs.get("task_pace","balanced")=="balanced"
+    else:
+        assert prefs["task_pace"]=="quick" and prefs["key_phrases_pause_playback"] is True
+    print("Preference migration verified",source)
     next_pid=open_panel()
     assert started!=next_pid
     click('Updates')

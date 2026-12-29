@@ -6,15 +6,18 @@ permissions:
   contents: read
 jobs:
   windows:
-    name: Published Windows executable ${{ matrix.from }} to 0.15.32
+    name: Published Windows executable ${{ matrix.from }} to 0.15.36
     runs-on: windows-latest
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
         include:
-          - from: '0.15.31'
-            base_commit: '07af855ed5302ce1ddef98f988894a00d30fe67d'
+          - from: '0.15.19'
+            base_commit: 'a1fa0b002d87deed2660d55fbfa602eb7019aca8'
+            transfer: full
+          - from: '0.15.35'
+            base_commit: '79fe52bf0d49411d7ea3b3ac65a923a650bde8d8'
             transfer: delta
     steps:
       - uses: actions/checkout@v4
@@ -30,14 +33,14 @@ jobs:
           SOURCE_VERSION: ${{ matrix.from }}
           SOURCE_REVISION: ${{ matrix.base_commit }}
           TRANSFER: ${{ matrix.transfer }}
-          EXPECT_VERSION: '0.15.32'
-          EXPECT_REVISION: '879465c107e4f035ec29cdcc758639e6fc36c272'
+          EXPECT_VERSION: '0.15.36'
+          EXPECT_REVISION: '4dea0065be65e4ddf58b720a7ac385d0638f6284'
         run: python -u scripts/qa_shipping_windows.py
       - name: Keep disposable CtrlSpeak client views for visual checks
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ctrlspeak-views-${{ matrix.from }}-to-0.15.32
+          name: ctrlspeak-views-${{ matrix.from }}-to-0.15.36
           path: qa-views/*.png
           retention-days: 2
           if-no-files-found: error
