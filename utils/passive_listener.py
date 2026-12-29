@@ -27,6 +27,7 @@ from typing import Any, Callable, Mapping, Sequence
 import wave
 
 from utils.freefall.vad import rms_dbfs
+from utils.playback_guard import PlaybackGuard
 from utils.key_phrases import (
     DEFAULT_KEY_PHRASES,
     SUPPORTED_FEEDBACK_MODES,
@@ -606,6 +607,8 @@ class PassivePhraseListener:
         sleep_fn: Callable[[float], None] = time.sleep,
         cooldown_s: float = REFRACTORY_COOLDOWN_S,
         resume_settle_s: float = RESUME_SETTLE_S,
+        playback_guard: PlaybackGuard | None = None,
+        input_destination: Callable[[], object] | None = None,
     ) -> None:
         self._pyaudio_context = pyaudio_context
         self._yield_event = yield_event
@@ -650,6 +653,9 @@ class PassivePhraseListener:
         self._holding_pyaudio = threading.Event()
         self._pyaudio_released = threading.Event()
         self._pyaudio_released.set()
+        self._playback = playback_guard or PlaybackGuard()
+        self._pause_for_playback = False
+        self._input_destination = input_destination
         self._worker: threading.Thread | None = None
         self._stt_lock = threading.Lock()
         self._stt_active = False
@@ -665,9 +671,14 @@ class PassivePhraseListener:
         sensitivity: str | None = None,
         feedback: str | None = None,
         phrases: Sequence[Mapping[str, Any]] | None = None,
+        pause_for_playback: bool | None = None,
     ) -> None:
         should_run = False
         with self._lock:
+            previous = (self._enabled, self._route, self._match_mode, self._sensitivity, self._phrases,
+                        self._pause_for_playback)
+            if pause_for_playback is not None:
+                self._pause_for_playback = bool(pause_for_playback)
             if enabled is not None:
                 self._enabled = bool(enabled)
             if route is not None and route in SUPPORTED_ROUTES:
@@ -680,6 +691,14 @@ class PassivePhraseListener:
                 self._feedback = feedback
             if phrases is not None:
                 self._phrases = [dict(item) for item in phrases]
+            if previous != (self._enabled, self._route, self._match_mode, self._sensitivity, self._phrases,
+                            self._pause_for_playback):
+                # Discard in-flight recognition and pre-roll when the destination,
+                # allowed route, matching rules or active phrases have changed.
+                self._generation += 1
+                if self._stt_cancel:
+                    self._stt_cancel.set()
+                self._gate.reset()
             self._gate.apply_preset(
                 self._sensitivity,
                 max_speech_ms=max_speech_ms_for_phrases(self._phrases),
@@ -712,6 +731,10 @@ class PassivePhraseListener:
         with self._lock:
             if not self._enabled:
                 return
+            if self._pause_for_playback:
+                self._playback.start()
+            else:
+                self._playback.stop()
             if self._worker is not None and self._worker.is_alive():
                 self._wake_event.set()
                 return
@@ -730,6 +753,7 @@ class PassivePhraseListener:
         self.notify_yield()
         with self._lock:
             self._stop_event.set()
+            self._playback.stop()
             self._wake_event.set()
             worker = self._worker
             self._runtime_state = "off"
@@ -801,6 +825,15 @@ class PassivePhraseListener:
             self._discarded_count = 0
             self._recent_events.clear()
 
+    def _playback_pause(self):
+        if self._pause_for_playback:
+            state = self._playback.state()
+            if state == "playing":
+                return "paused_playback", "Paused · Playback"
+            if state != "quiet":
+                return "paused_meter", "Paused · Output unavailable"
+        return None
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             if not self._enabled:
@@ -809,6 +842,8 @@ class PassivePhraseListener:
                 state, label = "paused_client_off", "Paused · Shortcuts off"
             elif self._is_busy() or self._yield_event.is_set():
                 state, label = "paused_dictating", "Paused · Dictating"
+            elif pause := self._playback_pause():
+                state, label = pause
             elif not self._route_ready:
                 state, label = "unavailable", "Route unavailable"
             else:
@@ -828,6 +863,7 @@ class PassivePhraseListener:
         with self._lock:
             inactive = (
                 not self._enabled
+                or self._playback_pause() is not None
                 or not self._route_ready
                 or not any(p.get("enabled", True) for p in self._phrases)
             )
@@ -875,7 +911,18 @@ class PassivePhraseListener:
 
     def _run_loop(self) -> None:
         was_yielded = False
+        paused_for_output = False
         while not self._stop_event.is_set():
+            pause = self._playback_pause()
+            if pause:
+                if not paused_for_output:
+                    self.notify_yield()
+                    paused_for_output = True
+                self._set_runtime(*pause)
+                was_yielded = True
+                self._sleep(.05)
+                continue
+            paused_for_output = False
             with self._lock:
                 enabled = self._enabled
                 has_phrases = any(p.get("enabled", True) for p in self._phrases)
@@ -946,12 +993,14 @@ class PassivePhraseListener:
                             if self._should_yield():
                                 was_yielded = True
                                 break
-                            events = self._gate.feed(chunk, now=self._clock())
+                            with self._lock:
+                                generation = self._generation
+                                events = self._gate.feed(chunk, now=self._clock())
                             for event in events:
                                 if event.kind == "discarded":
                                     self._handle_discarded(event.reason)
                                 elif event.kind == "candidate":
-                                    self._dispatch_candidate(event.pcm, actual_rate)
+                                    self._dispatch_candidate(event.pcm, actual_rate, observed_generation=generation)
                         if self._yield_event.is_set() or self._is_busy():
                             was_yielded = True
                     finally:
@@ -983,7 +1032,7 @@ class PassivePhraseListener:
             count_discarded=True,
         )
 
-    def _dispatch_candidate(self, pcm: bytes, rate: int) -> None:
+    def _dispatch_candidate(self, pcm: bytes, rate: int, *, observed_generation=None) -> None:
         """Hand one short endpointed clip to a single non-overlapping Stage-2 worker."""
         with self._stt_lock:
             if self._stt_active:
@@ -994,9 +1043,11 @@ class PassivePhraseListener:
                     count_discarded=True,
                 )
                 return
-            self._stt_active = True
             cancel = threading.Event()
             with self._lock:
+                if observed_generation is not None and observed_generation != self._generation:
+                    return
+                self._stt_active = True
                 self._stt_cancel = cancel
                 generation = self._generation
                 route = self._route
@@ -1037,15 +1088,29 @@ class PassivePhraseListener:
         feedback: str,
         phrases: list[dict[str, Any]],
     ) -> None:
-        if cancel.is_set() or self._should_yield():
+        def current():
+            return (not cancel.is_set() and generation == self._generation
+                    and self._enabled and not self._should_yield())
+
+        if not current():
             return
-        recognition = self._transcribe_fn(
-            pcm,
-            rate,
-            route=route,
-            phrases=phrases,
-            cancel_event=cancel,
-        )
+        destination = self._input_destination() if self._input_destination else None
+        if not current():
+            return
+        try:
+            recognition = self._transcribe_fn(
+                pcm,
+                rate,
+                route=route,
+                phrases=phrases,
+                cancel_event=cancel,
+            )
+        except Exception:
+            # Provider exceptions may include audio-derived text or URLs.
+            if current():
+                self.record_event(source="passive", outcome="discarded", reason="Recognition failed",
+                                  count_discarded=True)
+            return
         # Re-check yield/generation after network/local STT completes so a late
         # reply NEVER injects keys after the user pressed Hold-Ctrl or stopped.
         with self._lock:
@@ -1064,7 +1129,7 @@ class PassivePhraseListener:
             self.record_event(
                 source="passive",
                 outcome="discarded",
-                reason=label_map.get(reason, reason),
+                reason=label_map.get(reason, "Recognition unavailable"),
                 count_discarded=True,
             )
             return
@@ -1079,6 +1144,19 @@ class PassivePhraseListener:
             )
             return
 
+        needs_destination = (not match.target.startswith("action:")
+                             or match.target in ("action:scroll_up", "action:scroll_down"))
+
+        def may_dispatch():
+            if not current():
+                return False
+            if needs_destination and self._input_destination:
+                return destination is not None and destination == self._input_destination() and current()
+            return True
+
+        if not may_dispatch():
+            self.record_event(source="passive", outcome="blocked", reason="Focus or listener changed")
+            return
         now = self._clock()
         with self._lock:
             last_fired = self._last_trigger_by_id.get(match.entry_id, -1e9)
@@ -1093,7 +1171,6 @@ class PassivePhraseListener:
                     reason="Cooldown",
                 )
                 return
-            self._last_trigger_by_id[match.entry_id] = now
 
         # Suppress mic immediately before cue/injection so feedback never loops.
         self.suppress_for(CUE_SUPPRESS_S)
@@ -1102,8 +1179,11 @@ class PassivePhraseListener:
             match.target,
             action_handler=self._action_handler,
             sending_event=sending_event,
+            valid=may_dispatch,
         )
         if result.ok:
+            with self._lock:
+                self._last_trigger_by_id[match.entry_id] = self._clock()
             if self._feedback_fn is not None and feedback != "silent":
                 try:
                     self._feedback_fn(feedback, match.phrase, match.target_label)

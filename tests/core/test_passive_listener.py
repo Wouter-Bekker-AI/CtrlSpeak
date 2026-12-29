@@ -213,6 +213,12 @@ def test_passive_listener_triggers_cooldown_and_hides_unrecognized_speech():
 
     class FakeStream:
         def read(self, frames, exception_on_overflow=False):
+            # This scenario has three sequential recognitions. A fake stream
+            # with no audio clock can otherwise deliver 4.3 seconds of PCM
+            # in a single GIL timeslice. Wait only for the previous decoder
+            # to finish, not an arbitrary wall-clock delay between chunks.
+            while listener._stt_active and not listener._stop_event.is_set():
+                time.sleep(.001)
             try:
                 return next(chunk_iter)
             except StopIteration:
@@ -374,3 +380,242 @@ def test_passive_listener_yields_portaudio_fast_and_aborts_inflight_stt_on_preem
     finally:
         stt_release.set()
         assert listener.stop(timeout=2.0) is True
+
+
+class _Meter:
+    def __init__(self, state="quiet"):
+        self.level = state
+        self.running = False
+
+    def start(self):
+        self.running = True
+
+    def state(self):
+        return self.level
+
+    def stop(self):
+        self.running = False
+
+
+def _test_listener(decode, sent, *, meter=None, destination=None):
+    listener = pl.PassivePhraseListener(
+        pyaudio_context=lambda **kw: pytest.fail("unexpected microphone"),
+        yield_event=threading.Event(), is_busy=lambda: False, is_client_enabled=lambda: True,
+        route_check_fn=lambda r: pl.PassiveRouteStatus(True, r, "Ready"),
+        transcribe_fn=decode, playback_guard=meter, input_destination=destination,
+        inject_fn=lambda target, **kw: (sent.append(target) or kp.InjectionResult(True, "injected", target, "hotkey")),
+    )
+    listener.start = lambda: None
+    listener.reconfigure(enabled=True, pause_for_playback=meter is not None)
+    return listener
+
+
+def _decode_one(listener):
+    listener._process_candidate(
+        b"synthetic", 16000, generation=listener._generation, cancel=threading.Event(),
+        route=listener._route, match_mode="balanced", feedback="silent", phrases=kp.default_key_phrases(),
+    )
+
+
+@pytest.mark.parametrize("change", ["phrase", "route", "mode", "yield", "playback", "disable"])
+def test_delayed_phrase_cannot_act_after_settings_or_capture_change(change):
+    sent = []
+    meter = _Meter()
+    def delayed(*args, **kwargs):
+        if change == "phrase":
+            listener.reconfigure(phrases=[dict(id="new", phrase="Paste this", target="ctrl+c")])
+        elif change == "route":
+            listener.reconfigure(route="ubuntu-gpu-only")
+        elif change == "mode":
+            listener.reconfigure(match_mode="strict")
+        elif change == "yield":
+            listener.notify_yield()
+        elif change == "playback":
+            meter.level = "playing"
+        elif change == "disable":
+            listener.reconfigure(enabled=False)
+        return pl.PassiveRecognition("Paste this")
+    listener = _test_listener(delayed, sent, meter=meter)
+    _decode_one(listener)
+    assert sent == [] and not listener._last_trigger_by_id
+
+
+def test_late_shortcut_is_bound_to_foreground_focus_but_voice_activation_is_independent():
+    destination = [("window", 32, 33)]
+    sent = []
+    def delayed(*args, **kwargs):
+        destination[0] = ("window", 32, 34)
+        return pl.PassiveRecognition("Paste this")
+    listener = _test_listener(delayed, sent, destination=lambda: destination[0])
+    _decode_one(listener)
+    assert not sent and "Focus" in listener.snapshot()["recentEvents"][0]["reason"]
+    _decode_one(listener)
+    assert sent == ["ctrl+v"]
+    destination[0] = None
+    listener._transcribe_fn = lambda *a, **kw: pl.PassiveRecognition("Hey assistant")
+    _decode_one(listener)
+    assert sent == ["ctrl+v", "action:agent_listen"]
+
+
+def test_failed_recognition_never_echoes_error_or_untrusted_speech():
+    def failing(*a, **kw):
+        raise RuntimeError("private audio content")
+    listener = _test_listener(failing, [])
+    _decode_one(listener)
+    assert "private audio" not in str(listener.snapshot())
+    assert listener.snapshot()["recentEvents"][0]["reason"] == "Recognition failed"
+
+
+def test_output_suppression_releases_device_then_rearms_with_fresh_pcm():
+    meter = _Meter("playing")
+    opened, closed, fired = threading.Event(), threading.Event(), threading.Event()
+    clips = []
+    class Stream:
+        def __init__(self):
+            self.chunks = iter([0]*34 + [7000]*18 + [0]*25)
+        def read(self, frames, exception_on_overflow=False):
+            time.sleep(.001)
+            return _pcm_chunk(20, next(self.chunks, 0))
+        def stop_stream(self):
+            pass
+        def close(self):
+            closed.set()
+
+    @contextmanager
+    def fake_audio(**kw):
+        opened.set()
+        yield SimpleNamespace(open=lambda **kw: Stream())
+
+    def decode(pcm, *a, **kw):
+        clips.append(len(pcm))
+        return pl.PassiveRecognition("Copy this")
+
+    listener = pl.PassivePhraseListener(
+        pyaudio_context=fake_audio, playback_guard=meter, resume_settle_s=0,
+        yield_event=threading.Event(), is_busy=lambda: False, is_client_enabled=lambda: True,
+        route_check_fn=lambda r: pl.PassiveRouteStatus(True, r, "Ready"), transcribe_fn=decode,
+        inject_fn=lambda target, **kw: fired.set() or kp.InjectionResult(True, "injected", target, "hotkey"))
+    try:
+        listener.reconfigure(enabled=True, pause_for_playback=True)
+        assert meter.running and listener.snapshot()["runtimeState"] == "paused_playback"
+        assert not opened.wait(.12) and not clips
+        meter.level = "unavailable"
+        assert listener.snapshot()["runtimeState"] == "paused_meter"
+        assert not opened.wait(.12) and not clips
+        meter.level = "quiet"
+        assert fired.wait(2) and len(clips) == 1
+        meter.level = "playing"
+        assert closed.wait(1) and listener.wait_until_released()
+        assert listener.snapshot()["runtimeState"] == "paused_playback"
+    finally:
+        assert listener.stop() and not meter.running
+
+
+def test_playback_meter_is_fail_closed_and_waits_for_quiet():
+    clock = [10.]
+    guard = pl.PlaybackGuard(clock=lambda: clock[0])
+    session = guard._stop = threading.Event()
+    assert guard.state() == "unavailable"
+    for i in range(10):
+        guard._record(session, .0001)
+        clock[0] += .1
+    assert guard.state() == "quiet"
+    guard._record(session, .15)
+    assert guard.state() == "playing"
+    clock[0] += .36
+    guard._record(session, .0)
+    assert guard.state() == "playing"
+    clock[0] += .31
+    guard._record(session, .0)
+    assert guard.state() == "quiet"
+    clock[0] += .55
+    assert guard.state() == "unavailable"
+    for bad in (-.1, 1.5, float("nan"), None):
+        guard._record(session, bad)
+        assert guard.state() == "unavailable"
+    guard.stop()
+    guard._record(session, .0)
+    assert guard.state() == "unavailable"
+
+
+def test_output_peak_reader_runs_only_when_requested_and_releases_the_meter():
+    sampled, released = threading.Event(), threading.Event()
+
+    @contextmanager
+    def fixture():
+        try:
+            yield lambda: sampled.set() or .4
+        finally:
+            released.set()
+
+    guard = pl.PlaybackGuard(meter=fixture)
+    assert not sampled.is_set()
+    guard.start()
+    guard.start()
+    assert sampled.wait(2)
+    limit = time.monotonic() + 1
+    while guard.state() != "playing" and time.monotonic() < limit:
+        time.sleep(.01)
+    assert guard.state() == "playing"
+    guard.stop()
+    assert released.wait(2)
+    assert guard.state() == "unavailable"
+
+
+def test_windows_default_output_probe_accepts_only_a_scalar_or_reports_missing_device():
+    import sys
+    from utils.playback_guard import windows_peak
+    if sys.platform != "win32":
+        with pytest.raises(OSError), windows_peak():
+            pytest.fail("A non-Windows machine should not load Windows COM")
+        return
+    result = []
+    def check():
+        try:
+            with windows_peak() as peak:
+                result.append(peak())
+        except OSError as exc:
+            result.append(str(exc))
+    worker = threading.Thread(target=check, daemon=True)
+    worker.start()
+    worker.join(5)
+    assert result
+    if isinstance(result[0], str):
+        assert result[0] == "Windows audio meter unavailable", result
+    else:
+        assert 0 <= result[0] <= 1
+
+
+
+def test_overlapping_clips_are_discarded_and_route_change_cancels_the_first():
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    sent, decoded = [], []
+
+    def slow_transcription(pcm, rate, *, cancel_event, **kw):
+        decoded.append(pcm)
+        started.set()
+        try:
+            assert release.wait(2)
+            assert cancel_event.is_set()
+            return pl.PassiveRecognition("Paste this")
+        finally:
+            finished.set()
+
+    listener = _test_listener(slow_transcription, sent)
+    observed = listener._generation
+    listener._dispatch_candidate(b"first", 16000, observed_generation=observed)
+    try:
+        assert started.wait(1)
+        listener._dispatch_candidate(b"overlap", 16000, observed_generation=observed)
+        assert listener.snapshot()["recentEvents"][0]["reason"] == "Busy checking prior phrase"
+        listener.reconfigure(route="local-whisper")
+        assert listener._stt_cancel.is_set()
+    finally:
+        release.set()
+    assert finished.wait(2)
+    end = time.monotonic() + 1
+    while listener._stt_active and time.monotonic() < end:
+        time.sleep(.001)
+    assert not listener._stt_active
+    listener._dispatch_candidate(b"expired clip", 16000, observed_generation=observed)
+    assert not listener._stt_active and decoded == [b"first"] and not sent

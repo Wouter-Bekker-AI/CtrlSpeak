@@ -11,6 +11,9 @@ ScrollView {
     readonly property var s: backend ? backend.state : ({})
     readonly property bool supported: s.keyPhrasesSupported === true
     readonly property bool masterEnabled: s.keyPhrasesEnabled === true
+    readonly property bool playbackSupported: s.keyPhrasesPlaybackSupported === true
+    readonly property bool pausePlayback: s.keyPhrasesPausePlayback === true
+    readonly property bool audioPaused: runtimeState === "paused_playback" || runtimeState === "paused_meter"
     readonly property bool inDictation: s.keyPhrasesInDictation !== undefined ? !!s.keyPhrasesInDictation : true
     readonly property string routeId: s.keyPhrasesRoute || "ubuntu-gpu-openai"
     readonly property string feedbackId: s.keyPhrasesFeedback || "tick"
@@ -263,12 +266,17 @@ ScrollView {
                     wrapMode: Text.Wrap
                     font.pixelSize: 13
                     color: Theme.muted
-                    text: "Speak a configured phrase in isolation to fire an OS hotkey or CtrlSpeak action. Unrecognized speech is discarded silently and never typed."
+                    text: page.audioPaused
+                        ? "Hands-free shortcuts are paused. Use F8 for the assistant or Right Ctrl to dictate."
+                        : "Say a phrase on its own to run a shortcut. Test a phrase below without sending any input."
                 }
             }
 
             Rectangle {
                 objectName: "keyPhrasesRuntimeBadge"
+                Accessible.role: Accessible.StaticText
+                Accessible.name: page.runtimeLabel
+                Behavior on color { enabled: !Theme.reducedMotion; ColorAnimation { duration: 160 } }
                 implicitHeight: 30
                 implicitWidth: runtimeBadgeText.implicitWidth + 24
                 radius: 15
@@ -315,22 +323,69 @@ ScrollView {
                 anchors.margins: 17
                 spacing: 11
 
-                GlassCheck {
+                GlassSwitch {
                     objectName: "keyPhrasesEnabledCheck"
                     Layout.fillWidth: true
                     checked: page.masterEnabled
                     enabled: page.supported && (page.masterEnabled || page.routeReady)
-                    text: "Always-on passive wake listener · No Ctrl key needed; automatically pauses whenever dictation or commands run"
+                    text: "Listen for wake phrases without a hotkey"
                     onClicked: if (typeof page.backend.setKeyPhrasesEnabled === "function") page.backend.setKeyPhrasesEnabled(checked)
                 }
 
-                GlassCheck {
+                GlassSwitch {
                     objectName: "keyPhrasesInDictationCheck"
                     Layout.fillWidth: true
                     checked: page.inDictation
                     enabled: page.supported
-                    text: "Also intercept isolated key phrases during Hold-Ctrl & Hands-Free dictation (e.g. hold Ctrl, say “Copy this”, release → Ctrl+C)"
+                    text: "Use isolated phrases during Hold-Ctrl and Hands-Free dictation"
                     onClicked: if (typeof page.backend.saveKeyPhrasesConfig === "function") page.backend.saveKeyPhrasesConfig({inDictation: checked})
+                }
+
+                Rectangle {
+                    visible: page.playbackSupported
+                    Layout.fillWidth: true
+                    implicitHeight: playbackRow.implicitHeight + 22
+                    radius: 14
+                    color: page.audioPaused ? "#FFFAEC" : "#F7FAFF"
+                    border.color: page.audioPaused ? "#E9CE8E" : "#D1DEF6"
+                    Behavior on color { enabled: !Theme.reducedMotion; ColorAnimation { duration: 160 } }
+                    RowLayout {
+                        id: playbackRow
+                        anchors.fill: parent; anchors.margins: 11
+                        spacing: 12
+                        Rectangle {
+                            implicitHeight: 38; implicitWidth: 38; radius: 12
+                            color: page.audioPaused ? "#FFE8AE" : "#E0EBFF"
+                            Image {
+                                anchors.centerIn: parent
+                                width: 22; height: 22; sourceSize.width: 38; sourceSize.height: 38
+                                source: "../../assets/aurora/agent-speaker.svg"
+                                Accessible.ignored: true
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 1
+                            GlassSwitch {
+                                objectName: "keyPhrasesPlaybackSwitch"
+                                Layout.fillWidth: true
+                                text: "Pause wake phrases during playback"
+                                Accessible.description: playbackDetail.text
+                                checked: page.pausePlayback
+                                enabled: page.supported
+                                onClicked: page.backend.saveKeyPhrasesConfig({pausePlayback: checked})
+                            }
+                            Label {
+                                id: playbackDetail
+                                objectName: "keyPhrasesPlaybackDetail"
+                                Layout.fillWidth: true; wrapMode: Text.Wrap
+                                font.pixelSize: 12; color: Theme.muted; textFormat: Text.PlainText
+                                text: page.runtimeState === "paused_meter"
+                                    ? "Windows output level is unavailable. Check your default sound device or turn this option off."
+                                    : page.audioPaused ? "Waiting for quiet. The listener resumes automatically."
+                                    : "Uses only the default Windows output level, including headphones. Playback audio is never recorded."
+                            }
+                        }
+                    }
                 }
 
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.outline }

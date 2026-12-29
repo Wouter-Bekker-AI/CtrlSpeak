@@ -1030,6 +1030,7 @@ def _wait_for_physical_release(
 def _inject_windows_hotkey(
     vks: tuple[int, ...],
     *,
+    valid: Callable[[], bool] | None = None,
     desktop_check: Callable[[], bool] | None = None,
     get_async_key_state: Callable[[int], int] | None = None,
     send_input_fn: Callable[[int, Any, int], int] | None = None,
@@ -1063,6 +1064,8 @@ def _inject_windows_hotkey(
     )
     input_cls = windows_input.INPUT
     packet = (input_cls * len(events))(*events)
+    if valid is not None and not valid():
+        return False, "Focus or listener changed"
     sender = send_input_fn or windows_input._send_input
     sent = sender(len(events), packet, ctypes.sizeof(input_cls))
     if sent != len(events):
@@ -1082,6 +1085,7 @@ def _inject_windows_hotkey(
 def _inject_windows_scroll(
     ticks: int,
     *,
+    valid: Callable[[], bool] | None = None,
     desktop_check: Callable[[], bool] | None = None,
     get_async_key_state: Callable[[int], int] | None = None,
     send_input_fn: Callable[[int, Any, int], int] | None = None,
@@ -1114,6 +1118,8 @@ def _inject_windows_scroll(
         time=0,
         dwExtraInfo=0,
     )
+    if valid is not None and not valid():
+        return False, "Focus or listener changed"
     sender = send_input_fn or windows_input._send_input
     sent = sender(1, ctypes.byref(evt), ctypes.sizeof(windows_input.INPUT))
     if sent != 1:
@@ -1177,6 +1183,7 @@ def inject_target(
     action_handler: Callable[[str], bool] | None = None,
     sending_event: Any | None = None,
     platform: str | None = None,
+    valid: Callable[[], bool] | None = None,
     desktop_check: Callable[[], bool] | None = None,
     get_async_key_state: Callable[[int], int] | None = None,
     send_input_fn: Callable[[int, Any, int], int] | None = None,
@@ -1191,6 +1198,8 @@ def inject_target(
         return InjectionResult(False, "invalid_target", str(target or ""), "")
 
     plat = platform or sys.platform
+    if valid is not None and not valid():
+        return InjectionResult(False, "Focus or listener changed", parsed.canonical, parsed.target_type)
 
     if parsed.target_type == "action":
         if parsed.canonical in SCROLL_ACTIONS:
@@ -1198,6 +1207,7 @@ def inject_target(
             if plat.startswith("win"):
                 ok, reason = _inject_windows_scroll(
                     ticks,
+                    valid=valid,
                     desktop_check=desktop_check,
                     get_async_key_state=get_async_key_state,
                     send_input_fn=send_input_fn,
@@ -1223,6 +1233,7 @@ def inject_target(
     if plat.startswith("win"):
         ok, reason = _inject_windows_hotkey(
             parsed.vks,
+            valid=valid,
             desktop_check=desktop_check,
             get_async_key_state=get_async_key_state,
             send_input_fn=send_input_fn,

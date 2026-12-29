@@ -841,6 +841,8 @@ def test_key_phrases_bridge_contract_crud_dry_run_and_validation(bridge, monkeyp
     assert state["keyPhrasesSupported"] is True
     assert state["keyPhrasesEnabled"] is True
     assert state["keyPhrasesInDictation"] is True
+    assert state["keyPhrasesPausePlayback"] is False
+    assert not bridge.saveKeyPhrasesConfig({"pausePlayback": 1})
     assert state["keyPhrasesRoute"] == "ubuntu-gpu-openai"
     assert state["keyPhrasesFeedback"] == "tick"
     assert state["keyPhrasesMatchMode"] == "balanced"
@@ -875,6 +877,7 @@ def test_key_phrases_bridge_contract_crud_dry_run_and_validation(bridge, monkeyp
     assert bridge.saveKeyPhrasesConfig({
         "enabled": True,
         "inDictation": False,
+        "pausePlayback": True,
         "route": "private-lan-free",
         "feedback": "tick_toast",
         "matchMode": "strict",
@@ -882,6 +885,7 @@ def test_key_phrases_bridge_contract_crud_dry_run_and_validation(bridge, monkeyp
     }) is True
     assert bridge.state["keyPhrasesEnabled"] is True
     assert bridge.state["keyPhrasesInDictation"] is False
+    assert bridge.state["keyPhrasesPausePlayback"] is True
     assert bridge.state["keyPhrasesRoute"] == "private-lan-free"
     assert bridge.state["keyPhrasesFeedback"] == "tick_toast"
     assert bridge.state["keyPhrasesMatchMode"] == "strict"

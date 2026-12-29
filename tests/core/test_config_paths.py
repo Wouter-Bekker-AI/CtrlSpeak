@@ -275,6 +275,7 @@ def test_key_phrases_settings_defaults_round_trip_and_strict_validation(tmp_path
     )
     loaded = config_paths.load_settings()
     assert loaded["key_phrases_enabled"] is True
+    assert loaded["key_phrases_pause_playback"] is False
     assert loaded["key_phrases_in_dictation"] is True
     assert loaded["key_phrases_match_mode"] == "balanced"
     assert loaded["key_phrases_route"] == "ubuntu-gpu-openai"
@@ -299,6 +300,7 @@ def test_key_phrases_settings_defaults_round_trip_and_strict_validation(tmp_path
     ]
     with config_paths.settings_lock:
         config_paths.settings["key_phrases_enabled"] = True
+        config_paths.settings["key_phrases_pause_playback"] = True
         config_paths.settings["key_phrases_in_dictation"] = False
         config_paths.settings["key_phrases_match_mode"] = "strict"
         config_paths.settings["key_phrases_route"] = "private-lan-free"
@@ -309,6 +311,7 @@ def test_key_phrases_settings_defaults_round_trip_and_strict_validation(tmp_path
 
     reloaded = config_paths.load_settings()
     assert reloaded["key_phrases_enabled"] is True
+    assert reloaded["key_phrases_pause_playback"] is True
     assert reloaded["key_phrases_in_dictation"] is False
     assert reloaded["key_phrases_match_mode"] == "strict"
     assert reloaded["key_phrases_route"] == "private-lan-free"

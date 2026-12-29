@@ -389,6 +389,18 @@ def _deliver_key_phrase_feedback(feedback_mode: str, phrase: str, target_label: 
         notify(f"{phrase} → {target_label}", title="CtrlSpeak Key Phrase")
 
 
+def _wake_input_destination():
+    """Bind a delayed voice shortcut to the same ordinary window and input focus."""
+    from utils import command_desktop, screen_windows
+    from utils.command_intents import Unavailable
+    try:
+        target = command_desktop.foreground()
+        screen_windows.protect(target)
+        return target.hwnd, target.pid, target.focus
+    except (Unavailable, OSError, AttributeError, ValueError):
+        return None
+
+
 def get_passive_listener():
     """Return the lazily created single PassivePhraseListener for this process."""
     global _passive_listener
@@ -403,6 +415,7 @@ def get_passive_listener():
                 is_client_enabled=lambda: bool(client_enabled),
                 resolve_device_index=_resolve_input_device_index,
                 action_handler=_handle_key_phrase_internal_action,
+                input_destination=_wake_input_destination if sys.platform == "win32" else None,
                 sending_event_provider=lambda: getattr(_dictation_controller, "sending", None),
                 feedback_fn=_deliver_key_phrase_feedback,
             )
@@ -415,6 +428,7 @@ def sync_passive_listener_from_settings(*, allow_start: bool = True) -> None:
 
     with settings_lock:
         enabled = bool(settings.get("key_phrases_enabled", False)) and allow_start
+        playback = sys.platform == "win32" and settings.get("key_phrases_pause_playback") is True
         route = str(settings.get("key_phrases_route", "ubuntu-gpu-openai") or "ubuntu-gpu-openai")
         match_mode = str(settings.get("key_phrases_match_mode", "balanced") or "balanced")
         sensitivity = str(settings.get("key_phrases_sensitivity", "balanced") or "balanced")
@@ -425,6 +439,7 @@ def sync_passive_listener_from_settings(*, allow_start: bool = True) -> None:
         return
     get_passive_listener().reconfigure(
         enabled=enabled,
+        pause_for_playback=playback,
         route=route,
         match_mode=match_mode,
         sensitivity=sensitivity,

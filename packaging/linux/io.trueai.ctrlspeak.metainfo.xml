@@ -22,6 +22,7 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.15.30" date="2026-12-29"><description><p>Pause passive wake phrases while Windows is playing sound and resume automatically after quiet.</p></description></release>
     <release version="0.15.29" date="2026-12-29"><description><p>See the proposed action and destination before approving one desktop step.</p></description></release>
     <release version="0.15.28" date="2026-12-29"><description><p>Screen hints now reflow for each display and clear when their target is no longer reliable.</p></description></release>
     <release version="0.15.27" date="2026-12-29"><description><p>Choose Ask only in the Agent Bar or Commands to discuss the current screen without handing over mouse or keyboard control.</p></description></release>

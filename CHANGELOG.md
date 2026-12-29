@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.30 — 2026-12-29
+
+- The optional playback switch uses a local output-level meter. It never captures speaker audio. Hold-Ctrl and F8 remain available.
+- A clear badge explains whether the listener is paused for sound or waiting for a usable Windows output. Key phrase switches remember their settings.
+- Late transcriptions cannot reuse disabled shortcut rules. Windows rechecks focus before sending passive shortcuts and wheel input.
+
 ## 0.15.29 — 2026-12-29
 
 - A new Aurora review card shows the destination app, action and remaining time. Allow once approves one step. Esc cancels.

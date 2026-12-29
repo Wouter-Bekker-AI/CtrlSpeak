@@ -336,6 +336,37 @@ def verify():
                 speech.assert_not_called()
             assert not panel.dock.flags() & Qt.WindowDoesNotAcceptFocus
             print("Aurora Listen to Type handoff kept the question and dropped microphone audio", flush=True)
+
+            # A real switch and a disposable settings file. Never open a microphone.
+            from utils import config_paths
+            window.setProperty("currentPage", "Key Phrases")
+            QTest.qWait(220)
+            with patch.object(system, "sync_passive_listener_from_settings") as sync:
+                toggle = window.findChild(QQuickItem, "keyPhrasesPlaybackSwitch")
+                assert toggle and toggle.isVisible() and toggle.isEnabled() and not toggle.property("checked")
+                for expected in (True, False):
+                    click(window, "keyPhrasesPlaybackSwitch")
+                    assert toggle.property("checked") is expected, app.bridge.state["keyPhrasesError"]
+                    assert config_paths.load_settings()["key_phrases_pause_playback"] is expected
+                assert sync.call_count >= 2
+            print("Aurora playback pause switch saved and restored both states", flush=True)
+
+            from utils.playback_guard import windows_peak
+            probes = []
+            def check_meter():
+                try:
+                    with windows_peak() as peak:
+                        level = peak()
+                        assert 0 <= level <= 1
+                        probes.append("default output level available")
+                except OSError as exc:
+                    assert str(exc) == "Windows audio meter unavailable"
+                    probes.append("no usable render endpoint on runner")
+            probe_thread = threading.Thread(target=check_meter, daemon=True)
+            probe_thread.start()
+            probe_thread.join(4)
+            assert probes
+            print("Windows playback meter probe", probes[0], flush=True)
     finally:
         commands.configure(False, False, False, commands.key)
         panel.dispose()

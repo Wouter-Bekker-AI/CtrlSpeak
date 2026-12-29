@@ -172,6 +172,8 @@ class AuroraBridge(QObject):
                            persistentCard=False, hasConversation=False,
                            keyPhrasesSupported=not offline,
                            keyPhrasesEnabled=False,
+                           keyPhrasesPlaybackSupported=sys.platform == "win32",
+                           keyPhrasesPausePlayback=False,
                            keyPhrasesInDictation=True,
                            keyPhrasesRoute="ubuntu-gpu-openai",
                            keyPhrasesRouteChoices=[dict(c) for c in KEY_PHRASE_ROUTE_CHOICES],
@@ -366,6 +368,7 @@ class AuroraBridge(QObject):
         route_ready, route_notice = self._key_phrase_route_status(route)
         return dict(
             keyPhrasesEnabled=enabled,
+            keyPhrasesPausePlayback=saved.get("key_phrases_pause_playback") is True,
             keyPhrasesInDictation=in_dictation,
             keyPhrasesRoute=route,
             keyPhrasesFeedback=feedback,
@@ -735,6 +738,10 @@ class AuroraBridge(QObject):
                 if not isinstance(values["enabled"], bool):
                     raise ValueError("Always-on listener setting must be true or false.")
                 changes["key_phrases_enabled"] = values["enabled"]
+            if "pausePlayback" in values:
+                if not isinstance(values["pausePlayback"], bool):
+                    raise ValueError("Choose whether to pause during playback.")
+                changes["key_phrases_pause_playback"] = values["pausePlayback"]
             if "inDictation" in values:
                 if not isinstance(values["inDictation"], bool):
                     raise ValueError("Dictation interception setting must be true or false.")

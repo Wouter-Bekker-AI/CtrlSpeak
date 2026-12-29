@@ -136,6 +136,7 @@ common_hiddenimports = [
     'utils.keyboard_guide',
     'utils.key_phrases',
     'utils.passive_listener',
+    'utils.playback_guard',
     'utils.ui_state',
     'utils.ui_preferences',
     'utils.qt_gui',

@@ -375,3 +375,16 @@ def test_internal_action_dispatch_delegates_to_handler():
 
     missing = kp.inject_target("action:stop_agent", action_handler=None)
     assert missing.ok is False and missing.reason == "no_action_handler"
+
+
+@pytest.mark.parametrize("target", ["ctrl+v", "action:scroll_down"])
+def test_recheck_after_physical_modifiers_release_prevents_late_dispatch(target):
+    if sys.platform != "win32":
+        pytest.skip("Native Windows input packet construction")
+    valid = iter([True, False])
+    result = kp.inject_target(
+        target, platform="win32", desktop_check=lambda: True,
+        valid=lambda: next(valid), get_async_key_state=lambda vk: 0,
+        send_input_fn=lambda *_: pytest.fail("sent to a new window"),
+        scan_and_flags_fn=lambda vk: (vk, 0))
+    assert not result.ok and "Focus" in result.reason

@@ -52,3 +52,11 @@ CtrlSpeak masks recognized password managers and Windows security windows, inclu
 The [Freefall sources](https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71/src/freefall) provide the action grammar, key normalization, element tables, URL parsing and frame comparison. See [third-party notices](../packaging/THIRD_PARTY_NOTICES.md). CtrlSpeak drives these through its existing Windows accessibility helper, input adapters and floating bar.
 
 The Windows checks use disposable Qt windows and Chrome with local HTML. Model replies and speech are simulated. They exercise the Windows actions and verify the resulting screen. They do not measure live model accuracy or website compatibility.
+
+## Reduce wake phrases from videos or calls
+
+On Windows, open **Key Phrases** and turn on **Pause wake phrases during playback**. The choice is saved on this PC and starts off. Only the passive wake listener pauses. Use **F8**, **Listen** or **Right Ctrl** while sound plays. The independent setting for isolated phrases inside explicit dictation is unchanged.
+
+CtrlSpeak checks the peak level reported for the default Windows multimedia output. It records no playback audio. The meter can register headphones and muted output too. When sound is detected, the listener releases the microphone and drops pending recognition. It waits for quiet and a fresh isolated phrase before resuming. If Windows cannot supply a current level, the badge says **Paused · Output unavailable**. Select a working default sound device or switch off the pause option.
+
+The pause does not perform acoustic echo cancellation. It cannot hear a different speaker, a non-default output, other people in the room or playback below the detection level. A device switch can take a moment to register. Use Strict matching and the noisy-room sensitivity preset for additional isolation.

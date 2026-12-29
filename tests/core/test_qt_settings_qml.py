@@ -260,6 +260,7 @@ def test_key_phrases_page_renders_9_presets_editor_shortcut_recorder_and_dry_run
     ]
     bridge._publish(
         keyPhrasesSupported=True,
+        keyPhrasesPlaybackSupported=True,
         keyPhrasesEnabled=False,
         keyPhrasesInDictation=True,
         keyPhrasesRoute="ubuntu-gpu-openai",
@@ -296,7 +297,7 @@ def test_key_phrases_page_renders_9_presets_editor_shortcut_recorder_and_dry_run
 
         for name in (
             "keyPhrasesView", "keyPhrasesRuntimeBadge", "toggleKeyPhrasesMaster",
-            "keyPhrasesEnabledCheck", "keyPhrasesInDictationCheck",
+            "keyPhrasesEnabledCheck", "keyPhrasesInDictationCheck", "keyPhrasesPlaybackSwitch",
             "keyPhrasesRouteSelector", "keyPhrasesFeedbackSelector",
             "keyPhrasesMatchModeSelector", "keyPhrasesSensitivitySelector",
             "addKeyPhraseButton", "resetKeyPhrasesButton",
@@ -307,6 +308,22 @@ def test_key_phrases_page_renders_9_presets_editor_shortcut_recorder_and_dry_run
 
         for idx in range(9):
             assert visual_child(window.contentItem(), f"keyPhraseRow-{idx}") is not None, f"Missing preset row {idx}"
+
+        playback = window.findChild(QQuickItem, "keyPhrasesPlaybackSwitch")
+        detail = window.findChild(QQuickItem, "keyPhrasesPlaybackDetail")
+        for mode, label, message in (("paused_playback", "Paused · Playback", "Waiting for quiet"),
+                                     ("paused_meter", "Paused · Output unavailable", "Check your default sound device")):
+            window.resize(900, 620)
+            bridge._publish(keyPhrasesEnabled=True, keyPhrasesPausePlayback=True,
+                            keyPhrasesRuntimeState=mode, keyPhrasesRuntimeLabel=label)
+            QTest.qWait(80)
+            assert playback.isVisible() and playback.property("checked")
+            assert message in detail.property("text")
+            assert detail.mapToScene(QPointF(0, detail.height())).y() <= window.height()
+        bridge._publish(keyPhrasesPlaybackSupported=False)
+        QTest.qWait(50)
+        assert not playback.isVisible()
+        window.resize(1280, 820)
 
         # Live dry-run tester invokes real AuroraBridge.dryRunKeyPhrase with zero OS input.
         dry_input = window.findChild(QQuickItem, "keyPhraseDryRunInput")
