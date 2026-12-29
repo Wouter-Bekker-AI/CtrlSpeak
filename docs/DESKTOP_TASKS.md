@@ -9,7 +9,7 @@
 
 ## What happens during a task
 
-CtrlSpeak inspects the foreground window and presents up to 150 visible controls. The planner chooses one action. CtrlSpeak checks the proposed target, performs the action and inspects the new screen. The next turn receives the updated controls and previous outcomes. When a control moves before input is sent, CtrlSpeak can refresh the screen twice. It stops if input delivery is uncertain. A completion report needs visible text from the latest observation. Verify consequential outcomes in the app itself.
+CtrlSpeak inspects the foreground window and presents up to 150 visible controls. The planner proposes a step or up to six predictable actions. A batch stops if a different window takes the keyboard. CtrlSpeak checks the proposed target, performs the action and inspects the new screen. The next turn receives the updated controls and previous outcomes. When a control moves before input is sent, CtrlSpeak can refresh the screen twice. It stops if input delivery is uncertain. A completion report needs visible text from the latest observation. Verify consequential outcomes in the app itself.
 
 The assistant can switch to an open app, launch an installed or built-in Windows app, open an HTTPS site, arrange windows across displays (`window`), activate UIA controls, click/double-click/right-click/drag/scroll visually across monitors, zoom 1:1 with `inspect`, jot cross-turn facts with `note`, type multiline and indented text into verified fields, press Windows shortcuts (including Save As and developer hotkeys), or wait for a page to settle. It guards dead-zone coordinates outside connected monitors, blacks out visible password-manager windows before upload, and supports up to 30 steps and three minutes per task. Review prompts expire after 30 seconds. Elevated apps and protected fields are unsupported.
 
@@ -18,6 +18,12 @@ The assistant can switch to an open app, launch an installed or built-in Windows
 In OpenAI Vision mode, CtrlSpeak captures the stitched virtual desktop (with visible password managers blacked out and CtrlSpeak overlays excluded from capture) and sends the request to the OpenAI Responses API (`store: false`) using your Windows Credential Manager key alongside visible active-window control labels, monitor geometry, and step history. In Gemini mode, **Gemini vision** permits sharing the active window area with Gemini 3.5 Flash-Lite. Helium task turns receive text only.
 
 The CLI uses your existing Antigravity sign-in. There is no automatic switch to a paid API if it fails. The Gemini API route uses Gemini 3.5 Flash-Lite and can make several billable requests, including a final check. The Google AI limit is a local estimate. Decision 2 remains a separate optional control matcher for short commands. Voice transcription follows your speech settings. Typed **Run** skips transcription.
+
+## How CtrlSpeak protects a screen observation
+
+Opening the Agent Bar or listening can prepare one local image for OpenAI Vision. CtrlSpeak reuses it once, for at most 2.5 seconds. A monitor or window change invalidates the image. Cancelling, disabling the assistant or changing engines discards any unused image. If Auto changes engine during a task, start a fresh request.
+
+CtrlSpeak masks recognized password managers and Windows security windows, including elevated and overlapping ones. It stops when a protected field has focus or the mask cannot be placed reliably. It filters common credential formats from text sent to a planner. These checks cannot detect every secret inside an ordinary document, picture or web page. Hide sensitive content on **both screens** before using vision. Enter sign-in details yourself.
 
 ## Implementation and verification
 

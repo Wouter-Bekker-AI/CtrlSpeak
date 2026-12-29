@@ -10,6 +10,7 @@ import time
 
 from utils import command_planner, config_paths, task_openai
 from utils.screen_assistant import ScreenAssistant
+from utils.screen_privacy import scrub
 from utils.command_ai import Decision, safe_goal
 from utils.command_intents import Intent, Unavailable, normalized, parse, recognize
 from utils.config_paths import get_logger
@@ -26,6 +27,7 @@ MAX_REPLY_CHARS = 1200
 @dataclass
 class ConversationState:
     """In-memory only conversational continuity for say/reply/Pause-and-Steer."""
+    provider: str = ""
     original_goal: str = ""
     turns: list = field(default_factory=list)
     pending_question: str = ""
@@ -42,6 +44,7 @@ class ConversationState:
         return self.reply_kind in ("question", "reply", "paused")
 
     def clear(self) -> None:
+        self.provider = ""
         self.original_goal = ""
         self.turns.clear()
         self.pending_question = ""
@@ -232,6 +235,8 @@ class Commands:
                         config_paths.settings["task_provider"] = old_provider
                         config_paths.settings["task_model"] = old_model
                         raise Unavailable("Could not save task engine settings.")
+            if provider != self.task_provider or new_model != self.task_model:
+                self.clear_conversation()
             self.task_provider = provider
             self.task_model = new_model
             self._openai_ready_checked = 0.0
@@ -265,6 +270,11 @@ class Commands:
         with self.lock:
             self.elevated_notice = " ".join(str(notice or "").split())[:220]
 
+    @staticmethod
+    def discard_capture():
+        from utils import task_desktop
+        task_desktop._clear_prefetched()
+
     def prepare_capture(self) -> bool:
         """Warm-capture full desktop ahead of Turn 1 (Agent Bar open or voice command)."""
         with self.lock:
@@ -281,6 +291,7 @@ class Commands:
 
     def clear_conversation(self) -> None:
         with self.lock:
+            self.discard_capture()
             self.conversation.clear()
             self.task_detail = ""
             self.elevated_notice = ""
@@ -308,7 +319,8 @@ class Commands:
             conv = self.conversation
             if not conv.active():
                 return None
-            if conv.updated_at and (self.clock() - conv.updated_at) > CONVERSATION_TTL:
+            if ((conv.provider and conv.provider != self.effective_task_provider())
+                    or (conv.updated_at and self.clock() - conv.updated_at > CONVERSATION_TTL)):
                 conv.clear()
                 return None
             ctx = {}
@@ -327,8 +339,14 @@ class Commands:
     def record_conversation(self, *, goal: str, kind: str, reply: str, steps: list | None = None) -> None:
         with self.lock:
             conv = self.conversation
-            clean_goal = " ".join(str(goal or "").split())[:600]
-            clean_reply = str(reply or "").strip()[:MAX_REPLY_CHARS]
+            owner = getattr(getattr(self.request, "task", None), "provider", "")
+            provider = owner or self.effective_task_provider()
+            if conv.provider and conv.provider != provider:
+                conv.clear()
+            conv.provider = provider
+            clean_goal = scrub(" ".join(str(goal or "").split()))[:600]
+            clean_reply = scrub(str(reply or "").strip())[:MAX_REPLY_CHARS]
+            steps = scrub(steps or [])
             if not conv.original_goal or kind in ("done", "reply") and not conv.pending_question and not conv.paused_goal:
                 conv.original_goal = clean_goal
             if clean_goal:
@@ -395,6 +413,7 @@ class Commands:
         with self.lock:
             if job is not self.request:
                 return
+            self.discard_capture()
             self.request = None
             if (self.phase == "listening" and not job.released) or self.phase == "recognizing":
                 self.assistant.live = False
@@ -420,6 +439,7 @@ class Commands:
 
     def cancel(self, message="Cancelled", *, preserve_pause=True):
         with self.lock:
+            self.discard_capture()
             self.assistant.live = False
             self.assistant.clear_numbers()
             self.clear_annotations()

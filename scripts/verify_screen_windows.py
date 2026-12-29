@@ -222,7 +222,7 @@ def verify(root):
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
     assert not tabs.isMinimized()
-    other.setWindowTitle("CtrlSpeak 0.15.21 · Aurora Glass")
+    other.setWindowTitle("CtrlSpeak 0.15.22 · Aurora Glass")
     speak("Minimize the Control Speak window", pointer=False)
     assert other.isMinimized()
     speak("Restore it", pointer=False)
@@ -271,6 +271,21 @@ def verify(root):
     assert edits == ["Shipping", "zoom"] and zoom_click.count() == 1, edits
     print("Decision 2 fixture verified one Zoom in click", flush=True)
     cmd.set_decision("", 1, False)
+    # Use a real synthetic protected window. No image or control names are
+    # retained. Test read-only geometry separately from the input boundary.
+    from utils import screen_vision
+    other.setWindowTitle("Password Manager - disposable mask fixture")
+    QTest.qWait(100)
+    own = next(r for r in windows.inventory(desktop.foreground())[0] if r.target.hwnd == int(other.winId()))
+    try:
+        win.protect(own.target)
+    except win.ProtectedField:
+        pass
+    else:
+        raise AssertionError("The protected window accepted input")
+    frame = screen_vision.capture_masked(windows._rect(own.target.hwnd), [own])
+    assert frame.getpixel((frame.width // 2, frame.height // 2))[:3] == (18, 22, 30)
+    print("Protected Qt window blocked and masked", flush=True)
     other.close()
     QTest.qWait(150)
 

@@ -17,6 +17,7 @@ import time
 from utils.command_desktop import BROWSERS, _ordinary_process
 from utils.command_intents import Unavailable
 from utils.freefall.mapping import normalize_absolute
+from utils.screen_privacy import protected
 from utils.screen_targets import from_rows, matches, suggestions
 
 BROWSER_APPS = {**BROWSERS, "brave.exe":"Brave", "opera.exe":"Opera", "vivaldi.exe":"Vivaldi",
@@ -62,6 +63,13 @@ def protect(window, *, allow_minimized=False):
     if (pid.value != window.pid or not user.IsWindowVisible(w.HWND(window.hwnd))
             or (not allow_minimized and user.IsIconic(w.HWND(window.hwnd)))):
         raise Unavailable("The window is no longer visible.")
+    from utils.desktop_windows import _title
+    if protected(window.app, _title(window.hwnd)):
+        raise ProtectedField("Select a window outside the protected application.")
+
+
+class ProtectedField(Unavailable):
+    """The reader declined this observation. Do not fall back to OCR or vision."""
 
 
 class StaleTarget(Unavailable):
@@ -188,7 +196,7 @@ def elements(window, tabs=False):
             retry_eof=True,
         )
         if reply.get("code") == 2:
-            raise Unavailable("Leave the protected field and try again.")
+            raise ProtectedField("Leave the protected field and try again.")
         if not reply.get("ok"):
             raise ValueError("reader failed")
         return from_rows(window, reply.get("data") or [])
@@ -207,6 +215,8 @@ def focused_element(window):
             timeout=4.0,
             retry_eof=True,
         )
+        if reply.get("code") == 2:
+            raise ProtectedField("Leave the protected field and try again.")
         if not reply.get("ok"):
             raise ValueError("focus failed")
         data = reply["data"]
@@ -388,6 +398,22 @@ def locate(active, query, valid, *, scoped=False, decide=None):
     # UIA bridges run outside the application. Limit simultaneous processes.
     with ThreadPoolExecutor(max_workers=3) as executor:
         return [hit for group in executor.map(inspect, candidates) for hit in group] or similar()
+
+
+def redaction_bounds(window):
+    """Read only the outer rectangle, including shadows, even for an elevated vault.
+
+    Do not use this for targeting. Input and UIA always require protect().
+    """
+    if sys.platform != "win32":
+        return bounds(window)
+    from utils.desktop_windows import _rect
+    pid = w.DWORD()
+    user = ctypes.windll.user32
+    if (not user.GetWindowThreadProcessId(w.HWND(window.hwnd), ctypes.byref(pid))
+            or pid.value != window.pid or not user.IsWindowVisible(w.HWND(window.hwnd))):
+        raise Unavailable("A protected window changed.")
+    return _rect(window.hwnd)
 
 
 def bounds(window):

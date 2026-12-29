@@ -9,7 +9,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import ssl
 import subprocess
 
@@ -17,15 +16,9 @@ from utils.command_ai import HOST, RESERVE
 from utils.command_intents import Unavailable
 from utils.freefall.mapping import Mapping
 from utils.screen_targets import Hit, ocr_matches
-from utils import screen_windows as windows
+from utils import screen_windows as windows, screen_privacy as privacy
 
 MODEL = "gemini-3.5-flash-lite"
-PASSWORD_MANAGERS = re.compile(
-    r"\b(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|proton ?pass|"
-    r"nordpass|roboform|enpass|keeper|credential manager|windows security|password manager)\b",
-    re.I,
-)
-
 # A fixed program. The screenshot is delivered on stdin, never a temp file or an argument.
 _OCR = r"""
 $ErrorActionPreference='Stop'
@@ -112,12 +105,25 @@ def sensitive_boxes(windows_list):
             continue
         app = getattr(getattr(row, "target", None), "app", "") or ""
         title = getattr(row, "title", "") or ""
-        if PASSWORD_MANAGERS.search(app) or PASSWORD_MANAGERS.search(title):
+        if privacy.protected(app, title):
             try:
-                boxes.append(windows.bounds(row.target))
-            except Unavailable:
-                pass
+                bounds = windows.redaction_bounds(row.target)
+            except (OSError, Unavailable):
+                raise Unavailable("Cannot mask a protected window. Close it and try again.") from None
+            if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+                raise Unavailable("Cannot mask a protected window. Close it and try again.")
+            boxes.append(bounds)
     return boxes
+
+
+def capture_masked(box, rows):
+    """Mask protected windows before OCR, zoom, caching or provider encoding."""
+    before = sensitive_boxes(rows)
+    image = capture(box)
+    after = sensitive_boxes(rows)
+    if before != after:
+        raise Unavailable("A protected window moved during capture. Please try again.")
+    return redact_boxes(image, box[:2], before)
 
 
 def capture_desktop(windows_list=None):
@@ -126,11 +132,11 @@ def capture_desktop(windows_list=None):
     if vw <= 0 or vh <= 0:
         raise Unavailable("Desktop capture bounds unavailable.")
     box = (vx, vy, vx + vw, vy + vh)
-    image = capture(box)
-    boxes = sensitive_boxes(windows_list)
-    if boxes:
-        image = redact_boxes(image, (vx, vy), boxes)
-    return image, box
+    if windows_list is None:
+        from utils.desktop_windows import inventory_with_elevated
+        ordinary, elevated, _ = inventory_with_elevated(None)
+        windows_list = [*ordinary, *elevated]
+    return capture_masked(box, windows_list), box
 
 
 def crop_zoom(raw_image, desktop_box, region_box, *, min_size=(480, 320), max_dim=1280):
@@ -225,7 +231,7 @@ def visual_box(selector, image, goal, origin, valid):
     key = selector._key
     if not key or not valid():
         raise Unavailable("Enable the Google key and screen sharing for this session first.")
-    payload = _payload(image, goal)
+    payload = _payload(image, privacy.scrub(goal))
     month = selector.usage.reserve(selector.cap)
     if not valid() or key != selector._key:
         selector.usage._change(month, -RESERVE, -1)
@@ -246,8 +252,13 @@ def visual_box(selector, image, goal, origin, valid):
 def locate(window, query, valid, selector=None):
     if not valid():
         return []
+    from utils.desktop_windows import inventory_with_elevated
+    ordinary, elevated, _ = inventory_with_elevated(window)
+    rows = [*ordinary, *elevated]
+    if privacy.private_target(window, rows):
+        raise Unavailable("Select a window outside your password manager.")
     box = windows.bounds(window)
-    image = capture(box)
+    image = capture_masked(box, rows)
     origin = box[:2]
     hits = []
     if not (query.context or query.position):
@@ -261,6 +272,9 @@ def locate(window, query, valid, selector=None):
         if query.role == "tabitem":
             hits = [h for h in hits if h.center[1] < origin[1]+min(130, image.height//6)]
     if not hits and selector and valid():
+        # Visual queries can skip the initial UIA lookup. Never skip its
+        # password-field check before a fallback image upload.
+        windows.focused_element(window)
         goal = " ".join(filter(None, (query.description, "icon" if query.icon else query.role,
                                       query.relation, query.context, query.position)))
         rect = visual_box(selector, image, goal, origin, valid)

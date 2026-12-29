@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from utils import command_desktop, desktop_windows, screen_vision, screen_windows as win
 from utils.command_intents import Unavailable
+from utils import screen_privacy as privacy
 from utils.freefall.elements import parse_table
 from utils.freefall.gate import diff_score, downscale, thumbnail
 from utils.freefall.observation import diff_box
@@ -61,12 +62,7 @@ BUILTIN_APPS = {
 }
 # Protect password managers and elevated system security tools while allowing
 # ordinary developer tools (terminals, editors, IDEs).
-BLOCKED = re.compile(
-    r"\b(regedit|registry editor|run as administrator|windows script host|wscript|cscript|"
-    r"1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|proton ?pass|nordpass|"
-    r"roboform|enpass|keeper|credential manager|windows security|credentials|password manager)\b",
-    re.I,
-)
+BLOCKED = privacy.PROTECTED
 MAX_FILL_CHARS = 2000
 
 
@@ -204,6 +200,7 @@ SPECULATIVE_TTL_S = 2.5
 _PREFETCH_LOCK = threading.Lock()
 _PREFETCH_STATE: dict | None = None
 _PREFETCH_INFLIGHT = False
+_PREFETCH_GENERATION = 0
 _ORIG_INVENTORY = desktop_windows.inventory
 _ORIG_CAPTURE_DESKTOP = screen_vision.capture_desktop
 
@@ -295,14 +292,36 @@ def _inventory_for_observe(target):
 
 
 def _clear_prefetched() -> None:
-    global _PREFETCH_STATE
+    """Invalidate both the current frame and any worker still taking a screenshot."""
+    global _PREFETCH_STATE, _PREFETCH_GENERATION
     with _PREFETCH_LOCK:
+        _PREFETCH_GENERATION += 1
         _PREFETCH_STATE = None
 
 
+def _expire_prefetched(generation):
+    global _PREFETCH_STATE
+    with _PREFETCH_LOCK:
+        if _PREFETCH_GENERATION == generation:
+            _PREFETCH_STATE = None
+
+
+def _display_key():
+    return tuple((int(m["number"]), tuple(int(v) for v in m["rect"]))
+                 for m in win.display_rects()
+                 if isinstance(m, dict) and len(m.get("rect") or ()) == 4)
+
+
+def _window_key(rows):
+    # The Agent Bar may briefly be foreground during Ctrl+Space. A change
+    # to an external app, tab title, elevation, monitor or dialog invalidates reuse.
+    return tuple((r.target.hwnd, r.target.pid, r.target.app, r.title, r.minimized, r.display.number)
+                 for r in rows if r.target.pid != os.getpid())
+
+
 def prefetch_desktop(active_target=None, *, sync: bool = False) -> bool:
-    """Warm-capture full-desktop screenshot + downscale + window inventory off the UI thread."""
-    global _PREFETCH_INFLIGHT, _PREFETCH_STATE
+    """Warm one short-lived frame locally. A cancelled worker cannot repopulate the cache."""
+    global _PREFETCH_INFLIGHT, _PREFETCH_STATE, _PREFETCH_GENERATION
     if sys.platform != "win32" and screen_vision.capture_desktop is _ORIG_CAPTURE_DESKTOP:
         return False
     with _PREFETCH_LOCK:
@@ -311,6 +330,9 @@ def prefetch_desktop(active_target=None, *, sync: bool = False) -> bool:
         now = time.monotonic()
         if _PREFETCH_STATE is not None and (now - _PREFETCH_STATE["captured_at"]) < 0.4:
             return False
+        _PREFETCH_GENERATION += 1
+        generation = _PREFETCH_GENERATION
+        _PREFETCH_STATE = None
         _PREFETCH_INFLIGHT = True
 
     def _worker():
@@ -318,29 +340,31 @@ def prefetch_desktop(active_target=None, *, sync: bool = False) -> bool:
         try:
             from PIL import Image
             fg = active_target if active_target is not None else command_desktop.foreground()
-            apps, elevated, _displays = _inventory_for_observe(fg)
-            raw, dbox = screen_vision.capture_desktop(apps)
+            if not fg or not win._default_input_desktop():
+                return
+            apps, elevated, _ = _inventory_for_observe(fg)
+            if privacy.private_target(fg, [*apps, *elevated]):
+                return
+            displays = _display_key()
+            if not displays:
+                return
+            raw, dbox = screen_vision.capture_desktop([*apps, *elevated])
             img = downscale(raw, 2048, resample=Image.Resampling.BICUBIC)
-            mon_rects = tuple(
-                (int(m["number"]), tuple(int(v) for v in m["rect"]))
-                for m in win.display_rects()
-                if isinstance(m, dict) and len(m.get("rect") or ()) == 4
-            )
-            state = {
-                "captured_at": time.monotonic(),
-                "fg_hwnd": getattr(fg, "hwnd", None),
-                "fg_pid": getattr(fg, "pid", None),
-                "apps": list(apps),
-                "elevated": list(elevated),
-                "raw": raw,
-                "dbox": dbox,
-                "img": img,
-                "mon_rects": mon_rects,
-            }
+            remaining = SPECULATIVE_TTL_S - (time.monotonic() - now)
+            # The timer only holds a serial number. A consumed image is released
+            # as soon as its last real owner finishes, independently of expiry.
             with _PREFETCH_LOCK:
-                _PREFETCH_STATE = state
+                if generation != _PREFETCH_GENERATION or remaining <= 0:
+                    return
+                timer = threading.Timer(remaining, _expire_prefetched, args=(generation,))
+                timer.daemon = True
+                timer.start()
+                _PREFETCH_STATE = dict(captured_at=now, fg=(fg.hwnd, fg.pid),
+                                       windows=(_window_key(apps), _window_key(elevated)),
+                                       raw=raw, dbox=dbox, img=img, mon_rects=displays)
         except Exception:
-            pass
+            # Prefetch is optional. Failures always fall back to a fresh observation.
+            return
         finally:
             with _PREFETCH_LOCK:
                 _PREFETCH_INFLIGHT = False
@@ -358,38 +382,27 @@ def prefetch_desktop(active_target=None, *, sync: bool = False) -> bool:
         return False
 
 
-def consume_prefetched(target, *, ttl: float = SPECULATIVE_TTL_S) -> dict | None:
-    """Consume a fresh speculative full-desktop capture if monitors & foreground still match."""
-    global _PREFETCH_STATE
+def consume_prefetched(target, *, ttl: float = SPECULATIVE_TTL_S, inventory=None) -> dict | None:
+    """Consume once, only for the same desktop and identifiable foreground app."""
+    global _PREFETCH_STATE, _PREFETCH_GENERATION
     with _PREFETCH_LOCK:
+        _PREFETCH_GENERATION += 1
         state = _PREFETCH_STATE
         _PREFETCH_STATE = None
-    if not state:
+    if not state or not target or time.monotonic() - state["captured_at"] >= ttl:
         return None
-    if (time.monotonic() - state["captured_at"]) > max(0.1, float(ttl)):
-        return None
-    if state["mon_rects"]:
-        try:
-            current_rects = tuple(
-                (int(m["number"]), tuple(int(v) for v in m["rect"]))
-                for m in win.display_rects()
-                if isinstance(m, dict) and len(m.get("rect") or ()) == 4
-            )
-        except Exception:
+    try:
+        if not win._default_input_desktop() or _display_key() != state["mon_rects"]:
             return None
-        if current_rects != state["mon_rects"]:
+        apps, elevated, _ = inventory if inventory is not None else _inventory_for_observe(target)
+        if state["windows"] != (_window_key(apps), _window_key(elevated)):
             return None
-    own_pid = os.getpid()
-    fg_hwnd = state.get("fg_hwnd")
-    fg_pid = state.get("fg_pid")
-    fg_ok = (
-        fg_hwnd in (None, 0)
-        or fg_pid == own_pid
-        or target is None
-        or getattr(target, "pid", None) == own_pid
-        or getattr(target, "hwnd", None) == fg_hwnd
-    )
-    if not fg_ok:
+        if privacy.private_target(target, [*apps, *elevated]):
+            return None
+        if state["fg"] != (target.hwnd, target.pid):
+            if state["fg"][1] != os.getpid() or not any(same(r.target, target) for r in apps):
+                return None
+    except (ValueError, KeyError, TypeError, OSError, Unavailable):
         return None
     return state
 
@@ -746,7 +759,9 @@ def _window_summary(apps, target, view_box=None, *, monitors=None, bounds_out=No
     rows = []
     for row in apps[:24]:
         app = row.target.app
-        title = "" if BLOCKED.search(app) or BLOCKED.search(row.title) else row.title[:80]
+        if privacy.protected(app, row.title):
+            continue
+        title = row.title[:80]
         entry = dict(
             app=app,
             title=title,
@@ -772,7 +787,9 @@ def _elevated_summary(elevated, view_box=None):
     rows = []
     for row in elevated[:12]:
         app = row.target.app
-        title = "" if BLOCKED.search(app) or BLOCKED.search(row.title) else row.title[:80]
+        if privacy.protected(app, row.title):
+            continue
+        title = row.title[:80]
         entry = dict(
             app=app,
             title=title,
@@ -792,20 +809,23 @@ def _elevated_summary(elevated, view_box=None):
 def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_desktop=False, zoom_box=None, use_prefetch=False):
     if not valid():
         raise Unavailable("Task interrupted.")
-    prefetched = consume_prefetched(target) if (full_desktop and use_prefetch and zoom_box is None) else None
-    if prefetched is not None:
-        apps = prefetched["apps"]
-        elevated = prefetched["elevated"]
-    else:
-        apps, elevated, _ = _inventory_for_observe(target)
-    names = list(dict.fromkeys(row.target.app for row in apps))[:36]
+    if not win._default_input_desktop():
+        raise Unavailable("Switch back to the ordinary Windows desktop first.")
+    inventory = _inventory_for_observe(target)
+    apps, elevated, _ = inventory
+    prefetched = (consume_prefetched(target, inventory=inventory)
+                  if full_desktop and use_prefetch and zoom_box is None else None)
+    all_rows = [*apps, *elevated]
+    private = privacy.private_target(target, all_rows)
+    names = list(dict.fromkeys(row.target.app for row in apps
+                              if not privacy.protected(row.target.app, row.title)))[:36]
     if full_desktop:
         from PIL import Image
 
         def _capture_and_scale():
             if prefetched is not None:
                 return prefetched["raw"], prefetched["dbox"], prefetched["img"], prefetched["dbox"], "desktop"
-            raw, dbox = screen_vision.capture_desktop(apps)
+            raw, dbox = screen_vision.capture_desktop([*apps, *elevated])
             if zoom_box:
                 is_monitor = (zoom_box[2] - zoom_box[0]) >= 1200 and (zoom_box[3] - zoom_box[1]) >= 700
                 img, vbox = screen_vision.crop_zoom(raw, dbox, zoom_box, max_dim=1920 if is_monitor else 1280)
@@ -814,12 +834,14 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
             return raw, dbox, img, dbox, "desktop"
 
         def _read_uia():
-            if not target or BLOCKED.search(target.app):
+            if private:
                 return "", (), None
             try:
                 box = win.bounds(target)
                 rows = [h for h in win.elements(target) if win.visible(target, h.center)]
                 return target.app, box, rows
+            except win.ProtectedField:
+                raise
             except Unavailable:
                 return target.app, (), None
 
@@ -885,7 +907,7 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
                     scope=scope, raw_image=raw_image, raw_bounds=desktop_box, target_bounds=target_bounds,
                     window_bounds=window_bounds)
 
-    if not target or BLOCKED.search(target.app):
+    if private:
         table, _, _ = table_for(sequence, (0, 0, 1, 1), [], goal)
         return View(target, (), table, {}, dict(app="", open_apps=names, controls=[]), None, tuple(apps))
     box = win.bounds(target)
@@ -899,10 +921,7 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
     table, hits, lines = table_for(sequence, box, rows, goal)
     prompt = dict(app=target.app, open_apps=names, controls=lines)
     try:
-        captured = screen_vision.capture(box)
-        sensitive = screen_vision.sensitive_boxes(apps)
-        if sensitive:
-            captured = screen_vision.redact_boxes(captured, (box[0], box[1]), sensitive)
+        captured = screen_vision.capture_masked(box, all_rows)
         image = downscale(captured, 1440)
     except OSError:
         image = None

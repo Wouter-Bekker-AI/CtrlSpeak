@@ -12,6 +12,7 @@ from utils import screen_windows as win
 from utils.command_desktop import Target
 from utils.command_intents import Unavailable
 from utils.screen_targets import tokens
+from utils.screen_privacy import protected
 
 
 @dataclass(frozen=True)
@@ -199,12 +200,17 @@ def inventory_with_elevated(active):
     @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     def collect(hwnd, _):
         handle = w.HWND(hwnd)
-        if (not u.IsWindowVisible(handle) or u.GetWindowLongW(handle, -20) & 0x80 or
+        if (not u.IsWindowVisible(handle) or
                 get_class_name(hwnd) in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")):
             return True
         title = _title(hwnd)
+        # Include even a small floating or untitled vault for redaction.
+        # It is omitted from planner metadata and cannot receive agent input.
+        if (not title or u.GetWindowLongW(handle, -20) & 0x80) and not protected(
+                get_window_process_name(hwnd), title):
+            return True
         pid = w.DWORD()
-        if not title or not u.GetWindowThreadProcessId(handle, ctypes.byref(pid)) or _cloaked(hwnd):
+        if not u.GetWindowThreadProcessId(handle, ctypes.byref(pid)) or _cloaked(hwnd):
             return True
         screen = screens.get(_monitor(hwnd))
         if not screen:

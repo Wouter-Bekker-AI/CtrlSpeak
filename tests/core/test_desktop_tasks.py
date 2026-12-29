@@ -461,7 +461,7 @@ def test_password_manager_blackout_and_sensitive_redaction(monkeypatch):
     min_row = dw.Window(desktop.Target(94, 95, 0, "1Password"), "1Password", disp, True)
 
     monkeypatch.setattr(win, "virtual_screen", lambda: (0, 0, 400, 300))
-    monkeypatch.setattr(win, "bounds", lambda t: (40, 50, 200, 180) if t.hwnd == 90 else (0, 0, 100, 100))
+    monkeypatch.setattr(win, "redaction_bounds", lambda t: (40, 50, 200, 180) if t.hwnd == 90 else (0, 0, 100, 100))
     monkeypatch.setattr(screen_vision, "capture", lambda box: Image.new("RGB", (box[2] - box[0], box[3] - box[1]), (255, 255, 255)))
 
     boxes = screen_vision.sensitive_boxes([vault_row, notes_row, min_row])
@@ -639,6 +639,7 @@ def _openai_rig(monkeypatch, tmp_path, *, screens, replies):
     monkeypatch.setattr(desk, "observe", observe)
     monkeypatch.setattr(tasks.Runner, "settle", settle)
     monkeypatch.setattr(task_model.task_openai, "next_action", openai_next)
+    monkeypatch.setattr(desk, "focused", lambda target: ("mock-focus", "edit"))
     monkeypatch.setattr(win, "protect", lambda *_: None)
     monkeypatch.setattr(win, "point_on_monitor", lambda x, y: (0 <= x < 2560 and 0 <= y < 1440) or (2560 <= x < 4480 and 0 <= y < 1080))
     monkeypatch.setattr(win, "window_at", lambda pt: (TARGET.hwnd, TARGET.pid, "Chrome", "Chrome"))
@@ -822,7 +823,11 @@ def test_protect_allows_default_input_desktop_during_transient_null_focus(monkey
     monkeypatch.setattr("utils.dictation_integration.desktop_target", lambda: None)
 
     target = desktop.Target(99, 42, 0, "File Explorer")
+    monkeypatch.setattr("utils.desktop_windows._title", lambda hwnd: "Ordinary folder")
     win.protect(target, allow_minimized=True)
+    monkeypatch.setattr("utils.desktop_windows._title", lambda hwnd: "Bitwarden vault")
+    with pytest.raises(win.ProtectedField):
+        win.protect(target, allow_minimized=True)
 
     # Still fails closed when active input desktop is not "default" (e.g. UAC/Winlogon)
     monkeypatch.setattr(win, "_default_input_desktop", lambda: False)

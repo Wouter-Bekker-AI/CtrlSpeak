@@ -125,6 +125,7 @@ common_hiddenimports = [
     'utils.audio_cues',
     'utils.annotations',
     'utils.task_batch',
+    'utils.screen_privacy',
     'utils.dictation_modes',
     'utils.dictation_runtime',
     'utils.dictation_integration',

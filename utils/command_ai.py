@@ -162,7 +162,8 @@ class Decision:
         key = self._key
         if not key or not safe_goal(goal) or not choices or not valid():
             raise Unavailable("Use one safe command and enable Decision 2 for this session.")
-        criteria = {**choices, "none": "Ambiguous, unrelated, unsafe or no unique supported match"}
+        from utils.screen_privacy import scrub
+        criteria = {**scrub(choices), "none": "Ambiguous, unrelated, unsafe or no unique supported match"}
         body = json.dumps({
             "model": MODEL, "input": request_input(goal, (), None) if desktop else goal,
             "questions": {

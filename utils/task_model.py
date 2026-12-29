@@ -10,6 +10,7 @@ import tempfile
 from utils import command_planner as cli, screen_vision, task_openai
 from utils.command_ai import RESERVE
 from utils.command_intents import Unavailable
+from utils.screen_privacy import scrub
 from utils.freefall.gate import encode_jpeg
 
 AGENT = "ctrlspeak-desktop"
@@ -120,10 +121,13 @@ def next_turn(commands, goal, history, view, valid, *, notes=()):
     conv = commands.conversation_context() if hasattr(commands, "conversation_context") else None
     if conv:
         payload["conversation"] = conv
-    context = json.dumps(payload, ensure_ascii=False)
+    context = json.dumps(scrub(payload), ensure_ascii=False)
     if not valid():
         raise Unavailable("Task interrupted.")
     provider = _resolve_provider(commands)
+    task = getattr(getattr(commands, "request", None), "task", None)
+    if provider != getattr(task, "provider", provider):
+        raise Unavailable("Task engine changed. Please start a new request.")
     if provider == "openai":
         key = task_openai.resolve_openai_key(commands)
         model = getattr(commands, "task_model", task_openai.DEFAULT_OPENAI_TASK_MODEL)

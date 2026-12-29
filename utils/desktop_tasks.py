@@ -225,10 +225,8 @@ class Runner:
         self.recoveries = 0
         self.ocr = False
         self.zoom_box = None
-        provider = (commands.effective_task_provider() if hasattr(commands, "effective_task_provider")
-                    else (getattr(commands, "task_provider", "") or ""))
-        if not provider:
-            provider = getattr(commands, "task_provider", "") or ""
+        # The observation scope and destination must stay paired throughout a task.
+        self.provider = provider = task_model._resolve_provider(commands)
         if provider == "openai":
             model = getattr(commands, "task_model", "gpt-6.1-terra") or "gpt-6.1-terra"
             self.route = f"OpenAI ({model})"
@@ -240,14 +238,9 @@ class Runner:
             self.share_image = False
             self.full_desktop = False
             self.autonomous = False
-        elif provider == "gemini":
+        else:
             self.route = "Gemini"
             self.share_image = bool(commands.assistant.vision)
-            self.full_desktop = False
-            self.autonomous = False
-        else:
-            self.route = "Helium" if commands.planner else "Gemini"
-            self.share_image = bool(not commands.planner and commands.assistant.vision)
             self.full_desktop = False
             self.autonomous = False
 
@@ -484,6 +477,9 @@ class Runner:
         if cmd.verb == "window":
             return desk.arrange_window(view, cmd.args["task"], self.valid, self.begin)
         if cmd.verb == "type":
+            # A click can enter a password field within the same window.
+            # Query UIA after the focus transition, before sending any text.
+            desk.focused(view.target)
             return desk.type_focused(cmd.args["text"], self._keyboard_guard(view.target), self.arrived)
         if not allow_cross_window:
             win.protect(view.target)
@@ -499,8 +495,8 @@ class Runner:
             keys = desk.resolve_keys(combo)
             if not keys:
                 raise Unavailable("Unsupported shortcut. Task stopped.")
+            focus = desk.focused(view.target)
             if not self.autonomous or previous:
-                focus = desk.focused(view.target)
                 if previous and previous != focus and focus[1] not in ("edit", "combobox", "document"):
                     raise Unavailable("The input field changed. Task stopped.")
                 if not previous and view.target.focus != self.c.desktop.foreground().focus:

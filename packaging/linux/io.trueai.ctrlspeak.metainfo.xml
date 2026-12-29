@@ -22,6 +22,7 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.15.22" date="2026-12-29"><description><p>Keep protected windows out of screen observations and discard unused captures automatically.</p></description></release>
     <release version="0.15.21" date="2026-12-29"><description><p>Keep a sequence of clicks and keystrokes in the intended window, even when a dialog appears.</p></description></release>
     <release version="0.15.20" date="2026-12-29"><description><p>Cut multi-step desktop-agent latency by >2x with safe multi-action batching (OpenSky pre-batch stale-coordinate validation + mid-batch focus/cancel guards + live Agent Bar batch narration), speculative Turn-1 capture prefetch (-266ms cold-to-warm), multi-clause and locale-decimal (437,6/437.6) completion corroboration, read-only Administrator/UIPI window awareness with amber Agent Bar guidance, edge-snapped annotation arrowheads that never cover button text, and a Windows Guide Qt event-loop fix.</p></description></release>
     <release version="0.15.19" date="2026-12-27"><description><p>Add Skydive-style on-screen visual annotations across dual monitors: floating Aurora Glass callout labels with smart non-covering 4-side placement, crisp directional arrows with white contrast halos, glowing element bounding-box highlights, multi-annotation single-turn OpenAI Vision output alongside replies or actions, Freefall draw-verb parity, click-through capture-excluded per-monitor overlays, and a compact Clear marks Agent Bar pill.</p></description></release>

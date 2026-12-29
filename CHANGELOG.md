@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.22 — 2026-12-29
+
+- Mask recognized vaults and security windows before OCR or image processing, including overlapping windows running as administrator. Pause when a protected field is focused or a mask is uncertain.
+- Drop unused captures after 2.5 seconds, cancellation or a change of desktop. Check the foreground process, window list and display layout before using a prepared image.
+- Keep task context with the selected provider. Filter common credential formats from text observations and remembered turns. Hide sensitive content in ordinary documents before sharing either screen.
+
 ## 0.15.21 — 2026-12-29
 
 - Stop queued typing if a dialog, another window of the same app or a different process takes focus. Check the destination again after the pointer moves and when a newly opened app finishes painting.
