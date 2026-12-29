@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.21 — 2026-12-29
+
+- Stop queued typing if a dialog, another window of the same app or a different process takes focus. Check the destination again after the pointer moves and when a newly opened app finishes painting.
+- Inspect the updated screen before using coordinates after typing or a keyboard shortcut. Check monitor gaps and recognized sensitive buttons before a sequence begins.
+- Keep the Windows browser verification inside its own temporary profile and verify both loaded tabs before testing speech and search.
+
 ## 0.15.20 — 2026-12-29
 
 - Add **safe multi-action batching** (`utils/task_batch.py`, `utils/task_openai.py`, `utils/desktop_tasks.py`, `ui/aurora/AssistantDock.qml`): OpenAI Vision can chain up to 6 validated actions in a single turn (such as `type #N -> press enter` or `click X Y -> type`), guarded by OpenSky-style pre-batch stale-coordinate validation, solo-only review/`done`/`reply`/`say` isolation, mid-batch focus/cancellation checks without auto-retry, and live `"Step N · Action k/m"` Agent Bar narration — cutting multi-step task wall times by **>2x** on live dual-monitor workflows.

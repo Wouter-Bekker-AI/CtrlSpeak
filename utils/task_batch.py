@@ -23,7 +23,7 @@ SOLO_VERBS = frozenset({"done", "reply", "say", "inspect"})
 # invalidating coordinates captured prior to the batch.
 LAYOUT_MUTATORS = frozenset({
     "click", "double", "drag", "scroll", "open", "window",
-    "el_press", "el_type", "el_focus",
+    "el_press", "el_type", "el_focus", "press", "type",
 })
 
 # Verbs that depend on coordinates or UIA element IDs from the pre-batch frame.
@@ -138,6 +138,12 @@ def validate_batch(
         if verb in ("type", "el_type") and valid_text_fn is not None:
             if not valid_text_fn(cmd.args.get("text", "")):
                 raise Unavailable("Invalid text in batch. No steps sent.")
+
+        if verb == "scroll" and bool(cmd.args.get("dx")) == bool(cmd.args.get("dy")):
+            raise Unavailable("Choose a vertical or horizontal scroll. No steps sent.")
+
+        if verb == "el_focus" and (not hit or hit.role not in ("edit", "combobox", "document")):
+            raise Unavailable("Choose an editable field to focus. No steps sent.")
 
         # OpenSky stale-coordinate rule: once layout or window focus may have
         # changed, forbid any later coordinate or UIA-ID pointer step in the same batch.

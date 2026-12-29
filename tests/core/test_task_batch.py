@@ -59,6 +59,10 @@ def test_safe_multi_action_batches_are_accepted(lines):
 
 
 @pytest.mark.parametrize("lines,expected_err", [
+    (["press enter", "click 200 200"], "pre-batch coordinates"),
+    (["press ctrl+tab", "press #1"], "pre-batch coordinates"),
+    (['type "filter"', "move 300 200"], "pre-batch coordinates"),
+    (["press tab", "scroll 500 600 0 -2"], "pre-batch coordinates"),
     (["click 100 100", "click 200 200"], "pre-batch coordinates"),
     (['open "Notepad"', "click 300 400"], "pre-batch coordinates"),
     (["scroll 500 500 0 -3", "click 500 500"], "pre-batch coordinates"),

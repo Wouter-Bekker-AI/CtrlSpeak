@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 import os
 import re
 import threading
@@ -77,7 +78,20 @@ def _matches_opened_app(requested_name: str, active_app: str) -> bool:
     if expected is not None:
         return app_key in expected
     req_key = desktop_windows._key(req)
-    return bool(req_key) and (app_key == req_key or req_key in app_key or app_key in req_key)
+    return bool(req_key) and app_key == req_key
+
+
+def _risk_at(view, point):
+    """Keep the native control's review requirement for visual clicks too."""
+    x, y = point
+    for hit in view.hits.values():
+        if hit.role in ("tabitem", "document", "window", "pane"):
+            continue
+        left, top, width, height = hit.rect
+        if (left <= x < left + width and top <= y < top + height
+                and AUTONOMOUS_RISK.search(" ".join((hit.name, hit.help, hit.automation)))):
+            return hit
+    return None
 
 
 def requested(text):
@@ -389,9 +403,12 @@ class Runner:
                 owner = win.window_at((x, y))
                 if owner and (desk.BLOCKED.search(owner[2]) or desk.BLOCKED.search(owner[3])):
                     raise Unavailable("Protected password manager window. Review required.")
+                self._contact = owner
             patch = screen_vision._patch((x, y))
             source = "OpenAI" if self.full_desktop else "Gemini"
-            return Hit(view.target, "region", "Visual target", (x-10, y-10, 20, 20),
+            risk = _risk_at(view, (x, y))
+            label = (risk.name or risk.help or risk.automation) if risk else "Visual target"
+            return Hit(view.target, "region", label, (x-10, y-10, 20, 20),
                        screen_vision.fingerprint(screen_vision.capture(patch)), source)
         if cmd.verb == "point":
             query = Query(cmd.args["text"])
@@ -405,6 +422,7 @@ class Runner:
         return None
 
     def act(self, view, cmd, answer, *, after_hover=False):
+        self._contact = None
         if cmd.verb == "wait":
             if self.job.cancelled.wait(min(cmd.args["ms"], 2500)/1000):
                 raise Unavailable("Task stopped.")
@@ -440,11 +458,19 @@ class Runner:
             and view.scope in ("desktop", "zoom")
         )
         hit = self.target(view, cmd, allow_lively=allow_lively, after_hover=after_hover)
-        if (answer["review"] or review_needed(cmd, self.goal, hit, self.last_field, autonomous=self.autonomous)):
-            detail = cmd.raw + (" · " + hit.caption if hit else "")
+        risk = _risk_at(view, hit.center) if hit and hit.role == "region" else None
+        if (answer["review"] or review_needed(cmd, self.goal, risk or hit, self.last_field, autonomous=self.autonomous)):
+            detail = ("Type text" if cmd.verb in ("type", "el_type") else cmd.raw) + (" · " + hit.caption if hit else "")
             if len(detail) > 220:
                 raise Unavailable("Review text too long. Try a shorter task.")
             self.review(detail, hit)
+            if hit and hit.role == "region":
+                # The user may have spent seconds reading the review. Bind
+                # approval to the same control, pixels and native window.
+                before_owner = self._contact
+                fresh = self.target(view, cmd)
+                if fresh.identity != hit.identity or self._contact != before_owner:
+                    raise win.StaleTarget("The approved target changed.")
         if not self.valid() or (not allow_cross_window and cmd.verb not in ("open", "window") and view.target and not desk.same(self.c.desktop.foreground(), view.target)):
             raise Unavailable("Window changed. Task stopped.")
         if hit:
@@ -458,7 +484,7 @@ class Runner:
         if cmd.verb == "window":
             return desk.arrange_window(view, cmd.args["task"], self.valid, self.begin)
         if cmd.verb == "type":
-            return desk.type_focused(cmd.args["text"], self.valid, self.arrived)
+            return desk.type_focused(cmd.args["text"], self._keyboard_guard(view.target), self.arrived)
         if not allow_cross_window:
             win.protect(view.target)
         if cmd.verb == "el_focus" and hit.role not in ("edit", "combobox", "document"):
@@ -484,7 +510,7 @@ class Runner:
                     raise Unavailable("The focused control changed.")
             clip_before = desk.clipboard_sequence() if combo in CLIPBOARD_KEYS else None
             self.begin()
-            command_desktop._send(keys, self.valid)
+            command_desktop._send(keys, self._keyboard_guard(view.target))
             if clip_before is not None:
                 for _ in range(5):
                     time.sleep(.05)
@@ -528,8 +554,23 @@ class Runner:
             raise Unavailable("Unsupported pointer gesture.")
         with win.glide_speed(.10 if self.autonomous else .24):
             if allow_cross_window and cmd.verb in ("click", "double"):
-                return win.click_point(hit.center, self.valid, self.arrived, gesture)
+                def arrived(dest):
+                    owner = win.window_at(dest)
+                    if (not owner or not self._contact or owner[:2] != self._contact[:2]
+                            or desk.BLOCKED.search(owner[2]) or desk.BLOCKED.search(owner[3])):
+                        raise win.StaleTarget("The target window changed before the click.")
+                    self.arrived(dest)
+                return win.click_point(hit.center, self.valid, arrived, gesture)
             return win.dispatch(hit, self.valid, self.arrived, gesture)
+
+    def _keyboard_guard(self, expected):
+        """Re-check the destination even while the OS is waiting for keys to be released."""
+        def valid():
+            if not self.valid():
+                return False
+            live = self.c.desktop.foreground()
+            return desk.same(live, expected) and (not expected.focus or expected.focus == live.focus)
+        return valid
 
     def finish(self, status, detail="", *, reply_kind=""):
         with self.c.lock:
@@ -632,6 +673,63 @@ class Runner:
                                  screen_changed=changed))
         return after
 
+    def _batch_foreground(self, view, previous):
+        """Bind follow-up input to the intended window, including after focus changes."""
+        def wait(delay):
+            if self.job.cancelled.wait(delay) or not self.valid():
+                raise Unavailable("Task stopped.")
+
+        verb = previous.verb
+        if verb == "open":
+            requested = previous.args["text"]
+            deadline = time.monotonic() + 1.8
+            while True:
+                wait(.10)
+                opened = self.c.desktop.foreground()
+                if opened and _matches_opened_app(requested, opened.app):
+                    break
+                if time.monotonic() >= deadline:
+                    raise _BatchStepAbort("The requested app did not come to the foreground.")
+            wait(.40 if opened.app.casefold() in ("calculator", "settings") else .20)
+            expected = (opened.hwnd, opened.pid)
+        else:
+            if verb in ("window", "click", "double", "el_press", "el_focus"):
+                wait(.12)
+            elif verb in ("press", "type", "el_type"):
+                wait(.06)
+            if verb in ("click", "double") and view.scope in ("desktop", "zoom"):
+                expected = self._contact[:2] if self._contact else None
+            else:
+                expected = (view.target.hwnd, view.target.pid) if view.target else None
+        live = self.c.desktop.foreground()
+        if not live or (live.hwnd, live.pid) != expected:
+            raise _BatchStepAbort("Foreground window changed unexpectedly. Inspect the new screen.")
+        if desk.BLOCKED.search(live.app):
+            raise _BatchStepAbort("Protected window took focus.")
+        if (verb in ("wait", "note", "type", "move") and view.target.focus
+                and live.focus != view.target.focus):
+            raise _BatchStepAbort("The focused control changed. Inspect the new screen.")
+        return live
+
+    def _check_batch_targets(self, view, commands):
+        """Validate physical destinations before the first input, including monitor gaps."""
+        if len(commands) < 2:
+            return
+        for index, cmd in enumerate(commands):
+            args = cmd.args
+            if cmd.verb == "open" and index < len(commands)-1 and desk.link(args["text"]):
+                raise Unavailable("Inspect the browser after opening an address before sending more input.")
+            if cmd.verb == "drag":
+                view.pixel(args["x2"], args["y2"])
+                point = view.pixel(args["x1"], args["y1"])
+            elif cmd.verb in ("click", "double", "move") or (
+                    cmd.verb == "scroll" and (args["x"] or args["y"])):
+                point = view.pixel(args["x"], args["y"])
+            else:
+                continue
+            if cmd.verb in ("click", "double", "drag") and _risk_at(view, point):
+                raise Unavailable("This control requires a single reviewed step.")
+
     def _run_batch(self, current, batch_cmds, answer):
         """Execute a pre-validated multi-step batch with per-step guards and zero auto-retry."""
         total = len(batch_cmds)
@@ -650,79 +748,17 @@ class Runner:
                 if idx > 0:
                     if not self.valid() or not win._wait_free(self.valid):
                         raise Unavailable("Task stopped.")
-                    if last_cmd is not None and last_cmd.verb == "open":
-                        requested_name = last_cmd.args.get("text", "")
-                        is_url = bool(desk.link(requested_name))
-                        poll_until = time.monotonic() + 1.8
-                        live_fg = self.c.desktop.foreground()
-                        while time.monotonic() < poll_until:
-                            if self.job.cancelled.wait(.10) or not self.valid():
-                                raise Unavailable("Task stopped.")
-                            live_fg = self.c.desktop.foreground()
-                            if live_fg and (
-                                (not desk.same(live_fg, batch_view.target))
-                                or (not is_url and _matches_opened_app(requested_name, live_fg.app))
-                            ):
-                                break
-                        if not live_fg:
-                            aborted_msg = (
-                                f"Ran 1..{idx} ({'; '.join(c.as_written for c in completed_cmds)}); "
-                                f"skipped {idx + 1} ({step_cmd.as_written}): No active window after open."
-                            )
-                            break
-                        if not is_url and not _matches_opened_app(requested_name, live_fg.app):
-                            aborted_msg = (
-                                f"Ran 1..{idx} ({'; '.join(c.as_written for c in completed_cmds)}); "
-                                f"skipped {idx + 1} ({step_cmd.as_written}): Active window did not switch to {requested_name} yet."
-                            )
-                            break
-                        app_low = (live_fg.app or "").casefold()
-                        paint_wait = .40 if app_low in ("calculator", "settings") else .20
-                        if self.job.cancelled.wait(paint_wait) or not self.valid():
-                            raise Unavailable("Task stopped.")
-                        live_fg = self.c.desktop.foreground() or live_fg
-                    elif last_cmd is not None and last_cmd.verb in ("window", "click", "double", "el_press", "el_focus"):
-                        settle_pause = .12
-                        if self.job.cancelled.wait(settle_pause) or not self.valid():
-                            raise Unavailable("Task stopped.")
-                        live_fg = self.c.desktop.foreground()
-                    elif last_cmd is not None and last_cmd.verb in ("press", "type", "el_type"):
-                        if self.job.cancelled.wait(.06) or not self.valid():
-                            raise Unavailable("Task stopped.")
-                        live_fg = self.c.desktop.foreground()
-                    else:
-                        live_fg = self.c.desktop.foreground()
-
-                    if live_fg:
-                        if desk.BLOCKED.search(live_fg.app):
-                            aborted_msg = (
-                                f"Ran 1..{idx} ({'; '.join(c.as_written for c in completed_cmds)}); "
-                                f"skipped {idx + 1} ({step_cmd.as_written}): Protected password manager window took focus."
-                            )
-                            break
-                        if (step_cmd.verb in ("type", "press")
-                                and last_cmd is not None
-                                and last_cmd.verb in ("type", "press", "wait", "note")
-                                and batch_view.target is not None
-                                and live_fg.hwnd != batch_view.target.hwnd
-                                and live_fg.pid != batch_view.target.pid):
-                            aborted_msg = (
-                                f"Ran 1..{idx} ({'; '.join(c.as_written for c in completed_cmds)}); "
-                                f"skipped {idx + 1} ({step_cmd.as_written}): Foreground window changed unexpectedly."
-                            )
-                            break
-                        with self.c.lock:
-                            self.job.delivered = None
-                            self.job.changing_window = False
-                            self.job.target = live_fg
-                        if not desk.same(live_fg, batch_view.target):
-                            batch_view = desk.View(
-                                live_fg, batch_view.bounds, batch_view.table, {},
-                                batch_view.prompt, batch_view.image, batch_view.windows,
-                                scope=batch_view.scope, raw_image=batch_view.raw_image,
-                                raw_bounds=batch_view.raw_bounds, target_bounds=batch_view.target_bounds,
-                                window_bounds=batch_view.window_bounds,
-                            )
+                    try:
+                        live_fg = self._batch_foreground(batch_view, last_cmd)
+                    except _BatchStepAbort as exc:
+                        aborted_msg = f"Ran 1..{idx}, skipped {idx + 1} ({step_cmd.verb}): {exc}"
+                        break
+                    with self.c.lock:
+                        self.job.delivered = None
+                        self.job.changing_window = False
+                        self.job.target = live_fg
+                    batch_view = replace(batch_view, target=live_fg,
+                                         hits=batch_view.hits if desk.same(live_fg, batch_view.target) else {})
 
                 if step_cmd.verb == "note":
                     if len(self.notes) < MAX_NOTES:
@@ -824,6 +860,7 @@ class Runner:
                     valid_text_fn=desk._valid_type_text,
                     draw_verbs=ann.FREEFALL_DRAW_VERBS,
                 )
+                self._check_batch_targets(current, batch_cmds)
             except Unavailable as exc:
                 msg = str(exc).casefold()
                 if (not self.autonomous or self.recoveries >= 3 or not self.valid()

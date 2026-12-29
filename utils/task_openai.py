@@ -209,8 +209,9 @@ MULTI-ACTION BATCHING (`steps` array, 0 to 5 extra action lines after `action`, 
   - Launch/focus + type: `action: 'open "Calculator"'`, `steps: ['type "142.5*3.2-18.4"', "press enter"]`
   - Hover + reveal + click: `action: "move 700 400"`, `steps: ["wait 250", "click 860 610"]`
   - Save dialog: `action: "press alt+n"`, `steps: ['type "report.txt"', "press alt+s"]`
-- Rules enforced before Step 1 runs: NEVER put a coordinate `click`/`double`/`drag` AFTER a
-  layout-changing step (`click`, `double`, `drag`, `scroll`, `open`, `window`) in the same batch;
+- After any click, key press, typing, scroll, drag, window change or launch, ask for a fresh
+  observation before using coordinates or a control ID. Finish a batch at a URL launch or
+  an action that may open a dialog or switch windows. Keystrokes must stay in the intended window.
   NEVER bundle `review=true` or `done`/`reply`/`say`/`inspect` with `steps`.
 
 ADMINISTRATOR / ELEVATED WINDOWS (Windows UIPI):

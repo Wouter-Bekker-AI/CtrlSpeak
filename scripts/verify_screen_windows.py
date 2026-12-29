@@ -13,6 +13,43 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def wait_for_fixture_tabs(proc, desktop, windows, win, run, wait, user32):
+    """Bring only our isolated profile to the foreground, then verify both real UIA tabs."""
+    # Windows can keep our Qt window in front of the newly started browser.
+    # Grant foreground rights to this child only. Do not use an arbitrary
+    # browser that happens to have the focus on the runner.
+    user32.AllowSetForegroundWindow(proc.pid)
+    state = {}
+    for attempt in range(75):
+        wait(200)
+        if proc.poll() is not None:
+            raise AssertionError(f"Fixture browser exited early ({proc.returncode})")
+        active = desktop.foreground()
+        state["foreground"] = (active.app, active.pid) if active else None
+        if not active or active.pid != proc.pid or active.app not in ("Chrome", "Edge"):
+            if attempt % 4 == 0:
+                own = [row for row in windows.inventory(active)[0]
+                       if row.target.pid == proc.pid and row.target.app in ("Chrome", "Edge")]
+                state["own_windows"] = len(own)
+                if len(own) == 1:
+                    hwnd = ctypes.c_void_p(own[0].target.hwnd)
+                    if own[0].minimized:
+                        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    windows._force_foreground(user32, hwnd)
+            continue
+        found = run(win.elements, active, True)
+        state["tabs"] = len(found)
+        # The files appear in UIA before the HTML titles are available.
+        matches = [sum(title in hit.name for hit in found)
+                   for title in ("Research notes - YouTube", "Property24 - City map")]
+        state["loaded"] = matches
+        if len(found) == 2 and matches == [1, 1] and all(
+                any(t in hit.name for t in ("Research notes - YouTube", "Property24 - City map"))
+                for hit in found):
+            return active, found
+    raise AssertionError(f"Expected two loaded local browser tabs (pid={proc.pid}, {state})")
+
+
 def verify(root):
     from PySide6.QtWidgets import QApplication, QTabWidget, QPushButton, QCheckBox, QVBoxLayout, QWidget
     from PySide6.QtTest import QTest, QSignalSpy
@@ -185,7 +222,7 @@ def verify(root):
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
     assert not tabs.isMinimized()
-    other.setWindowTitle("CtrlSpeak 0.15.20 · Aurora Glass")
+    other.setWindowTitle("CtrlSpeak 0.15.21 · Aurora Glass")
     speak("Minimize the Control Speak window", pointer=False)
     assert other.isMinimized()
     speak("Restore it", pointer=False)
@@ -252,21 +289,12 @@ def verify(root):
     proc = subprocess.Popen([str(browser), "--user-data-dir=" + str(root / "profile"),
                              "--no-first-run", "--no-default-browser-check", "--disable-sync",
                              "--disable-background-networking", "--disable-component-update",
-                             "--force-renderer-accessibility", "--disable-default-apps", "--start-maximized",
+                             "--force-renderer-accessibility", "--disable-default-apps", "--start-maximized", "--new-window",
                              "--disable-features=ChromeWhatsNewUI,PrivacySandboxSettings4", *pages])
     pids.add(proc.pid)
     try:
-        for _ in range(75):
-            QTest.qWait(200)
-            active = desktop.foreground()
-            if active and active.app in ("Chrome", "Edge"):
-                found = run(win.elements, active, True)
-                # Chromium exposes file names before the local pages have loaded.
-                if len(found) == 2 and all(any(title in hit.name for hit in found)
-                                           for title in ("YouTube", "Property24")):
-                    break
-        else:
-            raise AssertionError("Expected two loaded local browser tabs")
+        active, found = wait_for_fixture_tabs(
+            proc, desktop, windows, win, run, QTest.qWait, ctypes.windll.user32)
         print("Browser fixture", active.app, [h.name for h in found], flush=True)
         for command in ("Look at my browser window and click on the YouTube tab", "Go to Property 24 tab"):
             active = desktop.foreground()

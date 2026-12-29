@@ -1823,3 +1823,94 @@ def test_v01520_speculative_turn1_prefetch_and_uipi_elevated_visibility(monkeypa
     assert "Administrator" in snap["elevatedNotice"] or "UIPI" in snap["elevatedNotice"]
     assert "replied" in live.cmd.message
     desk._clear_prefetched()
+
+
+@pytest.mark.parametrize("interloper", [
+    desktop.Target(TARGET.hwnd + 1, TARGET.pid, TARGET.focus, TARGET.app),
+    desktop.Target(TARGET.hwnd, TARGET.pid + 1, TARGET.focus, TARGET.app),
+    None,
+])
+def test_click_batch_never_types_into_an_unexpected_window(monkeypatch, tmp_path, interloper):
+    """A new modal from the same process must not inherit queued typing."""
+    first = _desktop_view(1)
+    live = _openai_rig(monkeypatch, tmp_path, screens=[first, _desktop_view(2, color="green")],
+                       replies=[dict(answer("click 200 200"), steps=['type "private draft"', "press enter"]),
+                                answer('reply "Paused to check focus"')])
+    events = []
+    monkeypatch.setattr(first, "check_pixels", lambda *a, **kw: None)
+    monkeypatch.setattr(win, "_wait_free", lambda valid: True)
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (32, 32), "white"))
+
+    def click(pt, valid, arrived, gesture):
+        arrived(pt)
+        events.append("click")
+        live.target = interloper
+        return "Click sent"
+
+    monkeypatch.setattr(win, "click_point", click)
+    monkeypatch.setattr(desk, "type_focused", lambda *args: events.append("type"))
+    monkeypatch.setattr(tasks.command_desktop, "_send", lambda *args: events.append("press"))
+    live.run("Find some text")
+    assert events == ["click"]
+    assert live.cmd.snapshot()["batchTotal"] == 0
+
+
+def test_keyboard_guard_binds_to_child_control_even_after_delivery():
+    from types import SimpleNamespace as Obj
+    runner = object.__new__(tasks.Runner)
+    ui = Obj(active=TARGET)
+    runner.c = Obj(desktop=Obj(foreground=lambda: ui.active))
+    runner.valid = lambda: True
+    guard = runner._keyboard_guard(TARGET)
+    assert guard()
+    ui.active = desktop.Target(TARGET.hwnd, TARGET.pid, TARGET.focus + 1, TARGET.app)
+    assert not guard()
+    ui.active = None
+    assert not guard()
+
+
+def test_open_batch_rechecks_identity_after_first_paint():
+    from types import SimpleNamespace as Obj
+    active = iter([desktop.Target(78, 300, 50, "Notepad"), desktop.Target(79, 300, 55, "Notepad")])
+    runner = object.__new__(tasks.Runner)
+    runner.valid = lambda: True
+    runner.job = Obj(cancelled=Obj(wait=lambda delay: False))
+    runner.c = Obj(desktop=Obj(foreground=lambda: next(active)))
+    with pytest.raises(tasks._BatchStepAbort, match="changed unexpectedly"):
+        runner._batch_foreground(Obj(target=TARGET), Obj(verb="open", args={"text": "Notepad"}))
+    assert not tasks._matches_opened_app("Notes", "MyNotesPro")
+    assert tasks._matches_opened_app("Google Chrome", "Chrome")
+
+
+@pytest.mark.parametrize("lines", [
+    ['open "https://example.com"', 'type "text"'],
+    ['note "goal"', 'click 930 990'],
+    ['note "goal"', 'click 500 500'],
+])
+def test_batch_checks_visual_risk_monitor_gaps_and_url_focus_before_acting(monkeypatch, lines):
+    view = _desktop_view(1)
+    monkeypatch.setattr(win, "point_on_monitor", lambda x, y: x < 2560 or y < 1080)
+    view.hits = {1: Hit(TARGET, "button", "Pay now", (2190, 670, 110, 100), "approve")}
+    commands = [tasks.parse_action(answer(line), view) for line in lines]
+    with pytest.raises(Unavailable, match="single reviewed|outside your monitors|opening an address"):
+        tasks.Runner._check_batch_targets(None, view, commands)
+
+
+def test_window_replaced_during_glide_is_detected_before_click(monkeypatch, tmp_path):
+    first = _desktop_view(1)
+    live = _openai_rig(monkeypatch, tmp_path, screens=[first, _desktop_view(2)],
+                       replies=[answer("click 200 200"), answer('reply "Target changed"')])
+    monkeypatch.setattr(first, "check_pixels", lambda *a, **kw: None)
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (32, 32), "white"))
+    delivered = []
+
+    def glide_then_click(pt, valid, arrived, gesture):
+        monkeypatch.setattr(win, "window_at", lambda point: (999, TARGET.pid, "Chrome", "New dialog"))
+        arrived(pt)
+        delivered.append(pt)
+        return "Clicked"
+
+    monkeypatch.setattr(win, "click_point", glide_then_click)
+    live.run("Click the matching control")
+    assert not delivered
+    assert len(live.contexts) == 2
