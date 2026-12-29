@@ -140,7 +140,7 @@ def click(button, title=None, wait=45):
             if result.returncode:
                 continue
             for row in json.loads(result.stdout.decode('utf-8-sig')):
-                if row['role']!='button':
+                if row['role'] not in ('button','tabitem'):
                     continue
                 label=row['name'].replace('&','').strip()
                 if label!=button:
@@ -187,6 +187,38 @@ def journal(state):
     assert row['state'] not in ('failed','rolled_back','cancelled'), row['state']
     return row if row['state']==state else None
 
+def verify_controls(pid):
+    # Keep screenshots inside a single foreground client area on the disposable runner.
+    # No user data, credential entry, provider calls or screenshots of the desktop.
+    from PIL import ImageGrab, ImageStat
+    main=until(lambda:next((h for h,p,cl,t,v in windows()
+                      if p==pid and t.startswith('CtrlSpeak '+target+' ') and v),None),'Management window')
+    u.GetForegroundWindow.restype=w.HWND
+    capture=Path('qa-views')
+    capture.mkdir()
+    def inspect(page, expected):
+        time.sleep(.65)
+        assert in_sandbox(pid) and owner(main)==pid and u.GetForegroundWindow()==main
+        rows=json.loads(subprocess.check_output([str(native),str(main),str(pid),'scan'],timeout=12).decode('utf-8-sig'))
+        available={r['name'].strip() for r in rows}
+        present=sorted(set(expected)&available)
+        print('Accessible in', page, present)
+        assert set(expected)<=available, sorted(set(expected)-available)
+        image=ImageGrab.grab(window=main)
+        assert owner(main)==pid and in_sandbox(pid) and u.GetForegroundWindow()==main
+        assert 800<=image.width<=1320 and 540<=image.height<=900
+        assert max(ImageStat.Stat(image).stddev[:3])>8, 'Blank image'
+        image.save(capture/(page+'.png'))
+        print('Captured isolated window', page, image.size)
+    click('Commands')
+    inspect('controls', ['Controls','Google AI','Workflows','Activity','Start assistant'])
+    click('Google AI')
+    inspect('google',['Controls','Google AI','Workflows','Activity','Rescan'])
+    click('Activity')
+    inspect('activity',['Controls','Google AI','Workflows','Activity'])
+    click('Controls')
+    click('Updates')
+
 def run():
     initial=subprocess.Popen([str(exe)],cwd=exe.parent)
     started=open_panel()
@@ -217,7 +249,8 @@ def run():
     until(lambda:any(vis and title.startswith('CtrlSpeak '+target+' ') and p==next_pid
                      for _,p,_,title,vis in windows()),'Active version after update')
     click('Check for updates')
-    print('FROZEN_UPGRADE',json.dumps(dict(source=source,target=target,revision=env['EXPECT_REVISION'],sha256=new.sha256,
+    verify_controls(next_pid)
+    print('FROZEN_UPGRADE',json.dumps(dict(client_controls=True,source=source,target=target,revision=env['EXPECT_REVISION'],sha256=new.sha256,
           real_exit=True,restart=True,backup=True,health=True,tray=True,preferences=True,models=True,
           transfer=installed['transfer_mode'],size=installed['transfer_bytes'])))
 
