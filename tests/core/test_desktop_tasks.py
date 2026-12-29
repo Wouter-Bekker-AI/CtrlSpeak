@@ -2354,6 +2354,10 @@ def test_batch_rechecks_focused_button_before_sending_enter(monkeypatch, tmp_pat
     live.run("Show me what comes next")
     assert live.actions == [(9,)]
     assert len(live.contexts) == 2 and "skipped" in str(live.contexts[-1]["previous_steps"])
+    report = json.loads(live.cmd.task_report())
+    assert report["batches"] == report["interruptedBatches"] == 1
+    assert report["actions"] == ["key"] and report["turns"] == 2
+    assert report["result"] == "reply"
 
 
 @pytest.mark.parametrize("first", ("press tab", "malformed instruction"))
@@ -2447,3 +2451,28 @@ def test_agent_pace_uses_request_snapshot_and_keeps_review(monkeypatch, tmp_path
     finally:
         live.cmd.cancel()
         live.cmd.worker.join(2)
+
+
+@pytest.mark.parametrize("clear", ("activity", "disable"))
+def test_last_run_report_does_not_export_screen_content_or_mutable_history(monkeypatch, tmp_path, clear):
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1, label="Personal file")],
+                       replies=[answer('reply "Private answer here"')])
+    live.run("Explain this sensitive document to me")
+    cmd = live.cmd
+    report = cmd.task_report()
+    data = json.loads(report)
+    assert data["result"] == "reply" and data["engine"] == "openai" and data["mode"] == "ask"
+    assert data["turns"] == data["observations"] == 1 and not data["actions"]
+    for text in ["Personal file", "Private answer", "sensitive document", "Chrome", "synthetic-test"]:
+        assert text not in report
+    assert cmd.snapshot()["lastRun"] == data
+    cmd.snapshot()["lastRun"]["actions"].append("malicious text")
+    assert cmd.history[0]["action"] == "Ask only"
+    cmd.history[0]["result"] = "malicious text"
+    assert cmd.task_report() == report
+    if clear == "activity":
+        assert cmd.clear_activity()
+        assert cmd.conversation.last_reply == "Private answer here"
+    else:
+        cmd.configure(False, False, False, "f8")
+    assert not cmd.task_report() and not cmd.snapshot()["lastRun"] and not cmd.history

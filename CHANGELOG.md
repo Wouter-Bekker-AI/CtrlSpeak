@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.32 — 2026-12-29
+
+- Compare screen checks, planner time, review time and other work in a labelled timeline. See when a target moved or a batch stopped early.
+- Copy only timing, version and category data. Prompts, responses, app names, coordinates, images and audio stay out of the report.
+- Clear the in-memory activity list separately from your current conversation. Turning off Commands clears both.
+
 ## 0.15.31 — 2026-12-29
 
 - Quick makes smaller overviews for large displays. Precise lets you follow movement and see more detail. Balanced keeps the previous defaults.

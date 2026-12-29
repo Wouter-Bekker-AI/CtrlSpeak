@@ -650,6 +650,28 @@ class AuroraBridge(QObject):
             self.system.commands.cancel()
             self.poll()
 
+    @Slot(result=bool)
+    def copyTaskReport(self):
+        if self._offline:
+            return False
+        from PySide6.QtGui import QGuiApplication
+        text = self.system.commands.task_report()
+        if not text:
+            return False
+        try:
+            clipboard = QGuiApplication.clipboard()
+            clipboard.setText(text)
+            return clipboard.text() == text
+        except (OSError, RuntimeError):
+            return False
+
+    @Slot(result=bool)
+    def clearCommandActivity(self):
+        if self._offline or not self.system.commands.clear_activity():
+            return False
+        self.poll()
+        return True
+
     @Slot()
     def clearConversation(self):
         if self._state["commandsSupported"]:

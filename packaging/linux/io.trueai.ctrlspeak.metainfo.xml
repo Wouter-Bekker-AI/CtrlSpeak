@@ -22,6 +22,7 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.15.32" date="2026-12-29"><description><p>Find slow steps in Commands → Activity and copy a report that omits your screen contents and conversations.</p></description></release>
     <release version="0.15.31" date="2026-12-29"><description><p>Quick, Balanced and Precise let you choose pointer speed and the level of detail in an OpenAI desktop overview.</p></description></release>
     <release version="0.15.30" date="2026-12-29"><description><p>Pause passive wake phrases while Windows is playing sound and resume automatically after quiet.</p></description></release>
     <release version="0.15.29" date="2026-12-29"><description><p>See the proposed action and destination before approving one desktop step.</p></description></release>

@@ -8,6 +8,14 @@
 4. Type a request directly in **Controls** or the floating Agent Bar (up to 600 characters). You can also click **Listen** or hold **F8** to speak.
 5. Watch the live step readout (`Step N of 30`) and inline result in the bar. For a consequential action, check the app, destination and action on the [review card](DESKTOP_SECURITY.md). **Allow once** applies to the current step. Enter credentials yourself. Press **Esc** or click **Stop** to interrupt immediately (or steer with your next message).
 
+## Find out what took time
+
+Open **Commands → Activity** after a request. The last desktop request shows overall time, screen checks, planner calls and time you spent reviewing a step. Other time includes input, settling and, for voice, transcription after you stop speaking. If a batch stopped early, the step list shows how far CtrlSpeak got. A screen change alone cannot prove your goal was met. Check the result in the app.
+
+**Copy timing report** puts the app version, mode, provider, input type, elapsed times, counts, generic step types and result category on the system clipboard. No prompts, spoken text, window names, labels, coordinates, audio, screenshots or model responses are included. Nothing is uploaded by the report feature. Your system may retain or sync clipboard history.
+
+**Clear activity** removes the last timing report and up to eight recent local entries. Turning off Commands also clears them. To reset conversational context use **Clear** in the Agent Bar. Neither button erases clipboard data or provider records.
+
 ## Ask about the screen without giving control
 
 Choose **Ask only** in **Commands → Controls** or the Agent Bar with **Autonomous tasks** enabled. Type a question or use **Listen** or **F8**. The switch itself sends nothing. Each question shares a fresh observation with your selected engine, which can consume quota or API credit. OpenAI Vision sees the available monitors. Helium uses control labels and Gemini can also use a window image if enabled.

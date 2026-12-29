@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 from utils import task_permissions as permissions
+from utils.task_trace import RunTrace
 from utils.guide_session import MAX_GUIDE_STEPS, resolve_hint
 from utils import annotations as ann, command_desktop, desktop_windows, screen_vision, screen_windows as win, task_batch, task_desktop as desk, task_model
 from utils.command_intents import Intent, Unavailable, normalized
@@ -250,6 +251,8 @@ class Runner:
         self.zoom_box = None
         # The observation scope and destination must stay paired throughout a task.
         self.provider = provider = task_model._resolve_provider(commands)
+        self.trace = RunTrace(provider, "ask" if self.ask_only else "guide" if self.guide else "run",
+                              spoken=getattr(job, "voice", False))
         if provider == "openai":
             model = getattr(commands, "task_model", "gpt-6.1-terra") or "gpt-6.1-terra"
             self.route = f"OpenAI ({model})"
@@ -286,7 +289,15 @@ class Runner:
             self.c.message = message
             self.c.rect = rect
 
+    def _plan(self, current, history, **options):
+        with self.trace.track("plan"):
+            return task_model.next_turn(self.c, self.goal, history, current, self.valid, **options)
+
     def observe(self):
+        with self.trace.track("observe"):
+            return self._observation()
+
+    def _observation(self):
         self.stage("checking", "Inspecting your screens…" if self.full_desktop else "Inspecting the current window…")
         self.seq += 1
         zoom = self.zoom_box
@@ -506,7 +517,8 @@ class Runner:
             display_target = (command_desktop.Target(contact[0], contact[1], 0, contact[2])
                               if contact else view.target)
             detail = permissions.review_text(cmd, display_hit, display_target)
-            self.review(detail, hit or focused_hit)
+            with self.trace.track("review"):
+                self.review(detail, hit or focused_hit)
             if keyboard and (not desk.same(self.c.desktop.foreground(), view.target)
                              or desk.focused(view.target) != focus):
                 raise Unavailable("The approved input destination is no longer active.")
@@ -845,6 +857,7 @@ class Runner:
                         )
                         break
 
+                self.trace.action(step_cmd.verb)
                 completed_cmds.append(step_cmd)
                 completed_results.append(res)
                 last_cmd = step_cmd
@@ -859,6 +872,7 @@ class Runner:
                     self.verified_outcomes.append(res)
                     any_verified = True
         finally:
+            self.trace.batch(interrupted=len(completed_cmds) < total)
             self._set_batch_progress(0, 0, "")
 
         action_text = " ; ".join(c.as_written for c in batch_cmds)
@@ -882,7 +896,7 @@ class Runner:
     def _ask_turn(self, current):
         """One fresh observation and one reply. No action handlers or retries are reachable."""
         self.stage("checking", "Reading the screen · No clicks or typing")
-        answer = task_model.next_turn(self.c, self.goal, [], current, self.valid)
+        answer = self._plan(current, [])
         if answer.get("steps") or answer.get("review"):
             raise Unavailable("Ask only blocked an action. No input sent.")
         command = parse_action(answer, current)
@@ -905,7 +919,7 @@ class Runner:
         if not self.job.refresh_hint and len(guide.hints) >= MAX_GUIDE_STEPS:
             raise Unavailable("Guide limit reached. End this guide to start a new one.")
         self.stage("checking", "Checking the screen for the next hint…")
-        answer = task_model.next_turn(self.c, self.goal, [], current, self.valid)
+        answer = self._plan(current, [])
         command = parse_action(answer, current)
         hint, marks = resolve_hint(command, answer, current)
         with self.c.lock:
@@ -950,9 +964,9 @@ class Runner:
         for turn in range(LIMIT+1):
             self.stage("checking", self.route + " · Deciding the next step…")
             if self.notes:
-                answer = task_model.next_turn(self.c, self.goal, self.history, current, self.valid, notes=self.notes)
+                answer = self._plan(current, self.history, notes=self.notes)
             else:
-                answer = task_model.next_turn(self.c, self.goal, self.history, current, self.valid)
+                answer = self._plan(current, self.history)
             raw_steps = list(answer.get("steps") or ())
             raw_lines = [answer["action"], *raw_steps]
             permissions.reject_sensitive_lines(raw_lines)
@@ -1128,6 +1142,7 @@ class Runner:
                         current = after
                         continue
                     return self.finish("Could not verify the final action. Check the app.")
+                self.trace.evidence("screen" if strict_ok else "marks" if self.mutations == 0 else "visual")
                 unit = "action" if self.mutations == 1 else "actions"
                 return self.finish(f"{self.route} reports completion · {self.mutations} {unit}", evidence, reply_kind="done")
             if turn == LIMIT:
@@ -1211,6 +1226,7 @@ class Runner:
                                          screen_changed=False))
                 current = after
                 continue
+            self.trace.action(cmd.verb)
             if cmd.verb not in ("wait", "inspect", "move"):
                 self.mutations += 1
             if result.startswith("Verified · "):

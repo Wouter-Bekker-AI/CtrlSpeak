@@ -863,30 +863,13 @@ ScrollView {
             onPractice: phrase => { page.section = 0; page.advancedOpen = true; sample.text = ""; sample.text = phrase; sample.forceActiveFocus() }
         }
 
-        GlassCard {
+        TaskActivity {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.maximumWidth: page.availableWidth - 12
             visible: page.section === 3
-            implicitHeight: activity.implicitHeight + 36
-            ColumnLayout {
-                id: activity; anchors.fill: parent; anchors.margins: 18; spacing: 10
-                Label { text: "Agent activity"; color: Theme.text; font.pixelSize: 17; font.bold: true }
-                Label {
-                    Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
-                    text: page.c.busy ? page.c.title + "  ·  " + page.c.message : "Last eight voice requests in memory. Turn off to clear. No automatic retries."
-                    textFormat: Text.PlainText
-                }
-                Repeater {
-                    model: page.c.history || []
-                    RowLayout {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        Label { text: modelData.action; font.bold: true; color: Theme.text; Layout.preferredWidth: 108 }
-                        Label { text: [modelData.app, modelData.route].filter(v => !!v).join(" · "); color: Theme.muted; Layout.preferredWidth: 142; wrapMode: Text.Wrap }
-                        Label { text: modelData.result; textFormat: Text.PlainText; color: Theme.text; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                        Label { text: modelData.elapsed + " ms"; color: Theme.muted }
-                    }
-                }
-            }
+            backend: page.backend
+            info: page.c
         }
 
         Item { implicitHeight: 6 }

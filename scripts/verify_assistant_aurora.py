@@ -315,6 +315,21 @@ def verify():
             print("Aurora Allow once rejected a stale ticket and dispatched one reviewed tab change", flush=True)
             window.setProperty("currentPage", "Commands")
             QTest.qWait(180)
+            from PySide6.QtGui import QGuiApplication
+            page = window.findChild(QQuickItem, "commandsView")
+            assert page and page.setProperty("section", 3)
+            refresh()
+            click(window, "copyAgentTiming")
+            report = json.loads(QGuiApplication.clipboard().text())
+            assert report["reviews"] == 1 and report["turns"] == 2 and report["observations"] >= 2, report
+            assert report["engine"] == "gemini" and report["actions"] == ["click"], report
+            assert report["result"] == "done" and report["evidence"] == "screen", report
+            assert "Guide" not in str(report) and commands.history
+            click(window, "clearAgentActivity")
+            assert not commands.snapshot()["lastRun"] and not commands.task_report() and not commands.history
+            print("Activity exported only reviewed click timings and cleared local history", flush=True)
+            page.setProperty("section", 0)
+            refresh()
             click(window, "voiceFollowupSwitch")
             assert app.bridge.state["assistantVoiceFollowups"] and not commands.assistant.live
             commands.record_conversation(goal="Explain this", kind="question", reply="Which file?")

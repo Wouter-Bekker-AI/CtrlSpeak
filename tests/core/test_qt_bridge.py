@@ -1044,3 +1044,31 @@ def test_spoken_replies_preference_is_local_opt_in_and_reversible(google, monkey
     monkeypatch.setattr(config_paths, "save_settings", lambda: False)
     b.setAssistantSpeakReplies(True)
     assert not b.state["assistantSpeakReplies"] and "save" in b.state["commandError"]
+
+
+def test_timing_clipboard_copy_is_explicit_and_never_uses_history(google, monkeypatch):
+    from PySide6.QtGui import QGuiApplication
+    from utils.task_trace import RunTrace
+
+    b, _, _ = google
+    c = b.system.commands
+    c.configure(True, True, True, "f8")
+    clipboard = []
+    class Clipboard:
+        def setText(self, value):
+            clipboard.append(value)
+
+        def text(self):
+            return clipboard[-1]
+
+    monkeypatch.setattr(QGuiApplication, "clipboard", staticmethod(Clipboard))
+    c.history.append({"result": "private history"})
+    assert not b.copyTaskReport() and clipboard == []
+    c._last_task_report = RunTrace("openai", "guide").report(result="guide", total_ms=800)
+    with monkeypatch.context() as active:
+        active.setattr(c, "busy", lambda: True)
+        assert not b.copyTaskReport() and not b.clearCommandActivity() and not clipboard
+    assert b.copyTaskReport()
+    assert clipboard == [c.task_report()] and "private history" not in clipboard[0]
+    assert b.clearCommandActivity() and not c.history
+    assert not b.copyTaskReport() and len(clipboard) == 1

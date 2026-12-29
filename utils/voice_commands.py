@@ -6,6 +6,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
+import json
 import threading
 import time
 
@@ -141,6 +142,20 @@ class Commands:
         self.phase, self.title, self.message = "idle", "Ready", ""
         self.until = 0
         self.history = deque(maxlen=8)
+        self._last_task_report = ""
+
+    def task_report(self):
+        """Only serialized counters are eligible for the clipboard."""
+        with self.lock:
+            return self._last_task_report if self.enabled and not self.busy() else ""
+
+    def clear_activity(self):
+        with self.lock:
+            if self.busy():
+                return False
+            self.history.clear()
+            self._last_task_report = ""
+            return True
 
     def busy(self):
         # Called from the host's transcription lock. No reverse lock acquisition.
@@ -170,6 +185,7 @@ class Commands:
                 self.ask_notice = ""
                 self.assistant.off()
                 self.history.clear()
+                self._last_task_report = ""
                 self.decision.configure("", 1, False)
                 self.planner = ""
                 self.conversation.clear()
@@ -597,6 +613,7 @@ class Commands:
                         annotations=[dict(m) for m in self.annotations],
                         choices=[h.caption for h in job.choices] if job else [],
                         number=self.serial, busy=self.busy(), history=list(self.history),
+                        lastRun=json.loads(self._last_task_report) if self._last_task_report else {},
                         steps=list(job.steps) if job else [], index=job.index if job else 0,
                         source=job.source if job else "",
                         rect=self.rect, visible=bool(job or now < self.until),
@@ -636,11 +653,25 @@ class Commands:
             self.phase, self.message = "result", message
             self.until = self.clock() + (10 if job.task else 5 if self.assistant.enabled else 4 if outline else 3)
             duration = max(0, round(1000 * (self.clock() - (job.released or job.started))))
+            trace = getattr(job.task, "trace", None)
+            if trace is not None:
+                result_kind = job.answer_kind
+                if job.cancelled.is_set() and result_kind != "paused":
+                    result_kind = "cancelled"
+                self._last_task_report = trace.report(
+                    result=result_kind, total_ms=duration,
+                    recoveries=job.task.recoveries, refreshes=job.task.refreshes,
+                )
             if len(job.steps) > 1:
                 message = f"{job.sent}/{len(job.steps)} shortcuts sent · " + message
                 self.message = message
                 self.title = "Plan complete" if job.confirmed == len(job.steps) else "Plan stopped" if job.sent else "Plan"
-            self.history.appendleft(dict(action="Plan" if len(job.steps) > 1 else job.intent.action.capitalize() if job.intent else "Voice",
+            if trace is not None:
+                activity = "Ask only" if job.task.ask_only else "Guide" if job.task.guide else "Desktop task"
+            else:
+                activity = ("Plan" if len(job.steps) > 1 else job.intent.action.capitalize() if job.intent
+                            else "Voice" if job.voice else "Typed")
+            self.history.appendleft(dict(action=activity,
                                          route=job.route, result=message, elapsed=duration,
                                          app=job.target.app if job.target else ""))
             # Keep spoken control labels out of the history and logs.
