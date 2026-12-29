@@ -34,6 +34,7 @@ Item {
     signal layoutChanged()
 
     readonly property bool hearing: info.phase === "listening"
+    readonly property bool micPending: hearing && !!info.micPending
     readonly property bool reducedMotion: !!info.reducedMotion
     readonly property bool timedFollowup: hearing && !!info.followupActive
     readonly property bool userSpeaking: hearing && !!info.voiceDetected
@@ -64,6 +65,24 @@ Item {
     readonly property bool hasConversation: !!info.hasConversation || persistentCard
     readonly property int conversationTurns: Number(info.conversationTurns || 0)
     readonly property string agentReply: String(info.agentReply || "").trim()
+
+    // A local view only. Browsing a card never changes the pending question.
+    readonly property var earlierReplies: info.earlierReplies || []
+    readonly property bool canBrowse: earlierReplies.length > 0 && agentReply.length > 0
+        && !working && !reading && !guiding && !hasNumbers && !info.followupActive
+        && (replyKind === "reply" || replyKind === "question" || replyKind === "done" || replyKind === "paused")
+    readonly property int requestSerial: Number(info.number || 0)
+    property int replyOffset: 0
+    readonly property bool browsing: canBrowse && replyOffset > 0 && replyOffset <= earlierReplies.length
+    function browseReply(offset) {
+        replyOffset = canBrowse ? Math.max(0, Math.min(earlierReplies.length, offset)) : 0
+    }
+    onCanBrowseChanged: if (!canBrowse) replyOffset = 0
+    onRequestSerialChanged: replyOffset = 0
+    onAgentReplyChanged: replyOffset = 0
+    onReplyOffsetChanged: {
+        if (!reducedMotion && turnTransition) turnTransition.restart()
+    }
 
     readonly property string promptPlaceholder: {
         if (guiding) return "Ask about this step…"
@@ -111,6 +130,7 @@ Item {
         || (!!info.visible && (!!info.message || !!info.heard || agentReply.length > 0))
     ))
     readonly property string stepReadout: {
+        if (micPending) return "Stopping speech… Mic paused"
         if (askOnly && !hearing) return "Ask only  ·  " + (info.message || "Reading the screen…")
         if (guiding && !hearing) return "Guide  ·  " + (info.message || "Checking the screen…")
         if (userSpeaking) return "Listening to you…"
@@ -137,6 +157,7 @@ Item {
         return cleanTitle || msg || "Working…"
     }
     readonly property string replyPrimary: {
+        if (browsing) return String(earlierReplies[replyOffset - 1] || "")
         if (hasNumbers) {
             return info.numberPages > 1
                 ? "Page " + info.numberPage + "/" + info.numberPages + " · Say a number or “Next page”"
@@ -148,23 +169,26 @@ Item {
         return heard || msg
     }
     readonly property string replySecondary: {
+        if (browsing) return "Earlier response · Typing continues the latest exchange"
         if (hasNumbers) return ""
         var msg = String(info.message || "").trim()
         if (reading) return "Reading aloud · Mic paused"
         if (guiding) return guideComplete ? "Visible evidence found" : guideReview
                 ? "Viewing a previous hint" : "You control the mouse and keyboard"
+        if (micPending) return "Wait for Listening or choose Type"
         if (hearing && persistentCard) return "Speak now or choose Type"
         if (askOnly) return "No clicks or typing · Follow-ups stay in Ask only"
         if (awaitingReply) return msg && msg !== replyPrimary ? msg : "Waiting for your reply · Type above or × to clear"
         if (pausedTask) return msg && msg !== replyPrimary ? msg : "Paused · Type above to continue or steer, or × to clear"
         if (replyKind === "reply") {
             return conversationTurns > 1
-                ? "Screen Q&A · Follow-up ready (" + conversationTurns + " turns)"
+                ? "Screen Q&A · Follow-up ready"
                 : "Screen Q&A · Ask a follow-up or copy"
         }
         return (replyPrimary && msg && replyPrimary !== msg) ? msg : ""
     }
     readonly property string cardBadgeLabel: {
+        if (browsing) return "HISTORY"
         if (guiding) return guideComplete ? "GUIDE COMPLETE" : guideStep ? "GUIDE  ·  STEP " + guideStep : "GUIDE"
         if (askOnly) return awaitingReply ? "QUESTION" : "ASK ONLY"
         if (awaitingReply) return "QUESTION"
@@ -205,6 +229,7 @@ Item {
     }
     function triggerSubmit() {
         if (dock.working) return
+        dock.replyOffset = 0
         var text = promptField.text.trim()
         if (!text.length) {
             if (!dock.info.handsFree) {
@@ -344,7 +369,7 @@ Item {
                     Layout.preferredWidth: 38
                     Layout.preferredHeight: 38
                     pulsing: !dock.reducedMotion && (dock.working || dock.reading || !!dock.info.handsFree)
-                    listening: dock.hearing
+                    listening: dock.hearing && !dock.micPending
                     level: dock.level
                 }
 
@@ -396,7 +421,15 @@ Item {
                                 dock.dismissFocus()
                             }
                             onAccepted: dock.triggerSubmit()
+                            Keys.onPressed: function(event) {
+                                if (dock.canBrowse && (event.modifiers & Qt.AltModifier)
+                                        && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+                                    dock.browseReply(dock.replyOffset + (event.key === Qt.Key_Up ? 1 : -1))
+                                    event.accepted = true
+                                }
+                            }
                             onTextEdited: {
+                                dock.replyOffset = 0
                                 if (dock.hearing && promptField.text.length > 0)
                                     dock.overrideListening(promptField.text)
                             }
@@ -462,7 +495,8 @@ Item {
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             visible: text.length > 0
-                            text: dock.hearing && dock.persistentCard ? "Esc stops the microphone"
+                            text: dock.micPending ? "Esc cancels"
+                                  : dock.hearing && dock.persistentCard ? "Esc stops the microphone"
                                   : dock.info.heard ? "“" + dock.info.heard + "”"
                                   : (dock.hearing ? ((dock.info.message || "Esc pauses") + " · Click Type to type instead") : "")
                         }
@@ -635,7 +669,7 @@ Item {
                     implicitHeight: 34
                     visible: !dock.working && (!dock.info.handsFree || dock.reading)
                     hoverEnabled: true
-                    text: "Listen"
+                    text: dock.reading ? "Talk" : "Listen"
                     Accessible.name: dock.reading ? "Interrupt speech and start listening" : "Start hands-free listening"
                     background: Rectangle {
                         radius: 17
@@ -656,7 +690,7 @@ Item {
                             color: "#7AF7E4"
                         }
                         Text {
-                            text: "Listen"
+                            text: listenBtn.text
                             font.family: Theme.fontFamily
                             font.pixelSize: 13
                             font.bold: true
@@ -914,7 +948,8 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: replyCardLayout.implicitHeight + 16
                 radius: 14
-                color: dock.guiding ? (dock.guideComplete ? "#E5F9F4" : "#F0F1FF")
+                color: dock.browsing ? "#EEF0FF"
+                       : dock.guiding ? (dock.guideComplete ? "#E5F9F4" : "#F0F1FF")
                        : dock.pausedTask ? "#FFF8EB"
                        : dock.awaitingReply ? "#ECF4FF"
                        : dock.replyKind === "reply" ? "#F0F6FF"
@@ -922,7 +957,8 @@ Item {
                        : dock.resultIsAlert ? "#FFF2F4"
                        : "#F2F6FF"
                 border.width: 1
-                border.color: dock.pausedTask ? "#E9CA96"
+                border.color: dock.browsing ? "#BBC4F4"
+                              : dock.pausedTask ? "#E9CA96"
                               : dock.guiding ? "#B9C3FA"
                               : dock.awaitingReply ? "#9EBFFA"
                               : dock.replyKind === "reply" ? "#C0D5FA"
@@ -957,7 +993,8 @@ Item {
                                    : "#DCE7FF"
                             Text {
                                 anchors.centerIn: parent
-                                text: dock.guiding ? (dock.guideComplete ? "✓" : String(dock.guideStep || "i"))
+                                text: dock.browsing ? "↶"
+                                      : dock.guiding ? (dock.guideComplete ? "✓" : String(dock.guideStep || "i"))
                                       : dock.pausedTask ? "‖"
                                       : dock.awaitingReply ? "?"
                                       : dock.replyKind === "reply" ? "✦"
@@ -1060,6 +1097,15 @@ Item {
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
                                     text: dock.replyPrimary
+                                    NumberAnimation {
+                                        id: turnTransition
+                                        target: replyText
+                                        property: "opacity"
+                                        from: 0.58
+                                        to: 1
+                                        duration: 130
+                                        easing.type: Easing.OutCubic
+                                    }
                                 }
                             }
 
@@ -1083,7 +1129,7 @@ Item {
                             Button {
                                 id: readReplyBtn
                                 objectName: "dockReadReplyButton"
-                                visible: !dock.working && !dock.hasNumbers && (dock.awaitingReply || dock.replyKind === "reply" || (dock.guiding && dock.guideStep > 0))
+                                visible: !dock.browsing && !dock.working && !dock.hasNumbers && (dock.awaitingReply || dock.replyKind === "reply" || (dock.guiding && dock.guideStep > 0))
                                 implicitHeight: 26
                                 implicitWidth: readRow.implicitWidth + 20
                                 hoverEnabled: true
@@ -1126,7 +1172,7 @@ Item {
                                 implicitWidth: copyBtnText.implicitWidth + 16
                                 hoverEnabled: true
                                 text: dock.copiedFeedback ? "Copied ✓" : "Copy"
-                                Accessible.name: "Copy reply text"
+                                Accessible.name: dock.browsing ? "Copy this earlier response" : "Copy reply text"
                                 background: Rectangle {
                                     radius: 12
                                     color: dock.copiedFeedback ? "#D1F3E8"
@@ -1177,6 +1223,43 @@ Item {
                                 }
                                 onClicked: dock.clearConversation()
                             }
+                        }
+                    }
+                    RowLayout {
+                        objectName: "dockReplyNavigation"
+                        Layout.fillWidth: true
+                        visible: dock.canBrowse
+                        spacing: 7
+                        GuideButton {
+                            objectName: "dockEarlierReply"
+                            text: "Earlier"
+                            enabled: dock.replyOffset < dock.earlierReplies.length
+                            Accessible.name: "Show the previous response. Alt plus Up"
+                            onClicked: dock.browseReply(dock.replyOffset + 1)
+                        }
+                        Label {
+                            objectName: "dockReplyPosition"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            color: "#3D5186"; font.pixelSize: 12; font.weight: Font.DemiBold
+                            text: (dock.browsing ? "Response " : "Latest · ")
+                                  + (dock.earlierReplies.length + 1 - dock.replyOffset)
+                                  + " of " + (dock.earlierReplies.length + 1)
+                        }
+                        GuideButton {
+                            objectName: "dockNewerReply"
+                            visible: dock.replyOffset > 1
+                            text: "Newer"
+                            Accessible.name: "Show the next response. Alt plus Down"
+                            onClicked: dock.browseReply(dock.replyOffset - 1)
+                        }
+                        GuideButton {
+                            objectName: "dockLatestReply"
+                            text: "Latest"
+                            enabled: dock.browsing
+                            primary: dock.browsing
+                            Accessible.name: "Return to the latest response"
+                            onClicked: dock.browseReply(0)
                         }
                     }
                     RowLayout {

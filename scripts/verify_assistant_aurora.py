@@ -332,7 +332,22 @@ def verify():
             refresh()
             click(window, "voiceFollowupSwitch")
             assert app.bridge.state["assistantVoiceFollowups"] and not commands.assistant.live
+            commands.clear_conversation()
+            commands.record_conversation(goal="Compare storage", kind="reply", reply="The archive is larger.")
             commands.record_conversation(goal="Explain this", kind="question", reply="Which file?")
+            refresh()
+            dock = panel.dock.rootObject()
+            assert dock.property("replyPrimary") == "Which file?"
+            before = commands.conversation_context()
+            click(dock, "dockEarlierReply")
+            assert dock.property("replyPrimary") == "The archive is larger."
+            assert not dock.findChild(QQuickItem, "dockReadReplyButton").isVisible()
+            click(dock, "dockCopyReplyButton")
+            assert QGuiApplication.clipboard().text() == "The archive is larger."
+            click(dock, "dockLatestReply")
+            assert dock.property("replyPrimary") == "Which file?" and commands.conversation_context() == before
+            assert not commands.busy() and "The archive is larger." not in str(commands.snapshot())
+            print("Aurora earlier reply navigation and Copy preserved the pending question", flush=True)
             entered = threading.Event()
 
             def silence(_path, stop, endpoint):

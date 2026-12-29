@@ -28,6 +28,18 @@ TASK_LIMIT = 30
 CONVERSATION_TTL = 900.0
 FOLLOWUP_SECONDS = 12
 MAX_REPLY_CHARS = 1200
+# A paused plan needs a reminder of attempted steps, never their payloads.
+_CONTEXT_ACTIONS = frozenset(("click", "double", "move", "drag", "scroll", "point", "open", "window",
+                              "press", "type", "wait", "inspect", "note", "focus", "select"))
+
+
+def _paused_actions(steps):
+    result = []
+    for step in (steps or [])[-8:]:
+        words = str(step.get("action") or "").casefold().split(maxsplit=1)
+        if words and words[0] in _CONTEXT_ACTIONS:
+            result.append({"action": words[0]})
+    return result
 
 
 @dataclass
@@ -462,6 +474,20 @@ class Commands:
                 self.heard = ""
                 self.until = 0
 
+    def _expire_conversation(self, provider):
+        # Called under the command lock, including between polls. A change in
+        # Auto routing is just as significant as changing the engine by hand.
+        conv = self.conversation
+        if conv.active() and ((conv.provider and conv.provider != provider)
+                              or self.clock() - conv.updated_at >= CONVERSATION_TTL):
+            conv.clear()
+            self.speaker.stop()
+            self.task_detail = ""
+            self.ask_notice = ""
+            self.heard = ""
+            if self.followup_until:
+                self.pause_listening()
+
     def conversation_card(self) -> dict:
         """Local dock-only view of the active reply/question/paused card (never logged)."""
         with self.lock:
@@ -470,10 +496,17 @@ class Commands:
                             replyKind="guide", awaitingReply=False, pausedTask=False,
                             persistentCard=True, hasConversation=True, turns=len(self.guide.hints))
             conv = self.conversation
+            if conv.active():
+                self._expire_conversation(self.effective_task_provider())
             if self.ask_notice:
                 return dict(reply=self.ask_notice, replyKind="notice", awaitingReply=False, pausedTask=False,
                             persistentCard=True, hasConversation=True, turns=len(conv.turns))
+            # Only previous assistant replies may be browsed. No prompts,
+            # step arguments, screen observations or executable actions.
+            previous = [entry["text"] for entry in conv.turns[:-1]
+                        if entry["role"] == "assistant" and entry["kind"] in ("question", "reply", "done")]
             return {
+                "earlierReplies": previous[-2:][::-1] if conv.last_reply else [],
                 "reply": conv.last_reply or self.task_detail,
                 "replyKind": conv.reply_kind,
                 "awaitingReply": conv.reply_kind == "question",
@@ -489,9 +522,8 @@ class Commands:
             conv = self.conversation
             if not conv.active():
                 return None
-            if ((conv.provider and conv.provider != self.effective_task_provider())
-                    or (conv.updated_at and self.clock() - conv.updated_at > CONVERSATION_TTL)):
-                conv.clear()
+            self._expire_conversation(self.effective_task_provider())
+            if not conv.active():
                 return None
             ctx = {}
             if (conv.pending_question or conv.paused_goal) and conv.original_goal:
@@ -501,9 +533,9 @@ class Commands:
             if conv.paused_goal:
                 ctx["paused_goal"] = conv.paused_goal
             if conv.paused_steps:
-                ctx["paused_steps"] = list(conv.paused_steps[-8:])
+                ctx["paused_steps"] = [dict(step) for step in conv.paused_steps[-8:]]
             if conv.turns and (conv.pending_question or conv.paused_goal or conv.reply_kind in ("reply", "done")):
-                ctx["turns"] = list(conv.turns[-6:])
+                ctx["turns"] = [dict(entry) for entry in conv.turns[-6:]]
             return ctx or None
 
     def record_conversation(self, *, goal: str, kind: str, reply: str, steps: list | None = None) -> None:
@@ -511,34 +543,23 @@ class Commands:
             conv = self.conversation
             owner = getattr(getattr(self.request, "task", None), "provider", "")
             provider = owner or self.effective_task_provider()
-            if conv.provider and conv.provider != provider:
-                conv.clear()
+            self._expire_conversation(provider)
             conv.provider = provider
             clean_goal = scrub(" ".join(str(goal or "").split()))[:600]
             clean_reply = scrub(str(reply or "").strip())[:MAX_REPLY_CHARS]
-            steps = scrub(steps or [])
-            if not conv.original_goal or kind in ("done", "reply") and not conv.pending_question and not conv.paused_goal:
+            if not conv.original_goal or not (conv.pending_question or conv.paused_goal):
                 conv.original_goal = clean_goal
             if clean_goal:
                 conv.turns.append({"role": "user", "kind": "followup" if (conv.pending_question or conv.paused_goal) else "goal", "text": clean_goal})
             if clean_reply:
-                entry = {"role": "assistant", "kind": kind, "text": clean_reply}
-                if steps:
-                    entry["steps"] = [
-                        {"action": s.get("action", ""), "observed": s.get("observed", "")}
-                        for s in steps[-6:]
-                    ]
-                conv.turns.append(entry)
+                conv.turns.append({"role": "assistant", "kind": kind, "text": clean_reply})
             if len(conv.turns) > 6:
                 del conv.turns[:-6]
             conv.last_reply = clean_reply
             conv.reply_kind = kind
             conv.pending_question = clean_reply if kind == "question" else ""
             conv.paused_goal = clean_goal if kind == "paused" else ""
-            conv.paused_steps = (
-                [{"action": s.get("action", ""), "observed": s.get("observed", "")} for s in (steps or [])[-8:]]
-                if kind == "paused" else []
-            )
+            conv.paused_steps = _paused_actions(steps) if kind == "paused" else []
             conv.updated_at = self.clock()
             if self.request is not None:
                 self.request.answer_kind = kind
@@ -603,6 +624,7 @@ class Commands:
                         followupSeconds=max(0, min(FOLLOWUP_SECONDS, int(self.followup_until - now + .999))),
                         followupActive=bool(self.followup_until),
                         readingReply=self.speaker.active,
+                        micPending=bool(job and self.phase == "listening" and self.speaker.guarded),
                         speechNotice=self.speaker.error,
                         reducedMotion=self.host.settings.get("reduced_motion") is True,
                         voiceDetected=bool(job and job.speaking and self.phase == "listening"),
@@ -844,6 +866,14 @@ class Commands:
                 job.stop.set()
 
     def _listen(self, job):
+        # Automatic follow-ups already wait in poll(). Manual Listen and the
+        # command hotkey can interrupt SAPI between polls. Never record its tail.
+        if not self.speaker.wait_for_quiet(job.stop):
+            self._finish(job, "Mic stayed off. Wait for speech to finish and try again.")
+            return
+        if job.cancelled.is_set() or job.stop.is_set():
+            self._finish(job, "Recording stopped. No audio submitted.")
+            return
         path = self.host.create_recording_file_path()
         try:
             if job.cancelled.is_set():
@@ -1172,13 +1202,9 @@ class Commands:
                                           not self._same_window(self.assistant.badge_window)):
                 self.assistant.clear_numbers()
             job = self.request
-            if self.conversation.active() and self.conversation.updated_at:
-                if (self.clock() - self.conversation.updated_at) >= CONVERSATION_TTL:
-                    self.conversation.clear()
-                    self.speaker.stop()
-                    if not job:
-                        self.task_detail = ""
-                        self.ask_notice = ""
+            if self.conversation.active():
+                self._expire_conversation(self.effective_task_provider())
+                job = self.request
             if self.clock() >= self.until and (not job or self.phase == "listening"):
                 self.heard = ""
                 if not self.conversation.persistent():

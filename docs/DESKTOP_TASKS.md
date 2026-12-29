@@ -22,6 +22,14 @@ Choose **Ask only** in **Commands → Controls** or the Agent Bar with **Autonom
 
 **Ask only** accepts an answer or a clarifying question, optionally with visual marks. It cannot click, type, launch programs, move windows or run a workflow, even if a model asks it to. “Explain this screen” also enters this mode. **Esc** cancels a request and keeps the mode on. Choose **End Ask** to clear the conversation and any unfinished question before giving control back. The mode lasts for this assistant session. Normal dictation and separately configured key phrases are independent.
 
+## Continue a conversation
+
+Choose **Earlier** on a reply to revisit up to two previous responses, then **Latest** to return. With the input focused, Alt + Up and Alt + Down move between responses. **Copy** copies just the response you see. Browsing stays local and never repeats actions. Typing or speaking continues the latest exchange. Use the **×** on the reply card to clear it and begin a new topic.
+
+During a Windows voice reply, choose **Talk** to interrupt and use hands-free listening, or hold your command key. Wait for **Listening** before speaking. The short pause lets the previous voice fade. **Esc** cancels. **Type** drops unsubmitted microphone audio and keeps the question.
+
+Up to six recent messages, including your prompts and the assistant’s replies, can be sent to the same selected planner for follow-ups. They expire after 15 minutes of inactivity or a change of provider. A paused task keeps generic action names for context. Previously typed arguments, screen observations and action targets are omitted from the next conversation turn. The next request may still include a fresh screen observation, and your messages may themselves include private content.
+
 ## Follow a guide at your own pace
 
 With **Autonomous tasks** enabled, choose **Guide me** in the empty Agent Bar or ask “Walk me through changing the display scale”. The guide can point to one control and explain what to do. You keep the mouse and keyboard. Each request shares current screen context with the selected engine and can use its quota or incur API charges.

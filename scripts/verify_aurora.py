@@ -461,7 +461,15 @@ def main() -> int:
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-reading.png"))
                     screenshot_names.append("assistant-reading.png")
-                fixture.update(readingReply=False, handsFree=False)
+                assert dry.dock.rootObject().findChild(QQuickItem, "listenAssistant").property("text") == "Talk"
+                fixture.update(readingReply=False, handsFree=True, micPending=True, phase="listening")
+                dry.refresh()
+                QTest.qWait(80)
+                assert "Mic paused" in dry.dock.rootObject().property("stepReadout")
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-talk.png"))
+                    screenshot_names.append("assistant-talk.png")
+                fixture.update(readingReply=False, handsFree=False, micPending=False)
                 mock_commands.task_detail = ""
                 mock_commands.agent_reply = "Which file should I update with the summary: Report_Q1.txt or Report_Q2.txt?"
                 fixture.update(
@@ -535,6 +543,26 @@ def main() -> int:
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-qa-scroll.png"))
                     screenshot_names.append("assistant-qa-scroll.png")
+                from PySide6.QtCore import QMetaObject
+                fixture.update(earlierReplies=["Compute and storage account for the difference.",
+                                               "Which section of the budget should I compare?"], conversationTurns=6)
+                dry.refresh()
+                QTest.qWait(160)
+                root = dry.dock.rootObject()
+                assert root.property("canBrowse")
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-latest.png"))
+                    screenshot_names.append("assistant-latest.png")
+                assert QMetaObject.invokeMethod(root.findChild(QQuickItem, "dockEarlierReply"), "click")
+                QTest.qWait(170)
+                assert root.property("replyPrimary") == fixture["earlierReplies"][0]
+                assert not root.findChild(QQuickItem, "dockReadReplyButton").isVisible()
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-earlier.png"))
+                    screenshot_names.append("assistant-earlier.png")
+                assert QMetaObject.invokeMethod(root.findChild(QQuickItem, "dockLatestReply"), "click")
+                assert root.property("replyPrimary") == mock_commands.agent_reply
+                fixture.pop("earlierReplies")
                 mock_commands.agent_reply = ""
                 mock_commands.task_detail = ""
                 mock_commands.heard = ""

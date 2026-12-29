@@ -185,3 +185,74 @@ def test_read_cannot_overlap_an_existing_dictation(monkeypatch):
     c.host.is_transcription_busy = lambda: True
     assert not c.read_reply() and not out.seen
     assert c.conversation_card()["reply"] == "Which column?"
+
+
+@pytest.mark.parametrize("interrupt", ("listen", "held", "cancel", "type"))
+def test_manual_interrupt_waits_for_speaker_or_discards_mic_without_sending_audio(monkeypatch, tmp_path, interrupt):
+    c, out, now = _answer(monkeypatch)
+    assert out.received.wait(2)
+    c.desktop = SimpleNamespace(foreground=lambda: None)
+    c.host.RATE = 16000
+    c.host.create_recording_file_path = lambda: str(tmp_path / "not-written.wav")
+    c.host.cleanup_recording_file = lambda path: None
+    c.host._set_pyaudio_capture_pending = lambda flag: None
+    entered, ready, wake = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+    def record(path, stop, endpoint):
+        calls.append(("guarded", c.speaker.guarded))
+        entered.set()
+        assert stop.wait(2)
+
+    def quiet(stop):
+        ready.set()
+        assert wake.wait(2)
+        if stop.is_set():
+            return False
+        now[0] += local.ECHO_TAIL + .01
+        return True
+
+    c.host.record_audio = record
+    monkeypatch.setattr(c.speaker, "wait_for_quiet", quiet, raising=False)
+    monkeypatch.setattr("utils.voice_commands.recognize", lambda *_: calls.append("sent"))
+    try:
+        c.host._dictation_controller = SimpleNamespace(listen_hands_free=lambda: (
+            setattr(c.assistant, "live", True) or c.start(continuing=True)))
+        c.assistant.tasks = False  # No speculative capture is needed for this test.
+        if interrupt == "held":
+            assert c.start()
+        else:
+            c.listen()
+        assert ready.wait(1) and not entered.is_set() and c.snapshot()["micPending"]
+        assert out.killed and not c.speaker.active
+        if interrupt == "cancel":
+            c.cancel()
+        elif interrupt == "type":
+            assert c.pause_listening() and c.conversation_card()["reply"] == "Which column?"
+        wake.set()
+        if interrupt in ("held", "listen"):
+            assert entered.wait(1) and not c.snapshot()["micPending"]
+            assert c.pause_listening()
+        c.worker.join(2)
+        assert calls == ([("guarded", False)] if interrupt in ("held", "listen") else [])
+        assert not c.busy()
+    finally:
+        wake.set()
+        c.cancel()
+        c.worker.join(2)
+
+
+def test_local_voice_tail_can_be_interrupted_and_never_delays_idle_mic():
+    now = [100.]
+    voice = local.LocalReader(None, clock=lambda: now[0])
+    stop = threading.Event()
+    assert voice.wait_for_quiet(stop)
+    voice._quiet_until = 100.5
+    stop.set()
+    assert not voice.wait_for_quiet(stop)
+    waits = []
+    def elapsed(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+        return False
+    assert voice.wait_for_quiet(SimpleNamespace(wait=elapsed, is_set=lambda: False))
+    assert waits == [.5] and not voice.guarded

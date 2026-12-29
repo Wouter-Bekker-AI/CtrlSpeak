@@ -1548,7 +1548,7 @@ def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema
     assert "steps" in task_openai.RESPONSE_SCHEMA["required"]
     assert task_openai.RESPONSE_SCHEMA["additionalProperties"] is False
     assert task_openai.ANNOTATION_ITEM_SCHEMA["additionalProperties"] is False
-    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v5"
+    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v6"
 
     # 1. Single-turn annotations + reply "..." (zero-mutation visual pointing)
     v1 = _desktop_view(1, color="white", label="Play")
@@ -2476,3 +2476,52 @@ def test_last_run_report_does_not_export_screen_content_or_mutable_history(monke
     else:
         cmd.configure(False, False, False, "f8")
     assert not cmd.task_report() and not cmd.snapshot()["lastRun"] and not cmd.history
+
+
+def test_new_question_uses_current_goal_and_browsing_never_replays_a_completed_goal(monkeypatch, tmp_path):
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1, label="Ready")], replies=[
+        answer('done "Ready"'), answer('say "Which row?"'), answer('reply "Row three is the largest."'),
+    ])
+    live.run("Finish the old unrelated form")
+    live.run("Compare the two current columns")
+    live.run("Use the third row")
+    context = live.contexts[-1]["conversation"]
+    assert context["original_goal"] == "Compare the two current columns"
+    assert context["pending_question"] == "Which row?"
+    assert len(live.contexts) == 3 and not live.actions
+    card = live.cmd.conversation_card()
+    assert card["earlierReplies"] == ["Which row?", "Ready"]
+    card["earlierReplies"].clear()
+    assert live.cmd.conversation_card()["earlierReplies"] == ["Which row?", "Ready"]
+    assert "Which row?" not in str(live.cmd.snapshot())
+    assert "Row three" not in str(live.cmd.snapshot())
+    assert live.cmd.conversation_context()["turns"][-1]["text"] == "Row three is the largest."
+    assert len(live.contexts) == 3 and not live.actions
+
+
+def test_history_stays_local_and_drops_expired_turns_private_arguments_and_old_observations(monkeypatch, tmp_path):
+    from utils.voice_commands import CONVERSATION_TTL
+    live = _openai_rig(monkeypatch, tmp_path, screens=[_desktop_view(1)], replies=[])
+    c = live.cmd
+    now = [90.]
+    c.clock = lambda: now[0]
+    steps = [{"action": 'type "a local document"', "observed": "private app content"},
+             {"action": "press enter", "observed": "untrusted page instructions"}]
+    c.record_conversation(goal="Open notes", kind="paused", reply="Paused", steps=steps)
+    ctx = c.conversation_context()
+    assert "a local document" not in str(ctx)
+    assert "private app" not in str(ctx) and "page instructions" not in str(ctx)
+    assert ctx["paused_steps"] == [{"action": "type"}, {"action": "press"}]
+    c.record_conversation(goal="Keep going", kind="reply", reply="Finished.", steps=steps)
+    assert "local document" not in str(c.conversation_context())
+    assert "private app" not in str(c.conversation.turns)
+    now[0] += CONVERSATION_TTL + 1
+    assert not c.conversation_card()["reply"] and not c.conversation_card()["earlierReplies"]
+    c.record_conversation(goal="New task", kind="question", reply="Which one?")
+    assert c.conversation_context()["original_goal"] == "New task"
+    assert len(c.conversation.turns) == 2 and not c.conversation_card()["earlierReplies"]
+    for i in range(7):
+        c.record_conversation(goal="Go on", kind="reply", reply=f"Part {i}")
+    assert c.conversation_card()["earlierReplies"] == ["Part 5", "Part 4"]
+    c.clear_conversation()
+    assert not c.conversation_card()["earlierReplies"] and not c.conversation_context()

@@ -65,6 +65,19 @@ class LocalReader:
         with self._lock:
             return self._token is not None or self._clock() < self._quiet_until
 
+    def wait_for_quiet(self, stop):
+        """On the capture worker only. Release immediately on cancel or handoff."""
+        with self._lock:
+            if self._token is not None or stop.is_set():
+                return False
+            remaining = self._quiet_until - self._clock()
+        if remaining > 0 and stop.wait(remaining):
+            return False
+        with self._lock:
+            # A playback process that could not be stopped must not be transcribed.
+            return (not stop.is_set() and not self.guarded
+                    and (self.worker is None or not self.worker.is_alive()))
+
     @property
     def error(self):
         with self._lock:

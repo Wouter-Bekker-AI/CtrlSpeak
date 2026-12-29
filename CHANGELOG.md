@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.33 — 2026-12-29
+
+- Choose Earlier and Latest to review recent responses locally. Alt + Up and Alt + Down work in the input. Copy uses the visible response. Typing returns to the current exchange.
+- Bind new questions to the current goal. Follow-ups no longer include the previous task’s typed arguments or raw observations in action history.
+- Choose Talk during a spoken reply or hold the command key to interrupt. The microphone waits for the voice to stop and shows when to speak. Type and Esc cancel the handoff.
+
 ## 0.15.32 — 2026-12-29
 
 - Compare screen checks, planner time, review time and other work in a labelled timeline. See when a target moved or a batch stopped early.

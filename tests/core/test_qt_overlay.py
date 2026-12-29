@@ -414,6 +414,43 @@ def test_agent_bar_persistent_cards_copy_clear_and_voice_typing_handoff(qt_app):
         assert QGuiApplication.clipboard().text() == long_reply
         assert root.property("copiedFeedback") is True
 
+        # Browsing never runs an old prompt, triggers speech or changes the pending turn.
+        before = list(events)
+        card["earlierReplies"] = ["Earlier <b>plain text</b>", "Oldest response"]
+        panel.refresh()
+        QTest.qWait(30)
+        def navigate(name):
+            item = root.findChild(QQuickItem, "dock" + name + "Reply")
+            assert item.isVisible() and item.isEnabled() and QMetaObject.invokeMethod(item, "click")
+            QTest.qWait(25)
+        navigate("Earlier")
+        assert root.property("browsing") and not read_btn.isVisible()
+        assert root.property("replyPrimary") == card["earlierReplies"][0]
+        assert QMetaObject.invokeMethod(copy_btn, "click")
+        assert QGuiApplication.clipboard().text() == card["earlierReplies"][0]
+        navigate("Earlier")
+        assert root.property("replyPrimary") == card["earlierReplies"][1]
+        assert not root.findChild(QQuickItem, "dockEarlierReply").isEnabled()
+        navigate("Newer")
+        navigate("Latest")
+        assert root.property("replyPrimary") == long_reply and read_btn.isVisible()
+        navigate("Earlier")
+        fixture["number"] += 1
+        panel.refresh()
+        assert root.property("replyPrimary") == long_reply and not root.property("browsing")
+        assert events == before
+        prompt = root.findChild(QQuickItem, "dockPromptInput")
+        prompt.forceActiveFocus()
+        QTest.keyClick(panel.dock, Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier)
+        assert root.property("replyPrimary") == card["earlierReplies"][0]
+        QTest.keyClick(panel.dock, Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier)
+        assert root.property("replyPrimary") == long_reply
+        QTest.keyClick(panel.dock, Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier)
+        QTest.keyClick(panel.dock, Qt.Key.Key_A)
+        assert prompt.property("text") == "a" and root.property("replyPrimary") == long_reply
+        prompt.setProperty("text", "")
+        card.pop("earlierReplies")
+
         # Guide buttons send navigation requests, never simulated desktop input.
         commands.guide_action = lambda action: events.append(("guide", action))
         card.update(reply="Choose the display.", replyKind="guide")

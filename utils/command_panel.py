@@ -899,6 +899,8 @@ class CommandPanel:
         if not info.get("assistant"):
             self._set_dock_focusable(False, restore_prev=False)
             self.dock.hide()
+            # A hidden QML window retains its properties until explicitly cleared.
+            self.dock.rootObject().setProperty("info", {})
             self._set_commands_attr("dock_rect", None)
             self._annotations([])
             self.pointer.hide()
@@ -1018,6 +1020,7 @@ class CommandPanel:
             card = card_fn() if callable(card_fn) else None
             if isinstance(card, dict):
                 info["agentReply"] = str(card.get("reply") or "")
+                info["earlierReplies"] = list(card.get("earlierReplies") or [])[:2]
                 if card.get("replyKind") is not None:
                     info["replyKind"] = str(card.get("replyKind") or "")
                 info["awaitingReply"] = bool(card.get("awaitingReply", info.get("awaitingReply", False)))
@@ -1086,7 +1089,10 @@ class CommandPanel:
         x, y = area.right() - w - 18, area.bottom() - h - 18
         if rect.isValid() and rect.intersects(QRect(x, y, w, h)):
             y = area.top() + 18
-        self.panel.rootObject().setProperty("info", info)
+        panel_info = dict(info)
+        for field in ("agentReply", "earlierReplies", "heard"):
+            panel_info.pop(field, None)
+        self.panel.rootObject().setProperty("info", panel_info)
         self.panel.setGeometry(x, y, w, h)
         self.panel.show()
         _exclude_from_capture(self.panel)

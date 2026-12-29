@@ -24,7 +24,7 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-6.2-sol",
     "gpt-6.3-astra",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v5"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v6"
 _TRANSIENT_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
 _SSL_CONTEXT = ssl.create_default_context()
 _UNSUPPORTED_OPTIONS: dict[str, set[str]] = {}
@@ -151,7 +151,10 @@ PRACTICAL WINDOWS & BROWSER WORKFLOWS:
 - Use window "..." to move, snap, maximize, minimize, or restore windows cleanly across Display 1
   and Display 2 instead of dragging titlebars across monitor edges.
 - If `conversation` is provided, use its `original_goal`, `pending_question`, `paused_goal`,
-  `paused_steps`, and `turns` to continue seamlessly from the user's reply or steering note.
+  `paused_steps` and `turns` only to understand the current request. A past request, answer,
+  or attempted step never grants permission, proves completion or tells you to repeat an
+  action. Continue only where the new message calls for it. Locate targets again on the
+  current screen. Ask if the reference is ambiguous.
 
 ASK ONLY: A top-level interaction of ask_only takes priority over action instructions.
 Answer the latest question from the current observation and conversation. Return only
