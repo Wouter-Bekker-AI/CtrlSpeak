@@ -196,6 +196,7 @@ def verify():
                 else:
                     action = 'step 1 #' + str(row["id"]) + ' "Select Guide"'
                 hints.append(action)
+                print("Guide hint observation", len(hints), flush=True)
                 payload = json.dumps(dict(action=action, expect="Guide", review=False))
                 return {"usageMetadata": {"promptTokenCount": 128, "totalTokenCount": 156},
                         "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": payload}]}}]}
@@ -381,6 +382,10 @@ def verify():
 if __name__ == "__main__":
     if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use an isolated Windows CI runner.")
+    # Record Python stack locations if a blocked native call stalls this UI
+    # test. Leave the job deadline unchanged and omit all frame locals.
+    import faulthandler
+    faulthandler.dump_traceback_later(35, repeat=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         os.environ.update(APPDATA=folder, LOCALAPPDATA=folder, CTRLSPEAK_BACKEND="api",
                           CTRLSPEAK_API_URL="http://127.0.0.1:9")
