@@ -573,6 +573,17 @@ class Commands:
                 and bool(self.conversation.provider)
                 and self.conversation.provider == self.effective_task_provider())
 
+    def pause_from_bar(self, number):
+        """Handle the button release once, even if the mouse hook already stopped the task."""
+        with self.lock:
+            if number != self.serial:
+                return False
+            if self.phase == "listening" or (self.request is None and self.assistant.live):
+                return self.pause_listening()
+            if self.request is None or self.request.number != number:
+                return False
+            return self.cancel()
+
     def pause_listening(self):
         """Discard unsubmitted microphone audio. Keep a previous reply available for typing."""
         with self.lock:
@@ -599,6 +610,9 @@ class Commands:
             job = self.request
             running_task = bool(job and job.task)
             step = min(len(job.task.history) + 1, TASK_LIMIT) if running_task else 0
+            phase = (getattr(job.task, "activity", "")
+                     if running_task and self.phase in ("checking", "aiming") else "")
+            seconds = max(0, int(now - (job.released or job.started))) if phase else 0
             conv = self.conversation
             return dict(enabled=self.enabled, actions=self.actions, read=self.read, key=self.key,
                         phase=self.phase, title=self.title, message=self.message,
@@ -608,7 +622,7 @@ class Commands:
                         taskModel=self.task_model,
                         taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
                         openaiTasksReady=self.openai_tasks_ready(),
-                        step=step, maxSteps=TASK_LIMIT,
+                        step=step, maxSteps=TASK_LIMIT, taskPhase=phase, taskSeconds=seconds,
                         batchStep=self.batch_step,
                         batchTotal=self.batch_total,
                         batchLabel=self.batch_label,
@@ -630,6 +644,8 @@ class Commands:
                         voiceDetected=bool(job and job.speaking and self.phase == "listening"),
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
                         tasks=self.assistant.tasks, runningTask=running_task,
+                        canSteer=bool(running_task and self.assistant.enabled and not self.guide
+                                      and not self.ask_only and getattr(job.task, "autonomous", False)),
                         numberPage=self.assistant.page+1, numberPages=len(self.assistant.pages),
                         numbers=self.assistant.points(),
                         annotations=[dict(m) for m in self.annotations],

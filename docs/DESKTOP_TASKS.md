@@ -6,7 +6,15 @@
 2. Open **Commands → Controls** and choose **Auto**, **OpenAI Vision**, **Helium** or **Gemini**. Auto tries OpenAI first, then Helium, then Gemini. The line under **Autonomous tasks** explains what it can see. Choosing an unavailable engine shows its setup steps.
 3. Choose **Start assistant** or press **Ctrl + Space**. Check that the switch marked **Autonomous tasks** is on. If you saved Helium while Commands was off, wait for the login check, then turn on the switch if needed. The examples fill in the request field for editing and wait for **Run**.
 4. Type a request directly in **Controls** or the floating Agent Bar (up to 600 characters). You can also click **Listen** or hold **F8** to speak.
-5. Watch the live step readout (`Step N of 30`) and inline result in the bar. For a consequential action, check the app, destination and action on the [review card](DESKTOP_SECURITY.md). **Allow once** applies to the current step. Enter credentials yourself. Press **Esc** or click **Stop** to interrupt immediately (or steer with your next message).
+5. Watch the Agent Bar. For a consequential action, check the app, destination and action on the [review card](DESKTOP_SECURITY.md). **Allow once** applies to that step. Enter credentials yourself.
+
+## Follow a task and steer it
+
+The blue indicator follows the current step. **Look** reads the screen, **Plan** requests the next action, **Act** carries it out and **Check** looks for the result. A task can cycle through these phases several times. The clock shows elapsed time. **Step 3 · Action 2/3** means the assistant is on its third decision and the second action in a group of three. The number of steps needed to finish is unknown.
+
+When the pointer target falls on a known display, the bar identifies it. For example, **Clicking · Display 2** tells you where to look. Ask only and Guide show the two reading stages and a **No input** reminder.
+
+Press **Esc** to interrupt. When the button says **Pause**, CtrlSpeak keeps a short conversation so you can type or speak a correction. For example, “Use the other window instead.” When it says **Stop**, the current operation ends. Check what reached the app before continuing. Pausing cannot undo an action that already ran.
 
 ## Find out what took time
 

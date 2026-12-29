@@ -1035,7 +1035,17 @@ def test_say_followup_and_esc_pause_and_steer_continuity(monkeypatch, tmp_path):
     monkeypatch.setattr(task_model.task_openai, "next_action", blocking_next)
     assert live2.cmd.run_text("Task: organize desktop windows")
     assert entered.wait(2.0)
-    assert live2.cmd.cancel() is True
+    from utils.command_panel import CommandPanel
+    panel = object.__new__(CommandPanel)
+    panel.commands, panel.last, panel.refresh = live2.cmd, live2.cmd.snapshot(), lambda: None
+    assert panel.last["taskPhase"] == "plan" and panel.last["canSteer"]
+    assert not live2.cmd.pause_from_bar(panel.last["number"] - 1)
+    assert live2.cmd.busy()
+    # The physical takeover hook receives mouse-down first. QML delivers
+    # the same button's click on release, before the next UI refresh.
+    live2.cmd.mouse(15, 20, True)
+    assert live2.cmd.snapshot()["pausedTask"]
+    panel._pause_dock()
     proceed.set()
     live2.cmd.worker.join(3)
     assert live2.cmd.snapshot()["pausedTask"] is True
@@ -2766,3 +2776,50 @@ def test_unicode_delivery_rechecks_the_edit_between_packets(monkeypatch):
     with pytest.raises(Unavailable, match="not replayed"):
         desk._deliver_text("a"*64 + "later", TARGET, lambda: True, expected=("draft", "edit"))
     assert packets == ["a"*64]
+
+
+def test_task_progress_refers_to_the_physical_display_and_never_exposes_labels(monkeypatch, tmp_path):
+    view = _desktop_view(1, label="Unlisted private title")
+    view.prompt["monitors"] = [
+        dict(number=1, rect=(0, 0, 2560, 1440)),
+        dict(number=2, rect=(2560, 0, 4480, 1080)),
+    ]
+    live = _openai_rig(monkeypatch, tmp_path, screens=[view, _desktop_view(2, "blue")],
+                       replies=[answer("click 750 300"), answer('done "Complete"')])
+    statuses = []
+    original = tasks.Runner.stage
+
+    def record(runner, *args, **kwargs):
+        original(runner, *args, **kwargs)
+        snapshot = live.cmd.snapshot()
+        statuses.append((snapshot.get("taskPhase"), snapshot["message"], snapshot.get("taskSeconds")))
+
+    def click(pt, valid, arrived, g):
+        arrived(pt)
+        live.actions.append(pt)
+        return "Clicked"
+
+    monkeypatch.setattr(tasks.Runner, "stage", record)
+    monkeypatch.setattr(view, "check_pixels", lambda *args, **kw: None)
+    monkeypatch.setattr(win, "click_point", click)
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (32, 32), "white"))
+    live.run("Choose the center of the second display")
+    assert len(live.actions) == 1
+    assert [s[0] for s in statuses][:3] == ["look", "plan", "act"]
+    assert "Clicking" in statuses[2][1] and "Display 2" in statuses[2][1]
+    assert all(type(s[2]) is int and s[2] >= 0 for s in statuses)
+    assert "private title" not in repr(statuses) and "Choose the center" not in repr(statuses)
+    assert not live.cmd.snapshot()["taskPhase"]
+
+
+@pytest.mark.parametrize("point,expected", [
+    ((-15, 200), "Display 3"), ((2560, 100), "Display 2"), ((2559, 1079), "Display 1"),
+    ((2560, 1080), ""), ((4480, 0), ""), (None, ""),
+])
+def test_status_display_respects_gaps_and_negative_origins(point, expected):
+    view = SimpleNamespace(prompt={"monitors": [
+        {"number": 1, "rect": [0, 0, 2560, 1440]},
+        {"number": 2, "rect": [2560, 0, 4480, 1080]},
+        {"number": 3, "rect": [-1920, 0, 0, 1080]},
+    ]})
+    assert tasks._display_at(view, point) == expected

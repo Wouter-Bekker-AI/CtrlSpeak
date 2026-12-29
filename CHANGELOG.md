@@ -4,6 +4,12 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.15.36 — 2026-12-29
+
+- See the current action, display, elapsed time and step in one compact bar. Ask only and Guide use read-only indicators. The status line leaves out the prompt, typed content and control names.
+- Keep the clock from moving the bar or resetting the pointer. Follow the active stage with a short color transition that respects reduced motion.
+- Handle a physical mouse-down and the Pause button release once. A late release cannot cancel a newer request or erase the paused task. Show Pause when you can steer and Stop for operations that end.
+
 ## 0.15.35 — 2026-12-29
 
 - Keep a selected search box, editor or dropdown tied to its Windows accessibility identity. Accept an inner browser editor only when the live control path connects it to the selected field.

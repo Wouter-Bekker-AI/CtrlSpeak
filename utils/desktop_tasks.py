@@ -89,6 +89,32 @@ def _risk_at(view, point):
     return None
 
 
+def _display_at(view, point):
+    """Map a physical pointer to the observed layout without a second capture or a nearest-display guess."""
+    if point is None:
+        return ""
+    x, y = point
+    for monitor in view.prompt.get("monitors") or ():
+        rect, number = monitor.get("rect"), monitor.get("number")
+        if not rect or len(rect) != 4 or type(number) is not int or number < 1:
+            continue
+        if rect[0] <= x < rect[2] and rect[1] <= y < rect[3]:
+            return f"Display {number}"
+    return ""
+
+
+def _activity_label(cmd, view, point=None):
+    # Do not put arbitrary accessibility labels, typed text or titles on the bar.
+    if cmd.verb == "press":
+        label = "Pressing Enter" if cmd.args.get("keys") == ["return"] else "Sending a shortcut"
+    elif cmd.verb == "open":
+        label = "Opening the destination"
+    else:
+        label = task_batch.action_label(cmd)
+    display = _display_at(view, point)
+    return f"{label} · {display}" if display else label
+
+
 def _probe_control(view, point, owner):
     """A different monitor or a newly revealed control can be missing from the original UIA list."""
     if not owner or getattr(view, "window_bounds", None) is None:
@@ -248,6 +274,7 @@ class Runner:
         self.draw_budget = DrawBudget()
         self.drew_annotations = False
         self.last_field = None
+        self.activity = ""
         self.last_changed = False
         self.last_visual_delta = 0.0
         self.last_structural_change = False
@@ -289,10 +316,11 @@ class Runner:
         return (self.c.assistant.tasks and self.c.assistant.enabled and self.c.actions
                 and self.c._current(self.job))
 
-    def stage(self, phase, message, *, rect=None):
+    def stage(self, phase, message, *, rect=None, activity=""):
         with self.c.lock:
             if not self.valid():
                 raise Unavailable("Task interrupted.")
+            self.activity = activity
             self.c.phase = phase
             self.c.title = ("Ask only" if self.ask_only else "Guide · No input" if self.guide
                             else f"Task · Step {min(len(self.history)+1, LIMIT)} of {LIMIT}")
@@ -308,7 +336,11 @@ class Runner:
             return self._observation()
 
     def _observation(self):
-        self.stage("checking", "Inspecting your screens…" if self.full_desktop else "Inspecting the current window…")
+        if self.activity == "check":
+            self.stage("checking", "Checking the result", activity="check")
+        else:
+            self.stage("checking", "Reading your screens" if self.full_desktop else "Reading this window",
+                       activity="look")
         self.seq += 1
         zoom = self.zoom_box
         self.zoom_box = None
@@ -334,12 +366,13 @@ class Runner:
             c._renew(job)
             job.deadline = c.clock()+30
             c.rect = list(hit.rect) if hit else None
+            self.activity = ""
             c.title, c.phase = "Review task step", "review"
             c.message = description
         while not self.approved.wait(.05):
             if not self.valid():
                 raise Unavailable("Review expired or cancelled.")
-        self.stage("checking", "Checking the approved target…")
+        self.stage("checking", "Checking the approved target", activity="check")
         time.sleep(.12)
 
     def approve(self):
@@ -363,6 +396,8 @@ class Runner:
         self.job.delivered = point
 
     def settle(self, cmd, before):
+        self.stage("checking", "Waiting for the window" if cmd.verb == "open" else "Checking the result",
+                   activity="check")
         # Allow the action itself to change focus. Adopt only the new foreground,
         # and never keep the exception active during a model call.
         app_low = (before.target.app.casefold() if before.target and getattr(before.target, "app", None) else "")
@@ -468,6 +503,7 @@ class Runner:
     def act(self, view, cmd, answer, *, after_hover=False):
         self._contact = None
         if cmd.verb == "wait":
+            self.stage("checking", "Waiting for the app", activity="check")
             if self.job.cancelled.wait(min(cmd.args["ms"], 2500)/1000):
                 raise Unavailable("Task stopped.")
             if not self.full_desktop:
@@ -496,7 +532,7 @@ class Runner:
             owner = win.window_at(pt)
             if owner and (desk.BLOCKED.search(owner[2]) or desk.BLOCKED.search(owner[3])):
                 raise Unavailable("Protected password manager window. Cannot hover there.")
-            self.stage("aiming", "Hovering to reveal controls")
+            self.stage("aiming", _activity_label(cmd, view, pt), activity="act")
             with win.glide_speed(self.glide_seconds):
                 return win.move_point(pt, self.valid)
         allow_lively = bool(
@@ -545,9 +581,11 @@ class Runner:
         if not self.valid() or (not allow_cross_window and cmd.verb not in ("open", "window") and view.target and not desk.same(self.c.desktop.foreground(), view.target)):
             raise Unavailable("Window changed. Task stopped.")
         if hit:
-            self.stage("aiming", hit.caption, rect=list(hit.rect))
+            self.stage("aiming", _activity_label(cmd, view, hit.center),
+                       activity="act", rect=list(hit.rect))
         else:
-            self.stage("checking", "Acting · " + cmd.verb.capitalize())
+            point = focused_hit.center if focused_hit and keyboard else None
+            self.stage("checking", _activity_label(cmd, view, point), activity="act")
         previous = self.last_field
         self.last_field = None
         if cmd.verb == "open":
@@ -599,6 +637,7 @@ class Runner:
             point = None
             if cmd.args["x"] or cmd.args["y"]:
                 point = view.pixel(cmd.args["x"], cmd.args["y"])
+                self.stage("checking", _activity_label(cmd, view, point), activity="act")
             target_win = view.target
             if allow_cross_window and point is not None:
                 owner = win.window_at(point)
@@ -975,7 +1014,7 @@ class Runner:
 
     def _ask_turn(self, current):
         """One fresh observation and one reply. No action handlers or retries are reachable."""
-        self.stage("checking", "Reading the screen · No clicks or typing")
+        self.stage("checking", "Preparing an answer", activity="plan")
         answer = self._plan(current, [])
         if answer.get("steps") or answer.get("review"):
             raise Unavailable("Ask only blocked an action. No input sent.")
@@ -998,7 +1037,7 @@ class Runner:
         guide = self.guide
         if not self.job.refresh_hint and len(guide.hints) >= MAX_GUIDE_STEPS:
             raise Unavailable("Guide limit reached. End this guide to start a new one.")
-        self.stage("checking", "Checking the screen for the next hint…")
+        self.stage("checking", "Preparing the next hint", activity="plan")
         answer = self._plan(current, [])
         command = parse_action(answer, current)
         hint, marks = resolve_hint(command, answer, current)
@@ -1042,7 +1081,7 @@ class Runner:
         if self.guide:
             return self._guide_turn(current)
         for turn in range(LIMIT+1):
-            self.stage("checking", self.route + " · Deciding the next step…")
+            self.stage("checking", "Choosing the next action", activity="plan")
             if self.notes:
                 answer = self._plan(current, self.history, notes=self.notes)
             else:

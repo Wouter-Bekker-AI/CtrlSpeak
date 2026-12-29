@@ -253,11 +253,17 @@ def verify(root):
     cmd.assistant.enabled = True
     overlay = CommandPanel(cmd)
 
+    seen_stages = set()
+
     def speak(text, expected="Verified", *, pointer=True):
         def spin():
             cmd.poll()
             overlay.refresh()
             app.processEvents()
+            dock = overlay.dock.rootObject()
+            if dock.property("taskActivity") and overlay.dock.isVisible():
+                assert not (overlay.last or {}).get("heard")
+                seen_stages.add(dock.property("taskPhase"))
             time.sleep(.014)
 
         with patch("utils.voice_commands.recognize", lambda *a: (text, "Synthetic")):
@@ -371,7 +377,7 @@ def verify(root):
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
     assert not tabs.isMinimized()
-    other.setWindowTitle("CtrlSpeak 0.15.35 · Aurora Glass")
+    other.setWindowTitle("CtrlSpeak 0.15.36 · Aurora Glass")
     speak("Minimize the Control Speak window", pointer=False)
     assert other.isMinimized()
     speak("Restore it", pointer=False)
@@ -464,6 +470,7 @@ def verify(root):
         cmd.assistant.tasks = True
         turns = []
         def planner(key, body):
+            assert cmd.snapshot()["taskPhase"] == "plan"
             data = json.loads(body)
             assert len(data["contents"][0]["parts"]) == 1
             context = json.loads(data["contents"][0]["parts"][0]["text"])
@@ -489,6 +496,8 @@ def verify(root):
             speak(f"Open {active.app} and search for houses in Pretoria", "Gemini reports completion")
         assert len(turns) == 4 and cmd.task_detail == "Results for houses in Pretoria", turns
         assert "Pretoria" not in repr(cmd.history)
+        assert "check" in seen_stages and not cmd.snapshot()["taskPhase"], seen_stages
+        print("Agent Bar phases during the Windows search", sorted(seen_stages), flush=True)
         print("Autonomous Windows browser search confirmed through a fresh result observation", flush=True)
         cmd.set_decision("", 1, False)
         tabs.close()

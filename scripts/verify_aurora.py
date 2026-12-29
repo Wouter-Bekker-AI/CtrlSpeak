@@ -438,7 +438,33 @@ def main() -> int:
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-working.png"))
                     screenshot_names.append("assistant-working.png")
-                fixture.update(batchStep=0, batchTotal=0, batchLabel="", elevatedNotice="")
+                fixture.update(elevatedNotice="", taskSeconds=7, taskPhase="act", canSteer=True, message="Typing · Display 2")
+                dry.refresh()
+                QTest.qWait(170)
+                dock_root = dry.dock.rootObject()
+                assert dock_root.findChild(QObject, "dockTaskPhases").property("visible")
+                assert not dock_root.findChild(QObject, "dockHeardLabel").property("text")
+                assert dock_root.property("taskPosition") == "Step 3 · Action 2/3"
+                assert dock_root.property("stepReadout") == "Typing · Display 2"
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-acting.png"))
+                    screenshot_names.append("assistant-acting.png")
+                fixture.update(batchStep=0, batchTotal=0, batchLabel="", message="Checking the result",
+                               taskPhase="check", taskSeconds=9)
+                dry.refresh()
+                QTest.qWait(170)
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-checking.png"))
+                    screenshot_names.append("assistant-checking.png")
+                fixture.update(askOnly=True, canSteer=False, taskPhase="plan", message="Preparing an answer", taskSeconds=67)
+                dry.refresh()
+                QTest.qWait(170)
+                assert dock_root.property("taskTime") == "1m 7s"
+                assert dock_root.property("taskPosition") == "Ask only · No input"
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-answering.png"))
+                    screenshot_names.append("assistant-answering.png")
+                fixture.update(askOnly=False, taskPhase="", taskSeconds=0)
                 mock_commands.task_detail = "Calculated 47 × 13 = 611 in Calculator and copied to Notepad."
                 fixture.update(
                     phase="result", visible=True, runningTask=False, step=0,

@@ -14,7 +14,7 @@ Item {
 
     signal listen()
     signal stop()
-    signal pause()
+    signal pause(int requestNumber)
     signal submitPrompt(string text)
     signal selectEngine(string provider, string model)
     signal requestFocus()
@@ -123,6 +123,19 @@ Item {
     readonly property int batchTotal: Number(info.batchTotal || 0)
     readonly property string batchLabel: String(info.batchLabel || "").trim()
     readonly property bool hasBatch: batchTotal > 1 && batchStep > 0
+    readonly property string taskPhase: String(info.taskPhase || "")
+    readonly property bool taskActivity: working && runningTask && !hearing &&
+        (info.phase === "checking" || info.phase === "aiming") &&
+        ["look", "plan", "act", "check"].indexOf(taskPhase) !== -1
+    readonly property int taskSeconds: Math.max(0, Number(info.taskSeconds || 0))
+    readonly property string taskTime: taskSeconds < 60 ? taskSeconds + "s"
+        : Math.floor(taskSeconds / 60) + "m " + (taskSeconds % 60) + "s"
+    readonly property string taskPosition: {
+        if (askOnly) return "Ask only · No input"
+        if (guiding) return "Guide · No input"
+        let n = Math.max(1, Number(info.step || 1))
+        return "Step " + n + (hasBatch ? " · Action " + batchStep + "/" + batchTotal : "")
+    }
     readonly property string elevatedNotice: String(info.elevatedNotice || "").trim()
     readonly property bool hasElevatedNotice: elevatedNotice.length > 0
     readonly property bool hasResultBanner: (hearing && persistentCard) || (!working && (
@@ -131,6 +144,7 @@ Item {
     ))
     readonly property string stepReadout: {
         if (micPending) return "Stopping speech… Mic paused"
+        if (taskActivity) return String(info.message || "Working")
         if (askOnly && !hearing) return "Ask only  ·  " + (info.message || "Reading the screen…")
         if (guiding && !hearing) return "Guide  ·  " + (info.message || "Checking the screen…")
         if (userSpeaking) return "Listening to you…"
@@ -474,16 +488,95 @@ Item {
                         visible: dock.working
                         spacing: 2
 
-                        Label {
-                            objectName: "dockStatusLabel"
+                        RowLayout {
                             Layout.fillWidth: true
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            color: Theme.text
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            text: dock.stepReadout
+                            spacing: 6
+
+                            Label {
+                                objectName: "dockStatusLabel"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                color: Theme.text
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                text: dock.stepReadout
+                                Accessible.name: dock.taskActivity
+                                    ? dock.stepReadout + ", " + dock.taskPosition : text
+                            }
+                            Label {
+                                objectName: "dockTaskClock"
+                                visible: dock.taskActivity && statusCol.width >= 178
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                color: "#435B85"
+                                text: dock.taskTime
+                                Accessible.name: "Elapsed time " + dock.taskSeconds + " seconds"
+                            }
+                        }
+
+                        RowLayout {
+                            id: activityRow
+                            objectName: "dockTaskPhases"
+                            Layout.fillWidth: true
+                            visible: dock.taskActivity
+                            spacing: 5
+                            readonly property bool compact: statusCol.width < (dock.hasBatch ? 300 : 236)
+                            readonly property bool readOnly: dock.guiding || dock.askOnly
+                            readonly property var phaseList: readOnly
+                                ? ["look", "plan"] : ["look", "plan", "act", "check"]
+                            readonly property var captions: readOnly
+                                ? ["Read", dock.guiding ? "Guide" : "Answer"] : ["Look", "Plan", "Act", "Check"]
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "Current stage, " + (captions[phaseList.indexOf(dock.taskPhase)] || "Working")
+                            Row {
+                                Layout.alignment: Qt.AlignVCenter
+                                visible: statusCol.width >= 176
+                                spacing: 3
+                                Repeater {
+                                    model: activityRow.phaseList
+                                    delegate: Rectangle {
+                                        required property string modelData
+                                        required property int index
+                                        readonly property bool current: dock.taskPhase === modelData
+                                        implicitWidth: activityRow.compact ? (current ? 15 : 6) : phaseText.implicitWidth + 10
+                                        implicitHeight: activityRow.compact ? 6 : 17
+                                        radius: height / 2
+                                        color: current ? "#235CD4" : (activityRow.compact ? "#AEC4E6" : "#EAF0FF")
+                                        Accessible.ignored: true
+                                        Behavior on color {
+                                            enabled: !dock.reducedMotion && dock.taskActivity
+                                            ColorAnimation { duration: 110 }
+                                        }
+                                        Label {
+                                            id: phaseText
+                                            anchors.centerIn: parent
+                                            visible: !activityRow.compact
+                                            text: activityRow.captions[index] || ""
+                                            color: parent.current ? "#FFFFFF" : "#415581"
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                            Accessible.ignored: true
+                                        }
+                                    }
+                                }
+                            }
+                            Label {
+                                objectName: "dockTaskPosition"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                horizontalAlignment: Text.AlignRight
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                color: "#425B86"
+                                elide: Text.ElideRight
+                                text: dock.taskPosition
+                                Accessible.ignored: true
+                            }
                         }
 
                         Label {
@@ -494,8 +587,8 @@ Item {
                             color: Theme.muted
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
-                            visible: text.length > 0
-                            text: dock.micPending ? "Esc cancels"
+                            visible: !dock.taskActivity && text.length > 0
+                            text: dock.taskActivity ? "" : dock.micPending ? "Esc cancels"
                                   : dock.hearing && dock.persistentCard ? "Esc stops the microphone"
                                   : dock.info.heard ? "“" + dock.info.heard + "”"
                                   : (dock.hearing ? ((dock.info.message || "Esc pauses") + " · Click Type to type instead") : "")
@@ -712,8 +805,13 @@ Item {
                     visible: dock.working || (!!dock.info.handsFree && !dock.reading)
                     hoverEnabled: true
                     readonly property bool isStop: dock.runningTask || (dock.working && !dock.hearing)
-                    text: isStop ? "Stop · Esc" : dock.info.handsFree ? "Pause · Esc" : "Cancel"
-                    Accessible.name: text
+                    readonly property bool canSteer: dock.runningTask && !!dock.info.canSteer
+                    property int pressedRequest: -1
+                    text: canSteer ? "Pause · Esc" : isStop ? "Stop · Esc" : dock.info.handsFree ? "Pause · Esc" : "Cancel"
+                    Accessible.name: canSteer ? "Pause task and keep context, Escape" : text
+                    ToolTip.visible: hovered && canSteer
+                    ToolTip.delay: 480
+                    ToolTip.text: "Pause and give a new instruction. Press Esc to pause anywhere."
                     background: Rectangle {
                         radius: 17
                         border.width: 1
@@ -732,7 +830,12 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
-                    onClicked: dock.pause()
+                    onPressed: pressedRequest = dock.requestSerial
+                    onCanceled: pressedRequest = -1
+                    onClicked: {
+                        dock.pause(pressedRequest < 0 ? dock.requestSerial : pressedRequest)
+                        pressedRequest = -1
+                    }
                 }
 
                 Button {

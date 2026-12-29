@@ -811,7 +811,12 @@ class CommandPanel:
             listener()
         self.refresh()
 
-    def _pause_dock(self):
+    def _pause_dock(self, number=None):
+        pause_request = getattr(self.commands, "pause_from_bar", None)
+        if callable(pause_request):
+            pause_request((self.last or {}).get("number") if number is None else number)
+            self.refresh()
+            return
         pause = getattr(self.commands, "pause_listening", None)
         was_listening = self.last and (self.last.get("phase") == "listening" or self.last.get("followupActive"))
         if not (was_listening and callable(pause) and pause()):
@@ -1036,7 +1041,8 @@ class CommandPanel:
                 info.setdefault("pausedTask", info["replyKind"] == "paused")
                 info.setdefault("persistentCard", info["replyKind"] in ("question", "reply", "paused"))
                 info.setdefault("hasConversation", bool(info["persistentCard"]))
-            info["heard"] = getattr(self.commands, "task_detail", "") or getattr(self.commands, "heard", "")
+            info["heard"] = ("" if info.get("taskPhase") else
+                             getattr(self.commands, "task_detail", "") or getattr(self.commands, "heard", ""))
             info["batchStep"] = int(info.get("batchStep") or 0)
             info["batchTotal"] = int(info.get("batchTotal") or 0)
             info["batchLabel"] = str(info.get("batchLabel") or "")
@@ -1052,6 +1058,14 @@ class CommandPanel:
         if info == self.last:
             if toggled:
                 self.toggle_agent_bar()
+            return
+        if (not toggled and info.get("taskPhase") and self.last and self.dock.isVisible()
+                and info.get("taskSeconds") != self.last.get("taskSeconds")
+                and info == {**self.last, "taskSeconds": info["taskSeconds"]}):
+            # An elapsed-time tick must not wake the pointer, reposition the bar
+            # or touch the foreground window while an app processes a command.
+            self.last = info
+            self.dock.rootObject().setProperty("info", info)
             return
         if info.get("numbers") != (self.last or {}).get("numbers"):
             self._numbers(info.get("numbers") or [])

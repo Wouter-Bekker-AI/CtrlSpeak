@@ -1014,6 +1014,48 @@ def test_agent_bar_batch_narration_uipi_notice_and_speculative_prefetch(qt_app):
         QTest.qWait(30)
         assert status_label.property("text") == "Step 2 of 24 · Inspecting your screens…"
 
+        # A real task supplies the current stage. Keep raw prompts out of the
+        # status row and retain the original request across mouse-down/up.
+        from PySide6.QtCore import QPointF
+        from unittest.mock import patch
+        pauses = []
+        commands.pause_from_bar = pauses.append
+        commands.heard = "Sensitive draft should not be repeated"
+        fixture.update(phase="checking", runningTask=True, taskPhase="plan", message="Choosing the next action",
+                       canSteer=True, taskSeconds=3, reducedMotion=True)
+        panel.refresh()
+        QTest.qWait(60)
+        row = dock_root.findChild(QQuickItem, "dockTaskPhases")
+        stop = dock_root.findChild(QQuickItem, "dockStopButton")
+        assert row.isVisible() and stop.property("text") == "Pause · Esc"
+        assert dock_root.property("taskTime") == "3s"
+        assert not dock_root.findChild(QQuickItem, "dockHeardLabel").property("text")
+        assert status_label.property("text") == "Choosing the next action"
+        with patch.object(panel, "_reposition_dock", side_effect=AssertionError("Timer moved the bar")):
+            fixture.update(taskSeconds=66)
+            panel.refresh()
+            assert dock_root.property("taskTime") == "1m 6s"
+        pt = stop.mapToScene(QPointF(stop.width()/2, stop.height()/2)).toPoint()
+        QTest.mousePress(panel.dock, Qt.LeftButton, Qt.NoModifier, pt)
+        assert stop.property("pressedRequest") == 40
+        fixture.update(number=41)
+        panel.refresh()
+        QTest.mouseRelease(panel.dock, Qt.LeftButton, Qt.NoModifier, pt)
+        assert pauses == [40]
+        fixture.update(taskPhase="act", phase="aiming", message="Clicking · Display 2",
+                       batchStep=1, batchTotal=3)
+        panel.refresh()
+        QTest.qWait(30)
+        assert dock_root.property("taskPosition") == "Step 2 · Action 1/3"
+        assert status_label.property("text") == "Clicking · Display 2"
+        fixture.update(phase="checking", taskPhase="plan", askOnly=True, canSteer=False,
+                       batchStep=0, batchTotal=0, message="Preparing an answer")
+        panel.refresh()
+        assert stop.property("text") == "Stop · Esc"
+        assert dock_root.property("taskPosition") == "Ask only · No input"
+        fixture.update(askOnly=False, taskPhase="", taskSeconds=0)
+        commands.heard = ""
+
         # 3. Elevated / Admin (UIPI) guidance pill appears cleanly and hides when cleared.
         notice = "Task Manager is running as Administrator — click it yourself to continue."
         fixture.update(phase="idle", visible=False, runningTask=False, step=0, elevatedNotice=notice)

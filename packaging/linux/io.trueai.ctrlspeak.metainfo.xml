@@ -22,6 +22,7 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.15.36" date="2026-12-29"><description><p>Watch the Agent Bar move through Look, Plan, Act and Check. Pause an autonomous task and give a correction without losing the conversation.</p></description></release>
     <release version="0.15.35" date="2026-12-29"><description><p>The assistant checks which editor owns the keyboard before typing and pressing Enter, even when two controls share one window.</p></description></release>
     <release version="0.15.34" date="2026-12-29"><description><p>The assistant checks the target window before reporting progress and can confirm a late result locally.</p></description></release>
     <release version="0.15.33" date="2026-12-29"><description><p>Revisit an answer, interrupt a spoken reply or continue the current question without losing your place.</p></description></release>
