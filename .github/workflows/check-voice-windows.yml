@@ -1,0 +1,35 @@
+name: Check Windows Agent Bar voice on a disposable desktop
+on:
+  push:
+    branches: ['codex/verify-voice-01536']
+permissions:
+  contents: read
+jobs:
+  native:
+    name: Agent Bar voice at Qt scale ${{ matrix.scale }}
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        scale: ['1', '1.5']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Prepare the pinned source tree and Windows UI Automation bridge
+        run: |
+          python -m pip install --no-compile -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/build_screen_reader.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run voice follow-ups and typed handoff with offline planner
+        env:
+          QT_QUICK_BACKEND: software
+          QT_SCALE_FACTOR: ${{ matrix.scale }}
+        run: python -u scripts/verify_voice_handoff.py
+        timeout-minutes: 3
