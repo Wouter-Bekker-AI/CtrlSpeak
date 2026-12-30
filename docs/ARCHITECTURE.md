@@ -40,6 +40,17 @@ In screen assistant mode, utils/screen_assistant.py uses Windows UI Automation, 
 
 On Windows, the optional Decision 2 credential and limit share a dedicated Windows Credential Manager entry. The UI reads saved status at startup and the selector receives the key when the user enables Commands. Permissions for label sharing and Helium remain session scoped. The CLI runs by absolute path, with its own login and a filtered environment.
 
+### Desktop Agent AI Routing (`v0.16.0`)
+
+Desktop Agent planning is cleanly separated from Dictation/STT routing (`settings/RoutingPage.qml`, `utils/transcription_backend.py`) and governed by five dedicated modules:
+
+- **`utils/agent_routing.py`:** Defines 5 independent selectable routes (`openai_sub`, `antigravity_sub`, `gemini_free`, `gemini_paid`, `openai_paid`), curated per-route models, `auto` (ranked priority failover) vs `pinned` modes, and strict billing protection defaults (`gemini_paid` and `openai_paid` default to `enabled=False`, `paid_opt_in=False`, `allow_paid_fallback=False`).
+- **`utils/route_health.py`:** Classifies provider failures into transient `rate_limited` (HTTP `429` RPM/TPM/5xx/timeout → temporary `15–300s` auto-recovering cooldown without assuming credits are depleted), `credit_exhausted` (`insufficient_quota`, `billing_hard_limit_reached`, `BILLING_DISABLED`), `quota_exhausted` (subscription reset window), `budget_reached` (local pre-flight promotional credit + self-funded spending-cap guard), `auth_failed`, and `unavailable`. Persists content-free spend/token counters in `agent-spend.sqlite3`.
+- **`utils/credential_store.py`:** Stores 3 isolated Desktop Agent API keys (`CtrlSpeak/Agent/GeminiFree/APIKey`, `CtrlSpeak/Agent/GeminiPaid/APIKey`, `CtrlSpeak/Agent/OpenAIPaid/APIKey`) separate from Dictation STT (`CtrlSpeak/OpenAI/APIKey`) and legacy Decision 2 (`CtrlSpeak/Gemini/Decision2`), with cross-provider prefix validation and explicit user-triggered copy/import helpers.
+- **`utils/task_codex.py` & `utils/task_gemini.py` & `utils/command_planner.py`:** `task_codex.py` runs `codex exec` strictly read-only with shell/apps/multi-agent/web-search disabled, all `*_API_KEY` env vars stripped, and a JSONL tool-event rejection guard. `command_planner.py` supports selectable Antigravity models and read-only `agy usage` quota probing while rejecting executed tool/subagent steps. `task_gemini.py` routes directly to Gemini `v1beta` with independent Free and Paid project keys.
+- **Anti-Duplicate-Action Failover (`utils/desktop_tasks.py`):** Ranked failover runs strictly inside `Runner._plan_with_failover()` **before** any input is dispatched for a turn, locks out once `act()`/`_run_batch()` starts so no click, keystroke, or shortcut can ever duplicate, re-observes across vision ↔ controls-only transitions, and preserves Ask-only and Guide-only read-only guarantees.
+- **Aurora Glass UI (`ui/aurora/AgentRoutingPanel.qml`, `CommandsPage.qml`, `AssistantDock.qml`, `TaskActivity.qml`):** Renders the **AI Providers** tab (priority order, enable toggles, model selectors, isolated key management, paid opt-in/promo budgets, cooldowns, CLI quotas, and fallback banner) plus the Agent Bar 5-route quick-switcher and failover chip.
+
 ## Remote transcription
 
 - [Service entry point](../server/whisper_transcription/app/main.py) validates

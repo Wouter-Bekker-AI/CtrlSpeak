@@ -345,3 +345,68 @@ def test_key_phrases_settings_defaults_round_trip_and_strict_validation(tmp_path
     assert salvaged["key_phrases_feedback"] == "tick"
     assert salvaged["key_phrases_sensitivity"] == "balanced"
     assert len(salvaged["key_phrases"]) == 9
+
+
+def test_agent_routing_settings_defaults_round_trip_and_billing_salvage(tmp_path, monkeypatch):
+    config_home = tmp_path / "cfg"
+    config_home.mkdir()
+    if config_paths.sys.platform.startswith("win"):
+        monkeypatch.setenv("APPDATA", str(config_home))
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+
+    import importlib
+    importlib.reload(config_paths)
+
+    # Defaults keep paid routes strictly disabled & STT settings untouched
+    loaded = config_paths.load_settings()
+    routing = loaded["agent_routing"]
+    assert routing["mode"] == "auto"
+    assert routing["route_order"] == ["openai_sub", "antigravity_sub", "gemini_free", "gemini_paid", "openai_paid"]
+    assert routing["routes"]["gemini_paid"]["enabled"] is False
+    assert routing["routes"]["gemini_paid"]["paid_opt_in"] is False
+    assert routing["routes"]["openai_paid"]["enabled"] is False
+    assert routing["routes"]["openai_paid"]["allow_paid_fallback"] is False
+
+    # Valid opted-in paid config & custom route order persist cleanly alongside STT settings
+    routing["route_order"] = ["gemini_free", "openai_sub", "antigravity_sub", "gemini_paid", "openai_paid"]
+    routing["routes"]["openai_paid"]["paid_opt_in"] = True
+    routing["routes"]["openai_paid"]["enabled"] = True
+    routing["routes"]["openai_paid"]["allow_paid_fallback"] = True
+    routing["routes"]["openai_paid"]["promo_credit_usd"] = 15.0
+    routing["routes"]["openai_paid"]["promo_expiry"] = "2027-03-01"
+    routing["routes"]["openai_paid"]["spending_limit_usd"] = 8.0
+    with config_paths.settings_lock:
+        config_paths.settings["agent_routing"] = routing
+        config_paths.settings["transcription_backend"] = "api"
+    assert config_paths.save_settings() is True
+
+    reloaded = config_paths.load_settings()
+    assert reloaded["transcription_backend"] == "api"
+    assert reloaded["agent_routing"]["route_order"][0] == "gemini_free"
+    assert reloaded["agent_routing"]["routes"]["openai_paid"]["promo_credit_usd"] == 15.0
+
+    # Tampered/partial settings cannot force paid route enabled without paid_opt_in=True
+    settings_file = config_paths.get_config_file_path()
+    settings_file.write_text(
+        json.dumps({
+            "settings_schema_version": 4,
+            "model_name": "large-v3",
+            "agent_routing": {
+                "mode": "auto",
+                "route_order": ["antigravity_sub"],
+                "routes": {
+                    "openai_paid": {"enabled": True, "paid_opt_in": False, "allow_paid_fallback": True},
+                    "gemini_free": {"model": "gemini-2.5-flash"},
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+    salvaged = config_paths.load_settings()
+    assert salvaged["model_name"] == "large-v3"
+    assert salvaged["agent_routing"]["route_order"][0] == "antigravity_sub"
+    assert len(salvaged["agent_routing"]["route_order"]) == 5
+    assert salvaged["agent_routing"]["routes"]["gemini_free"]["model"] == "gemini-2.5-flash"
+    assert salvaged["agent_routing"]["routes"]["openai_paid"]["enabled"] is False
+    assert salvaged["agent_routing"]["routes"]["openai_paid"]["allow_paid_fallback"] is False

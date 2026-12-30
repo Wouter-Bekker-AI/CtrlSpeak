@@ -20,8 +20,9 @@ from urllib.parse import urlsplit
 
 from PySide6.QtCore import QObject, Property, QThread, QTimer, Qt, Signal, Slot
 
-from utils import config_paths, credential_store
+from utils import agent_routing, config_paths, credential_store
 from utils.command_intents import Unavailable
+from utils.route_health import status_display_label
 from utils.key_phrases import (
     KEY_PHRASE_ACTION_CHOICES,
     KEY_PHRASE_FEEDBACK_CHOICES,
@@ -108,6 +109,7 @@ class AuroraBridge(QObject):
     requestAction = Signal(str)
     _jobFinished = Signal(object)
     _googleProgress = Signal(int, str)
+    _agentProbed = Signal()
     _updateArrived = Signal(object)
 
     def __init__(self, parent=None, *, system_module=None, coordinator=None,
@@ -135,6 +137,7 @@ class AuroraBridge(QObject):
         self._update_runtime = classify_runtime()
         self._coordinator = coordinator or get_update_coordinator(APP_VERSION)
         self._googleProgress.connect(self._google_status, Qt.ConnectionType.QueuedConnection)
+        self._agentProbed.connect(self._on_agent_probed, Qt.ConnectionType.QueuedConnection)
         self._jobFinished.connect(self._finish_job, Qt.ConnectionType.QueuedConnection)
         self._updateArrived.connect(self._apply_update, Qt.ConnectionType.QueuedConnection)
         self._update_listener = self._updateArrived.emit
@@ -166,6 +169,7 @@ class AuroraBridge(QObject):
                            taskModel=str(config_paths.DEFAULT_SETTINGS["task_model"]),
                            taskPace="balanced",
                            taskModels=list(config_paths.SUPPORTED_TASK_MODELS), openaiTasksReady=False,
+                           agentRouting=self._offline_agent_routing_state(),
                            agentBarHotkey=str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]),
                            agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
                            assistantAutoEnable=True, assistantVoiceFollowups=False, assistantSpeakReplies=False,
@@ -214,6 +218,8 @@ class AuroraBridge(QObject):
             if not offline:
                 self.refreshMicrophones()
                 self.refreshSystem()
+                if self._state["commandsSupported"] and hasattr(self.system, "commands"):
+                    self.refreshAgentRoutes()
 
     @Property("QVariantMap", notify=stateChanged)
     def state(self):
@@ -231,18 +237,94 @@ class AuroraBridge(QObject):
     def _status(self, message):
         self._publish(preferencesStatus=str(message))
 
+    def _offline_agent_routing_state(self) -> dict:
+        cfg = agent_routing.default_agent_routing()
+        routes = []
+        for rank, rid in enumerate(cfg["route_order"], start=1):
+            meta = agent_routing.ROUTE_META[rid]
+            rcfg = cfg["routes"][rid]
+            routes.append({
+                "id": rid,
+                "rank": rank,
+                "label": meta["label"],
+                "shortLabel": meta["shortLabel"],
+                "tier": meta["tier"],
+                "tierBadge": meta["tierBadge"],
+                "enabled": bool(rcfg["enabled"]),
+                "paid": bool(meta["paid"]),
+                "paidOptIn": bool(rcfg["paid_opt_in"]),
+                "allowPaidFallback": bool(rcfg["allow_paid_fallback"]),
+                "model": rcfg["model"],
+                "modelLabel": agent_routing.model_label(rid, rcfg["model"]),
+                "models": [{"id": mid, "label": mlabel} for mid, mlabel in meta["models"]],
+                "capabilities": meta["capabilities"],
+                "authKind": meta["authKind"],
+                "hasCredential": False,
+                "authDetail": "Preview mode (offline)",
+                "quotaRemainingPct": -1,
+                "quotaResetIso": "",
+                "status": "ready",
+                "statusLabel": status_display_label(
+                    "ready",
+                    enabled=bool(rcfg["enabled"]),
+                    paid=bool(meta["paid"]),
+                    paid_opt_in=bool(rcfg["paid_opt_in"]),
+                    has_credential=False,
+                ),
+                "cooldownRemainingS": 0,
+                "lastError": "",
+                "eligible": False,
+                "promoCreditUsd": float(rcfg["promo_credit_usd"]),
+                "promoExpiry": str(rcfg["promo_expiry"]),
+                "promoRemainingUsd": 0.0,
+                "spendingLimitUsd": float(rcfg["spending_limit_usd"]),
+                "estimatedSpendUsd": 0.0,
+                "billedSpendUsd": 0.0,
+                "promoUsedUsd": 0.0,
+                "calls": 0,
+                "inputTokens": 0,
+                "outputTokens": 0,
+            })
+        return {
+            "mode": cfg["mode"],
+            "pinnedRoute": cfg["pinned_route"],
+            "activeRoute": "",
+            "activeRouteLabel": "No engine ready",
+            "activeModel": "",
+            "activeModelLabel": "",
+            "fallbackNotice": "",
+            "lastFailoverReason": "",
+            "sttHasOpenAIKey": False,
+            "hasLegacyDecisionKey": False,
+            "routes": routes,
+        }
+
+    def _agent_routing_state(self, *, force_keys: bool = False) -> dict:
+        if self._offline:
+            return self._offline_agent_routing_state()
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and hasattr(commands, "agent_routing_snapshot"):
+            return commands.agent_routing_snapshot(force_keys=force_keys)
+        return self._offline_agent_routing_state()
+
+    def _on_agent_probed(self):
+        if self._closed:
+            return
+        self._publish(
+            agentRouting=self._agent_routing_state(force_keys=True),
+            openaiTasksReady=self._openai_tasks_ready(force=True),
+            effectiveTaskProvider=self._effective_task_provider(force=True),
+        )
+        self._maybe_auto_enable_assistant()
+        self.poll()
+
     def _openai_tasks_ready(self, *, force=False):
         if self._offline:
             return False
-        if get_session_openai_api_key():
-            return True
         commands = getattr(self.system, "commands", None)
         if commands is not None and hasattr(commands, "openai_tasks_ready"):
             return bool(commands.openai_tasks_ready(force=force))
-        try:
-            return bool(credential_store.load_openai_api_key())
-        except credential_store.CredentialStorageError:
-            return False
+        return False
 
     def _effective_task_provider(self, *, force=False):
         if self._offline:
@@ -252,11 +334,6 @@ class AuroraBridge(QObject):
             resolved = commands.effective_task_provider(force=force)
             if resolved:
                 return resolved
-        provider = self._state.get("taskProvider", "") or ""
-        if provider == "openai":
-            return "openai" if self._openai_tasks_ready(force=force) else ""
-        if provider == "" and self._openai_tasks_ready(force=force):
-            return "openai"
         return ""
 
     def _maybe_auto_enable_assistant(self):
@@ -288,13 +365,20 @@ class AuroraBridge(QObject):
         if hotkey not in config_paths.SUPPORTED_AGENT_BAR_HOTKEYS:
             hotkey = str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"])
         auto_enable = saved.get("assistant_auto_enable", True) is True
-        if not self._offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "set_task_provider"):
+        routing_cfg = agent_routing.normalize_agent_routing(saved.get("agent_routing"))
+        if not self._offline and hasattr(self.system, "commands"):
             commands = self.system.commands
-            if not commands.busy() and (commands.task_provider != provider or commands.task_model != model):
+            if hasattr(commands, "set_agent_routing") and not commands.busy():
                 try:
-                    commands.set_task_provider(provider, model)
-                except (Unavailable, ValueError):
+                    commands.set_agent_routing(routing_cfg, persist=False)
+                except Unavailable:
                     pass
+            if hasattr(commands, "set_task_provider") and not commands.busy():
+                if provider and (commands.task_provider != provider or commands.task_model != model):
+                    try:
+                        commands.set_task_provider(provider, model)
+                    except (Unavailable, ValueError):
+                        pass
         self._publish(
             primaryKey=KEY_LABELS[primary], secondaryKey=KEY_LABELS[secondary],
             primaryKeyId=primary, secondaryKeyId=secondary,
@@ -314,6 +398,7 @@ class AuroraBridge(QObject):
             taskPace=saved.get("task_pace", "balanced") if saved.get("task_pace") in config_paths.SUPPORTED_TASK_PACES else "balanced",
             taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
             openaiTasksReady=self._openai_tasks_ready(),
+            agentRouting=self._agent_routing_state(),
             agentBarHotkey=hotkey,
             agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
             assistantAutoEnable=auto_enable,
@@ -501,7 +586,7 @@ class AuroraBridge(QObject):
             if self._resume_planner and not self.system.commands.busy():
                 self._resume_helium()
             snap = self.system.commands.snapshot()
-            openai_ready = bool(snap.get("openaiTasksReady") or get_session_openai_api_key())
+            openai_ready = bool(snap.get("openaiTasksReady"))
             effective = snap.get("effectiveTaskProvider") or self._effective_task_provider()
             self._publish(
                 commands=snap,
@@ -509,6 +594,7 @@ class AuroraBridge(QObject):
                 effectiveTaskProvider=effective,
                 taskModel=snap.get("taskModel", self._state["taskModel"]),
                 openaiTasksReady=openai_ready,
+                agentRouting=self._agent_routing_state(),
                 awaitingReply=bool(snap.get("awaitingReply")),
                 pausedTask=bool(snap.get("pausedTask")),
                 replyKind=str(snap.get("replyKind") or ""),
@@ -687,6 +773,307 @@ class AuroraBridge(QObject):
             if not c.assistant.enabled and bool(getattr(self.system, "client_enabled", False)) and not c.busy():
                 self.setAssistant(True)
         self.requestAction.emit("openAgentBar")
+
+    def _mutate_agent_routing(self, mutator: Callable[[dict], dict]) -> bool:
+        if self._offline:
+            return False
+        commands = getattr(self.system, "commands", None)
+        if commands is None or not hasattr(commands, "set_agent_routing"):
+            return False
+        if commands.busy():
+            self._publish(commandError="Finish the current request before changing AI routing.")
+            return False
+        try:
+            current = agent_routing.normalize_agent_routing(commands.agent_routing)
+            updated = agent_routing.normalize_agent_routing(mutator(current))
+            self._persist({"agent_routing": updated})
+            commands.set_agent_routing(updated, persist=False)
+            self._publish(
+                agentRouting=self._agent_routing_state(force_keys=True),
+                effectiveTaskProvider=self._effective_task_provider(force=True),
+                openaiTasksReady=self._openai_tasks_ready(force=True),
+                commandError="",
+            )
+            self.poll()
+            return True
+        except (ValueError, Unavailable) as error:
+            self._publish(commandError=str(error))
+            return False
+
+    @Slot(str, str, result=bool)
+    def setAgentRoutingMode(self, mode, pinnedRoute):
+        m = str(mode or "auto").strip().lower()
+        p = str(pinnedRoute or "").strip().lower()
+        if m not in agent_routing.SUPPORTED_ROUTING_MODES:
+            self._publish(commandError="Choose Auto or Pinned routing mode.")
+            return False
+        if m == "pinned":
+            if p not in agent_routing.ROUTE_META:
+                self._publish(commandError="Select a valid desktop agent route to pin.")
+                return False
+            commands = getattr(self.system, "commands", None)
+            if commands is not None:
+                rcfg = (commands.agent_routing.get("routes") or {}).get(p) or {}
+                if agent_routing.is_paid_route(p) and not rcfg.get("paid_opt_in"):
+                    self._publish(commandError="Opt in to this paid API route before pinning it.")
+                    return False
+
+        def _update(cfg):
+            cfg["mode"] = m
+            cfg["pinned_route"] = p if m == "pinned" else ""
+            return cfg
+
+        return self._mutate_agent_routing(_update)
+
+    @Slot(str, str, result=bool)
+    def moveAgentRoute(self, routeId, direction):
+        rid = str(routeId or "").strip().lower()
+        dir_str = str(direction or "").strip().lower()
+        return self._mutate_agent_routing(lambda cfg: agent_routing.move_route_in_order(cfg, rid, dir_str))
+
+    @Slot(str, bool, result=bool)
+    def setAgentRouteEnabled(self, routeId, enabled):
+        rid = str(routeId or "").strip().lower()
+        if rid not in agent_routing.ROUTE_META or not isinstance(enabled, bool):
+            self._publish(commandError="Unknown desktop agent route.")
+            return False
+
+        def _update(cfg):
+            entry = cfg["routes"][rid]
+            if enabled and agent_routing.is_paid_route(rid) and not entry.get("paid_opt_in"):
+                raise ValueError("Opt in to paid API billing before enabling this route.")
+            entry["enabled"] = enabled
+            if not enabled and agent_routing.is_paid_route(rid):
+                entry["allow_paid_fallback"] = False
+            return cfg
+
+        return self._mutate_agent_routing(_update)
+
+    @Slot(str, str, result=bool)
+    def setAgentRouteModel(self, routeId, modelId):
+        rid = str(routeId or "").strip().lower()
+        mid = str(modelId or "").strip()
+        if rid not in agent_routing.ROUTE_META:
+            self._publish(commandError="Unknown desktop agent route.")
+            return False
+        if mid not in agent_routing.supported_model_ids(rid):
+            self._publish(commandError="Choose a supported model for this route.")
+            return False
+
+        def _update(cfg):
+            cfg["routes"][rid]["model"] = mid
+            return cfg
+
+        return self._mutate_agent_routing(_update)
+
+    @Slot(str, bool, bool, result=bool)
+    def setAgentPaidPolicy(self, routeId, paidOptIn, allowPaidFallback):
+        rid = str(routeId or "").strip().lower()
+        if rid not in agent_routing.PAID_ROUTE_IDS or not isinstance(paidOptIn, bool) or not isinstance(allowPaidFallback, bool):
+            self._publish(commandError="Paid policy applies only to Gemini Paid and OpenAI Paid routes.")
+            return False
+
+        def _update(cfg):
+            entry = cfg["routes"][rid]
+            entry["paid_opt_in"] = paidOptIn
+            if paidOptIn:
+                entry["enabled"] = True
+                entry["allow_paid_fallback"] = allowPaidFallback
+            else:
+                entry["enabled"] = False
+                entry["allow_paid_fallback"] = False
+                if cfg["mode"] == "pinned" and cfg["pinned_route"] == rid:
+                    cfg["mode"] = "auto"
+                    cfg["pinned_route"] = ""
+            return cfg
+
+        return self._mutate_agent_routing(_update)
+
+    @Slot(str, float, str, float, result=bool)
+    def setAgentRouteBudget(self, routeId, promoCreditUsd, promoExpiry, spendingLimitUsd):
+        rid = str(routeId or "").strip().lower()
+        if rid not in agent_routing.PAID_ROUTE_IDS:
+            self._publish(commandError="Budgets apply only to paid API routes.")
+            return False
+        try:
+            expiry = agent_routing.valid_expiry_date(promoExpiry)
+            promo = float(promoCreditUsd)
+            limit = float(spendingLimitUsd)
+            if not (math.isfinite(promo) and 0.0 <= promo <= 10_000.0):
+                raise ValueError("Promotional credit must be between $0 and $10,000.")
+            if not (math.isfinite(limit) and 0.0 <= limit <= 10_000.0):
+                raise ValueError("Spending limit must be between $0 and $10,000.")
+        except (TypeError, ValueError) as error:
+            self._publish(commandError=str(error))
+            return False
+
+        def _update(cfg):
+            entry = cfg["routes"][rid]
+            entry["promo_credit_usd"] = round(promo, 2)
+            entry["promo_expiry"] = expiry
+            entry["spending_limit_usd"] = round(limit, 2)
+            return cfg
+
+        return self._mutate_agent_routing(_update)
+
+    @Slot(str, result=bool)
+    def resetAgentRouteSpend(self, routeId):
+        if self._offline:
+            return False
+        rid = str(routeId or "").strip().lower()
+        if rid not in agent_routing.ROUTE_META:
+            return False
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and hasattr(commands, "route_health"):
+            commands.route_health.reset_spend(rid)
+            self._publish(agentRouting=self._agent_routing_state(), commandError="")
+            self.poll()
+            return True
+        return False
+
+    @Slot(str, result=bool)
+    def resetAgentRouteCooldown(self, routeId):
+        if self._offline:
+            return False
+        rid = str(routeId or "").strip().lower()
+        if rid not in agent_routing.ROUTE_META:
+            return False
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and hasattr(commands, "route_health"):
+            commands.route_health.reset_cooldown(rid)
+            self._publish(agentRouting=self._agent_routing_state(), commandError="")
+            self.poll()
+            return True
+        return False
+
+    @Slot(str, str, result=bool)
+    def saveAgentRouteKey(self, routeId, key):
+        if self._offline:
+            return False
+        rid = str(routeId or "").strip().lower()
+        if rid not in credential_store.AGENT_CREDENTIAL_TARGETS:
+            self._publish(commandError="This route does not use an API key.")
+            return False
+        try:
+            credential_store.save_agent_api_key(rid, str(key or ""))
+            commands = getattr(self.system, "commands", None)
+            if commands is not None:
+                if hasattr(commands, "invalidate_route_key_cache"):
+                    commands.invalidate_route_key_cache()
+                if hasattr(commands, "route_health"):
+                    commands.route_health.reset_cooldown(rid)
+            self._publish(
+                agentRouting=self._agent_routing_state(force_keys=True),
+                openaiTasksReady=self._openai_tasks_ready(force=True),
+                effectiveTaskProvider=self._effective_task_provider(force=True),
+                commandError="",
+            )
+            self.poll()
+            return True
+        except credential_store.CredentialStorageError as error:
+            self._publish(commandError=str(error))
+            return False
+
+    @Slot(str, result=bool)
+    def clearAgentRouteKey(self, routeId):
+        if self._offline:
+            return False
+        rid = str(routeId or "").strip().lower()
+        if rid not in credential_store.AGENT_CREDENTIAL_TARGETS:
+            return False
+        try:
+            credential_store.delete_agent_api_key(rid)
+            commands = getattr(self.system, "commands", None)
+            if commands is not None and hasattr(commands, "invalidate_route_key_cache"):
+                commands.invalidate_route_key_cache()
+            self._publish(
+                agentRouting=self._agent_routing_state(force_keys=True),
+                openaiTasksReady=self._openai_tasks_ready(force=True),
+                effectiveTaskProvider=self._effective_task_provider(force=True),
+                commandError="",
+            )
+            self.poll()
+            return True
+        except credential_store.CredentialStorageError as error:
+            self._publish(commandError=str(error))
+            return False
+
+    @Slot(result=bool)
+    def copySttOpenAIKeyToAgent(self):
+        if self._offline:
+            return False
+        try:
+            copied = credential_store.copy_stt_openai_key_to_agent()
+            if not copied:
+                self._publish(commandError="No Dictation OpenAI API key is saved to copy.")
+                return False
+            commands = getattr(self.system, "commands", None)
+            if commands is not None:
+                if hasattr(commands, "invalidate_route_key_cache"):
+                    commands.invalidate_route_key_cache()
+                if hasattr(commands, "route_health"):
+                    commands.route_health.reset_cooldown("openai_paid")
+            self._publish(
+                agentRouting=self._agent_routing_state(force_keys=True),
+                openaiTasksReady=self._openai_tasks_ready(force=True),
+                commandError="",
+            )
+            self.poll()
+            return True
+        except credential_store.CredentialStorageError as error:
+            self._publish(commandError=str(error))
+            return False
+
+    @Slot(str, result=bool)
+    def importLegacyGeminiKeyToAgent(self, routeId):
+        if self._offline:
+            return False
+        rid = str(routeId or "").strip().lower()
+        try:
+            imported = credential_store.import_legacy_gemini_key_to_agent(rid)
+            if not imported:
+                self._publish(commandError="No saved legacy Decision 2 Gemini key was found.")
+                return False
+            commands = getattr(self.system, "commands", None)
+            if commands is not None:
+                if hasattr(commands, "invalidate_route_key_cache"):
+                    commands.invalidate_route_key_cache()
+                if hasattr(commands, "route_health"):
+                    commands.route_health.reset_cooldown(rid)
+            self._publish(agentRouting=self._agent_routing_state(force_keys=True), commandError="")
+            self.poll()
+            return True
+        except credential_store.CredentialStorageError as error:
+            self._publish(commandError=str(error))
+            return False
+
+    @Slot()
+    def refreshAgentRoutes(self):
+        if self._offline:
+            return
+        commands = getattr(self.system, "commands", None)
+        if commands is None or not hasattr(commands, "refresh_route_probes"):
+            return
+
+        def _probe():
+            try:
+                commands.refresh_route_probes()
+            except Exception:
+                pass
+            if not self._closed:
+                self._agentProbed.emit()
+
+        threading.Thread(target=_probe, daemon=True, name="CtrlSpeakAgentProbe").start()
+
+    @Slot()
+    def dismissAgentFallbackNotice(self):
+        if self._offline:
+            return
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and hasattr(commands, "dismiss_fallback_notice"):
+            commands.dismiss_fallback_notice()
+            self._publish(agentRouting=self._agent_routing_state())
+            self.poll()
 
     @Slot(str)
     def setTaskProvider(self, provider):
@@ -1040,17 +1427,20 @@ class AuroraBridge(QObject):
             if not enabled:
                 c.cancel()
             restoring = self._state["heliumSaved"] and self._state["googleBusy"]
-            provider = getattr(c, "task_provider", "") or ""
-            if provider == "openai":
-                provider_ok = self._openai_tasks_ready(force=True)
-            elif provider == "helium":
-                provider_ok = bool(c.planner) and not restoring
-            elif provider == "gemini":
-                provider_ok = bool(c.decision.enabled)
+            if hasattr(c, "effective_agent_route"):
+                provider_ok = (not restoring) and bool(c.effective_agent_route(force=True))
             else:
-                provider_ok = (not restoring) and bool(
-                    c.planner or c.decision.enabled or self._openai_tasks_ready(force=True)
-                )
+                provider = getattr(c, "task_provider", "") or ""
+                if provider == "openai":
+                    provider_ok = self._openai_tasks_ready(force=True)
+                elif provider == "helium":
+                    provider_ok = bool(c.planner) and not restoring
+                elif provider == "gemini":
+                    provider_ok = bool(c.decision.enabled)
+                else:
+                    provider_ok = (not restoring) and bool(
+                        c.planner or c.decision.enabled or self._openai_tasks_ready(force=True)
+                    )
             c.assistant.tasks = bool(enabled and c.assistant.enabled and c.actions
                                      and not c.busy() and provider_ok)
         self.poll()

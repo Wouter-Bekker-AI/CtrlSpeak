@@ -4,6 +4,17 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.16.0 — 2026-12-30
+
+- Add **5-Provider Desktop Agent AI Routing** (`utils/agent_routing.py`, `utils/task_codex.py`, `utils/task_gemini.py`, `utils/command_planner.py`, `utils/task_openai.py`, `utils/task_model.py`) with independent model selection per route:
+  - **OpenAI Subscription (Codex CLI — `openai_sub`):** Full dual-monitor vision planner running `codex exec` in strict read-only, no-tools, ephemeral mode (`*_API_KEY` env vars stripped, JSONL tool-event guard rejecting any shell/file/MCP/web-search tool call) supporting `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`, `gpt-5.4`, and `gpt-5.4-mini`.
+  - **Antigravity Subscription (`antigravity_sub`):** Parameterized selectable models (`gemini-helium-high/medium/low/xhigh`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`), read-only `agy usage` quota & ISO reset tracking, and `agy.exe 1.6.1` compatibility with strict zero-tool execution enforcement.
+  - **Gemini Free API (`gemini_free`)** & **Gemini Paid API (`gemini_paid`):** Direct HTTPS `v1beta/models/<model>:generateContent` with separate Free vs Paid project API keys and independent model choices.
+  - **OpenAI Paid API (`openai_paid`):** Dedicated Desktop Agent API key strictly isolated from Dictation STT (`CtrlSpeak/OpenAI/APIKey`), with explicit user opt-in copy helper if desired.
+- Add **Ranked Automatic Failover & Anti-Duplicate-Action Safety** (`utils/desktop_tasks.py`, `utils/voice_commands.py`, `utils/task_trace.py`): priority-ordered failover (`openai_sub` → `antigravity_sub` → `gemini_free` → opt-in paid routes) executes strictly during planning **before** any desktop input is sent for a turn — never duplicating clicks, typing, or shortcuts — re-observes across vision ↔ text-only transitions, preserves Ask-only and Guide-only read-only guarantees, and surfaces clear fallback notices + content-free failover metrics in Activity.
+- Add **Billing Protection, Promotional Credits & Rate-Limit vs Credit-Exhaustion Detection** (`utils/route_health.py`, `utils/credential_store.py`): paid routes (`gemini_paid`, `openai_paid`) default to disabled (`enabled=False`, `paid_opt_in=False`, `allow_paid_fallback=False`) and require explicit opt-in for both primary use and failover; transient HTTP `429` RPM/TPM/5xx rate limits trigger short auto-recovering cooldowns (`15–300s`) without falsely marking credits depleted, while true `insufficient_quota`/`BILLING_DISABLED` or pre-flight promo/spending-cap exhaustion pause cleanly; content-free SQLite ledger (`agent-spend.sqlite3`) tracks promotional credits (with optional expiry) and self-funded spending caps per paid route.
+- Add **Aurora Glass `AI Providers` Panel & Agent Bar Quick-Switcher** (`ui/aurora/AgentRoutingPanel.qml`, `ui/aurora/CommandsPage.qml`, `ui/aurora/AssistantDock.qml`, `ui/aurora/TaskActivity.qml`): reorder priority (`↑`/`↓`), toggle routes, pick models, manage isolated credentials, configure paid opt-in/promo budgets, monitor live cooldowns/quota bars, switch routes from the floating Agent Bar, and keep Dictation/STT routing completely separate and untouched.
+
 ## 0.15.36 — 2026-12-29
 
 - See the current action, display, elapsed time and step in one compact bar. Ask only and Guide use read-only indicators. The status line leaves out the prompt, typed content and control names.

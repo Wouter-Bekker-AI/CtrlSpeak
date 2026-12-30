@@ -322,7 +322,7 @@ def verify():
             click(window, "copyAgentTiming")
             report = json.loads(QGuiApplication.clipboard().text())
             assert report["reviews"] == 1 and report["turns"] == 2 and report["observations"] >= 2, report
-            assert report["engine"] == "gemini" and report["actions"] == ["click"], report
+            assert report["engine"] in ("gemini", "gemini_free") and report["actions"] == ["click"], report
             assert report["result"] == "done" and report["evidence"] == "screen", report
             assert "Guide" not in str(report) and commands.history
             click(window, "clearAgentActivity")

@@ -17,7 +17,16 @@ ColumnLayout {
         paused: "Paused", cancelled: "Cancelled", guide: "Guided", stopped: "Stopped", unverified: "Result unverified"
     })[last.result] || "Finished"
     readonly property string mode: ({ask: "Ask only", guide: "Guide", run: "Task"})[last.mode] || "Task"
-    readonly property string engine: ({openai: "OpenAI", helium: "Helium", gemini: "Gemini"})[last.engine] || "Assistant"
+    readonly property string engine: ({
+        openai_sub: "OpenAI Sub (Codex)",
+        antigravity_sub: "Antigravity Sub",
+        gemini_free: "Gemini Free",
+        gemini_paid: "Gemini Paid",
+        openai_paid: "OpenAI Paid",
+        openai: "OpenAI",
+        helium: "Helium",
+        gemini: "Gemini"
+    })[last.engine] || (last.engine ? String(last.engine) : "Assistant")
     readonly property real total: Number(last.totalMs || 0)
     readonly property real plan: Number(last.planMs || 0)
     readonly property real observe: Number(last.observeMs || 0)
@@ -121,10 +130,18 @@ ColumnLayout {
                     anchors.fill: parent; anchors.margins: 11; spacing: 5
                     Label {
                         Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.text; font.pixelSize: 13; font.bold: true
-                        text: [timeline.count(timeline.last.turns, "planner turn", "planner turns"),
-                               timeline.count(timeline.last.observations, "screen check", "screen checks"),
-                               timeline.count(timeline.last.batches, "batch", "batches"),
-                               timeline.count(timeline.last.replans, "replan", "replans")].join("   ·   ")
+                        text: {
+                            var parts = [
+                                timeline.count(timeline.last.turns, "planner turn", "planner turns"),
+                                timeline.count(timeline.last.observations, "screen check", "screen checks"),
+                                timeline.count(timeline.last.batches, "batch", "batches"),
+                                timeline.count(timeline.last.replans, "replan", "replans")
+                            ]
+                            if (Number(timeline.last.failovers || 0) > 0) {
+                                parts.push(timeline.count(timeline.last.failovers, "failover", "failovers"))
+                            }
+                            return parts.join("   ·   ")
+                        }
                     }
                     Label {
                         objectName: "lastRunSteps"
@@ -138,10 +155,18 @@ ColumnLayout {
                         }
                     }
                     Label {
+                        objectName: "lastRunNotices"
                         visible: !!text
                         Layout.fillWidth: true; wrapMode: Text.Wrap; color: "#80410D"; font.pixelSize: 12
                         text: {
                             var notices = []
+                            if (Number(timeline.last.failovers || 0) > 0) {
+                                var reason = String(timeline.last.fallbackReason || timeline.last.fallback_reason || "").trim()
+                                notices.push(
+                                    "Switched route automatically (" + timeline.count(timeline.last.failovers, "failover", "failovers")
+                                    + (reason ? ": " + reason : "") + ")."
+                                )
+                            }
                             if (timeline.last.interruptedBatches) notices.push("A batch stopped before its last step.")
                             if (timeline.last.movedTargets) notices.push("A target moved. CtrlSpeak checked the screen again.")
                             if (timeline.last.evidence === "visual") notices.push("The screen changed. Check the final result in the app.")

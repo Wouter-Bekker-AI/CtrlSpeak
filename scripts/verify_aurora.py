@@ -422,6 +422,26 @@ def main() -> int:
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-picker.png"))
                     screenshot_names.append("assistant-picker.png")
+                # Also verify v0.16.0 5-route quick switcher & fallback chip in Agent Bar.
+                fixture.update(
+                    agentRouteId="antigravity_sub", agentRouteLabel="Antigravity", agentModelLabel="Helium High",
+                    agentRoutingMode="auto",
+                    fallbackNotice="OpenAI Subscription rate-limited (42s) — switched to Antigravity.",
+                    agentRoutes=[
+                        {"id": "openai_sub", "shortLabel": "Codex", "enabled": True, "paid": False, "paidOptIn": False, "status": "rate_limited"},
+                        {"id": "antigravity_sub", "shortLabel": "Antigravity", "enabled": True, "paid": False, "paidOptIn": False, "status": "ready"},
+                        {"id": "gemini_free", "shortLabel": "Gemini Free", "enabled": True, "paid": False, "paidOptIn": False, "status": "ready"},
+                        {"id": "gemini_paid", "shortLabel": "Gemini Paid", "enabled": False, "paid": True, "paidOptIn": False, "status": "disabled"},
+                        {"id": "openai_paid", "shortLabel": "OpenAI Paid", "enabled": False, "paid": True, "paidOptIn": False, "status": "disabled"},
+                    ],
+                )
+                dry.refresh()
+                QTest.qWait(110)
+                assert dry.dock.rootObject().findChild(QObject, "dockFallbackNoticeCard").property("visible") is True
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-routing-fallback.png"))
+                    screenshot_names.append("assistant-routing-fallback.png")
+                fixture.update(agentRouteId="", agentRouteLabel="", agentModelLabel="", fallbackNotice="", agentRoutes=[])
                 dry.dock.rootObject().setProperty("pickerOpen", False)
                 mock_commands.heard = "Open YouTube and search lofi hip hop"
                 fixture.update(

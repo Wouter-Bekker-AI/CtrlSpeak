@@ -9,12 +9,21 @@ from __future__ import annotations
 import ctypes
 import json
 import sys
+import threading
 from ctypes import wintypes
 from typing import Protocol
 
 
 DECISION_CREDENTIAL_TARGET = "CtrlSpeak/Gemini/Decision2"
 OPENAI_CREDENTIAL_TARGET = "CtrlSpeak/OpenAI/APIKey"
+AGENT_GEMINI_FREE_TARGET = "CtrlSpeak/Agent/GeminiFree/APIKey"
+AGENT_GEMINI_PAID_TARGET = "CtrlSpeak/Agent/GeminiPaid/APIKey"
+AGENT_OPENAI_PAID_TARGET = "CtrlSpeak/Agent/OpenAIPaid/APIKey"
+AGENT_CREDENTIAL_TARGETS = {
+    "gemini_free": AGENT_GEMINI_FREE_TARGET,
+    "gemini_paid": AGENT_GEMINI_PAID_TARGET,
+    "openai_paid": AGENT_OPENAI_PAID_TARGET,
+}
 _CRED_TYPE_GENERIC = 1
 _CRED_PERSIST_LOCAL_MACHINE = 2
 _ERROR_NOT_FOUND = 1168
@@ -125,6 +134,8 @@ class _WindowsCredentialBackend:
 
 _backend: _CredentialBackend | None = None
 _backend_initialized = False
+_session_agent_lock = threading.Lock()
+_session_agent_keys: dict[str, str] = {}
 
 
 def _get_backend() -> _CredentialBackend | None:
@@ -194,3 +205,85 @@ def save_decision(key: str, cap: int) -> None:
 
 def delete_decision() -> None:
     _decision_backend().delete(DECISION_CREDENTIAL_TARGET)
+
+
+def validate_agent_api_key(route_id: str, value: str) -> str:
+    """Validate API key shape and block cross-provider mistakes (never logs key)."""
+    if route_id not in AGENT_CREDENTIAL_TARGETS:
+        raise CredentialStorageError("This route does not store an API key.")
+    normalized = str(value or "").strip()
+    if not normalized or len(normalized) > 512 or any(not ch.isprintable() for ch in normalized):
+        raise CredentialStorageError("Enter a valid printable API key.")
+    if route_id in ("gemini_free", "gemini_paid") and normalized.startswith("sk-"):
+        raise CredentialStorageError("That looks like an OpenAI key (sk-...). Save a Google Gemini API key here.")
+    if route_id == "openai_paid" and normalized.startswith(("AIza", "AQ.")):
+        raise CredentialStorageError("That looks like a Google Gemini key. Save an OpenAI API key here.")
+    return normalized
+
+
+def load_agent_api_key(route_id: str) -> str | None:
+    """Load an independent Desktop Agent API key without ever falling back to STT."""
+    target = AGENT_CREDENTIAL_TARGETS.get(route_id)
+    if not target:
+        return None
+    backend = _get_backend()
+    if backend is not None:
+        return backend.read(target)
+    with _session_agent_lock:
+        return _session_agent_keys.get(route_id)
+
+
+def save_agent_api_key(route_id: str, value: str) -> None:
+    """Save an independent Desktop Agent API key into Windows Credential Manager (or session fallback)."""
+    normalized = validate_agent_api_key(route_id, value)
+    target = AGENT_CREDENTIAL_TARGETS[route_id]
+    backend = _get_backend()
+    if backend is not None:
+        backend.write(target, normalized)
+    else:
+        with _session_agent_lock:
+            _session_agent_keys[route_id] = normalized
+
+
+def delete_agent_api_key(route_id: str) -> None:
+    target = AGENT_CREDENTIAL_TARGETS.get(route_id)
+    if not target:
+        return
+    backend = _get_backend()
+    if backend is not None:
+        backend.delete(target)
+    with _session_agent_lock:
+        _session_agent_keys.pop(route_id, None)
+
+
+def has_agent_api_key(route_id: str) -> bool:
+    try:
+        return bool(load_agent_api_key(route_id))
+    except CredentialStorageError:
+        return False
+
+
+def copy_stt_openai_key_to_agent() -> bool:
+    """Explicit user-triggered copy from Dictation STT OpenAI key to the Agent Paid OpenAI slot."""
+    source = load_openai_api_key()
+    if not source:
+        try:
+            from utils.transcription_backend import get_session_openai_api_key
+            source = get_session_openai_api_key()
+        except Exception:
+            source = None
+    if not source or not str(source).strip():
+        return False
+    save_agent_api_key("openai_paid", str(source).strip())
+    return True
+
+
+def import_legacy_gemini_key_to_agent(route_id: str) -> bool:
+    """Explicit user-triggered import from legacy Decision 2 Gemini key into Free or Paid Gemini slot."""
+    if route_id not in ("gemini_free", "gemini_paid"):
+        raise CredentialStorageError("Choose Gemini Free or Gemini Paid to import the legacy Gemini key.")
+    saved = load_decision()
+    if not saved or not saved[0]:
+        return False
+    save_agent_api_key(route_id, saved[0])
+    return True

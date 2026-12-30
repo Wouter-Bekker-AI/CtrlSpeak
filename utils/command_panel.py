@@ -523,6 +523,8 @@ class CommandPanel:
         dock_root.stop.connect(lambda: commands.configure(False, False, False, commands.key))
         dock_root.submitPrompt.connect(self._submit_prompt)
         dock_root.selectEngine.connect(self._select_engine)
+        dock_root.selectRoute.connect(self._select_route)
+        dock_root.dismissFallbackNotice.connect(self._dismiss_fallback_notice)
         dock_root.requestFocus.connect(self._activate_dock_input)
         dock_root.dismissFocus.connect(self._dismiss_dock_input)
         dock_root.clearConversation.connect(self._clear_conversation)
@@ -874,6 +876,25 @@ class CommandPanel:
                 pass
         self.refresh()
 
+    def _select_route(self, route_id, mode=""):
+        selector = getattr(self.commands, "select_agent_route", None)
+        if callable(selector):
+            rid = "" if str(mode or "").lower() == "auto" else str(route_id or "")
+            try:
+                selector(rid)
+            except Exception:
+                pass
+        self.refresh()
+
+    def _dismiss_fallback_notice(self):
+        dismisser = getattr(self.commands, "dismiss_fallback_notice", None)
+        if callable(dismisser):
+            try:
+                dismisser()
+            except Exception:
+                pass
+        self.refresh()
+
     def toggle_agent_bar(self):
         """Summon and focus the Agent Bar on the active cursor screen, or release focus if already focused."""
         if not self.last or not self.last.get("assistant"):
@@ -1047,6 +1068,13 @@ class CommandPanel:
             info["batchTotal"] = int(info.get("batchTotal") or 0)
             info["batchLabel"] = str(info.get("batchLabel") or "")
             info["elevatedNotice"] = str(info.get("elevatedNotice") or "")
+            info["agentRouteId"] = str(info.get("agentRouteId") or "")
+            info["agentRouteLabel"] = str(info.get("agentRouteLabel") or "")
+            info["agentModelLabel"] = str(info.get("agentModelLabel") or "")
+            info["agentRoutingMode"] = str(info.get("agentRoutingMode") or "auto")
+            info["fallbackNotice"] = str(info.get("fallbackNotice") or "")
+            raw_routes = info.get("agentRoutes")
+            info["agentRoutes"] = list(raw_routes) if isinstance(raw_routes, (list, tuple)) else []
             if info["phase"] == "listening" and info["heard"] and info.get("history"):
                 info["message"] = info["history"][0]["result"]
         if info.get("assistant") and info["phase"] == "listening":

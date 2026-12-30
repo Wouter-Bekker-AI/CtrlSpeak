@@ -7,9 +7,10 @@ import json
 from pathlib import Path
 import tempfile
 
-from utils import command_planner as cli, screen_vision, task_openai
+from utils import agent_routing, command_planner as cli, screen_vision, task_codex, task_gemini, task_openai
 from utils.command_ai import RESERVE
 from utils.command_intents import Unavailable
+from utils.route_health import ProviderError, classify_agy_error
 from utils.screen_privacy import scrub
 from utils.freefall.gate import encode_jpeg
 
@@ -64,21 +65,34 @@ SCHEMA = {"type": "object", "required": ["action", "expect", "review"],
                          "review": {"type": "boolean"}}}
 
 
-def _subscription(binary, context, valid):
+def _subscription(binary, context, valid, *, model=None):
+    chosen_model = str(model or cli.MODEL).strip() or cli.MODEL
     if not binary or binary != cli.executable():
-        raise Unavailable("Check the Antigravity CLI and sign in again.")
-    with tempfile.TemporaryDirectory(prefix="ctrlspeak-turn-") as folder:
+        raise ProviderError("antigravity_sub", "unavailable", "Check the Antigravity CLI and sign in again.")
+    with tempfile.TemporaryDirectory(prefix="ctrlspeak-turn-", ignore_cleanup_errors=True) as folder:
         agents = Path(folder) / ".agents/agents"
         agents.mkdir(parents=True)
         profile = cli._PROFILE.split("\n---\n", 1)[0].replace(cli.AGENT, AGENT).replace(
             "Review a browser navigation goal and propose a minimal sequence.", "Choose one desktop action.")
-        (agents / (AGENT + ".md")).write_text(profile + "\n---\n" + INSTRUCTIONS, encoding="utf-8")
+        json_footer = (
+            '\nReturn ONLY one raw JSON object (no markdown fences or prose) with keys '
+            '{"action": string, "expect": string, "review": boolean}.'
+        )
+        (agents / (AGENT + ".md")).write_text(profile + "\n---\n" + INSTRUCTIONS + json_footer, encoding="utf-8")
         message = {"event": "user", "message": {"content": context}}
-        args = ["--agent", AGENT, "--model", cli.MODEL, "--input-format", "stream-json",
+        args = ["--agent", AGENT, "--model", chosen_model, "--input-format", "stream-json",
                 "--output-format", "stream-json", "--json-schema", json.dumps(dict(SCHEMA, additionalProperties=False)),
                 "--print-timeout", "25s"]
         data = (json.dumps(message) + "\n").encode()
-        return cli._structured(cli._run(binary, args, folder, lambda: not valid(), 30, data), AGENT)
+        try:
+            raw = cli._run(binary, args, folder, lambda: not valid(), 30, data)
+        except cli.LoginRequired as exc:
+            raise ProviderError("antigravity_sub", "auth_failed", str(exc)) from None
+        except Unavailable as exc:
+            if not valid():
+                raise
+            raise classify_agy_error(1, str(exc)) from None
+        return cli._structured(raw, AGENT, expected_model=chosen_model, allow_catalog_tools=True)
 
 
 def _api(selector, context, frame, valid):
@@ -113,6 +127,10 @@ def _api(selector, context, frame, valid):
 
 
 def _resolve_provider(commands) -> str:
+    if hasattr(commands, "effective_agent_route"):
+        resolved = commands.effective_agent_route()
+        if resolved:
+            return resolved
     if hasattr(commands, "effective_task_provider"):
         resolved = commands.effective_task_provider()
         if resolved:
@@ -129,36 +147,7 @@ def _resolve_provider(commands) -> str:
     return "gemini"
 
 
-def next_turn(commands, goal, history, view, valid, *, notes=()):
-    payload = {"goal": goal, "previous_steps": history, "current_screen": view.prompt}
-    if notes:
-        payload["notes"] = list(notes)
-    request = getattr(commands, "request", None)
-    if getattr(request, "ask_only", False):
-        payload["interaction"] = "ask_only"
-    guide = getattr(request, "guide", None)
-    if guide is not None:
-        payload["guide"] = guide.context(refresh=request.refresh_hint)
-    conv = commands.conversation_context() if not guide and hasattr(commands, "conversation_context") else None
-    if conv:
-        payload["conversation"] = conv
-    context = json.dumps(scrub(payload), ensure_ascii=False)
-    if not valid():
-        raise Unavailable("Task interrupted.")
-    provider = _resolve_provider(commands)
-    task = getattr(getattr(commands, "request", None), "task", None)
-    if provider != getattr(task, "provider", provider):
-        raise Unavailable("Task engine changed. Please start a new request.")
-    if provider == "openai":
-        key = task_openai.resolve_openai_key(commands)
-        model = getattr(commands, "task_model", task_openai.DEFAULT_OPENAI_TASK_MODEL)
-        answer = task_openai.next_action(key, model, context, view.image, valid)
-    elif provider == "helium":
-        answer = _subscription(commands.planner, context, valid)
-    else:
-        answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
-    if not valid():
-        raise Unavailable("Window changed while planning.")
+def _validate_answer(answer) -> dict:
     if (not isinstance(answer, dict)
             or not {"action", "expect", "review"} <= set(answer)
             or not set(answer) <= {"action", "expect", "review", "annotations", "steps"}
@@ -182,4 +171,83 @@ def next_turn(commands, goal, history, view, valid, *, notes=()):
         answer = dict(answer, steps=list(raw_steps))
     else:
         answer = dict(answer, steps=[])
+    return answer
+
+
+def _build_context(commands, goal, history, view, *, notes=()) -> str:
+    payload = {"goal": goal, "previous_steps": history, "current_screen": view.prompt}
+    if notes:
+        payload["notes"] = list(notes)
+    request = getattr(commands, "request", None)
+    if getattr(request, "ask_only", False):
+        payload["interaction"] = "ask_only"
+    guide = getattr(request, "guide", None)
+    if guide is not None:
+        payload["guide"] = guide.context(refresh=request.refresh_hint)
+    conv = commands.conversation_context() if not guide and hasattr(commands, "conversation_context") else None
+    if conv:
+        payload["conversation"] = conv
+    return json.dumps(scrub(payload), ensure_ascii=False)
+
+
+def next_turn_for_route(commands, route_id, model, goal, history, view, valid, *, notes=()) -> tuple[dict, dict[str, int]]:
+    """Dispatch one turn to a specific route ID (5-route or legacy), returning (answer, usage)."""
+    context = _build_context(commands, goal, history, view, notes=notes)
+    if not valid():
+        raise Unavailable("Task interrupted.")
+    usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
+
+    if route_id == "openai_sub":
+        binary = getattr(commands, "codex_binary", "") or task_codex.executable()
+        answer, usage = task_codex.next_action(binary, model, context, view.image, valid)
+    elif route_id in ("antigravity_sub", "helium"):
+        binary = getattr(commands, "planner", "") or cli.executable()
+        chosen = model or cli.MODEL
+        if _subscription is _ORIG_SUBSCRIPTION:
+            answer = _subscription(binary, context, valid, model=chosen)
+        else:
+            answer = _subscription(binary, context, valid)
+    elif route_id in ("gemini_free", "gemini_paid"):
+        key = task_gemini.resolve_gemini_key(route_id, commands)
+        if not key and route_id == "gemini_free" and getattr(getattr(commands, "decision", None), "enabled", False):
+            # Legacy Decision 2 session compatibility when user hasn't migrated to dedicated key yet.
+            answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
+        else:
+            answer, usage = task_gemini.next_action(key, model, context, view.image, valid, route_id=route_id)
+    elif route_id in ("openai_paid", "openai"):
+        key = task_openai.resolve_openai_key(commands)
+        chosen = model or getattr(commands, "task_model", task_openai.DEFAULT_OPENAI_TASK_MODEL)
+        if task_openai.next_action is not _ORIG_OPENAI_NEXT_ACTION:
+            answer = task_openai.next_action(key, chosen, context, view.image, valid)
+            usage = {"input_tokens": 0, "output_tokens": 0}
+        else:
+            answer, usage = task_openai.next_action_with_usage(key, chosen, context, view.image, valid)
+    else:
+        answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
+
+    if not valid():
+        raise Unavailable("Window changed while planning.")
+    return _validate_answer(answer), usage
+
+
+_ORIG_SUBSCRIPTION = _subscription
+_ORIG_OPENAI_NEXT_ACTION = task_openai.next_action
+
+
+def next_turn(commands, goal, history, view, valid, *, notes=()):
+    """Backwards-compatible single-turn planner entrypoint."""
+    task = getattr(getattr(commands, "request", None), "task", None)
+    route_id = getattr(task, "route_id", "") or ""
+    model = getattr(task, "model", "") or ""
+    if not route_id:
+        provider = _resolve_provider(commands)
+        if task is not None and provider != getattr(task, "provider", provider):
+            raise Unavailable("Task engine changed. Please start a new request.")
+        route_id = provider
+    if not model and route_id in agent_routing.ROUTE_META:
+        if hasattr(commands, "route_model"):
+            model = commands.route_model(route_id)
+        else:
+            model = agent_routing.default_model_for(route_id)
+    answer, _usage = next_turn_for_route(commands, route_id, model, goal, history, view, valid, notes=notes)
     return answer

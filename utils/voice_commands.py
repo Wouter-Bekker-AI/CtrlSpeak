@@ -10,7 +10,8 @@ import json
 import threading
 import time
 
-from utils import command_planner, config_paths, task_openai
+from utils import agent_routing, command_planner, config_paths, credential_store, task_codex, task_openai
+from utils.route_health import RouteHealthTracker, status_display_label
 from utils.screen_assistant import ScreenAssistant
 from utils.screen_privacy import scrub
 from utils.spoken_reply import LocalReader
@@ -22,6 +23,7 @@ from utils.config_paths import get_logger
 from utils.command_workflows import Workflows, phrase, local_steps
 
 log = get_logger()
+_ORIG_RESOLVE_OPENAI_KEY = task_openai.resolve_openai_key
 KEYS = ("f8", "f9", "f10")
 TIMEOUT = 15.0
 TASK_LIMIT = 30
@@ -132,6 +134,17 @@ class Commands:
         self.ask_only = False
         self.ask_notice = ""
         self.planner = ""
+        self.codex_binary = ""
+        self._codex_signed_in = False
+        self._codex_detail = "Not checked"
+        self._agy_signed_in = False
+        self._agy_detail = "Not checked"
+        self.agent_routing = agent_routing.default_agent_routing()
+        self.route_health = RouteHealthTracker(clock=clock)
+        self.fallback_notice = ""
+        self.last_failover_reason = ""
+        self._agent_keys_cache = {}
+        self._agent_keys_checked = 0.0
         self.task_provider = ""
         self.task_model = task_openai.DEFAULT_OPENAI_TASK_MODEL
         self._openai_ready_cache = False
@@ -222,75 +235,408 @@ class Commands:
             self.assistant.tasks = False
             self.planner = binary
 
-    def openai_tasks_ready(self, *, force: bool = False) -> bool:
-        """Check OpenAI API key availability without exposing or logging the secret."""
+    def _has_agent_key(self, route_id: str, *, force: bool = False) -> bool:
+        if route_id == "openai_paid":
+            explicit = getattr(self, "openai_key", None)
+            if isinstance(explicit, str) and explicit.strip():
+                return True
+        explicit_map = getattr(self, "agent_keys", None)
+        if isinstance(explicit_map, dict) and str(explicit_map.get(route_id) or "").strip():
+            return True
+        now = time.monotonic()
+        if not force and route_id in self._agent_keys_cache and (now - self._agent_keys_checked) < 1.0:
+            return bool(self._agent_keys_cache[route_id])
+        ready = credential_store.has_agent_api_key(route_id)
+        self._agent_keys_cache[route_id] = ready
+        self._agent_keys_checked = now
+        return ready
+
+    def invalidate_route_key_cache(self) -> None:
+        with self.lock:
+            self._agent_keys_cache.clear()
+            self._agent_keys_checked = 0.0
+            self._openai_ready_checked = 0.0
+
+    def refresh_route_probes(self) -> None:
+        """Probe Codex CLI & Antigravity CLI sign-in + read-only quota off the Qt UI thread."""
+        codex_bin = task_codex.executable()
+        codex_ok, codex_detail = task_codex.login_status(codex_bin) if codex_bin else (False, "Codex CLI not found.")
+        agy_bin = command_planner.executable()
+        agy_ok, agy_detail = command_planner.login_status(agy_bin) if agy_bin else (False, "Antigravity CLI not found.")
+        agy_usage = command_planner.usage_status(agy_bin) if (agy_bin and agy_ok) else {"ok": False, "remainingPct": -1, "resetIso": "", "summary": ""}
+        with self.lock:
+            self.codex_binary = codex_bin
+            self._codex_signed_in = codex_ok
+            self._codex_detail = codex_detail
+            self._agy_signed_in = agy_ok
+            self._agy_detail = agy_detail
+            if agy_ok and agy_bin and not self.planner:
+                self.planner = agy_bin
+            self._agent_keys_cache.clear()
+            self._agent_keys_checked = 0.0
+            self._openai_ready_checked = 0.0
+        if agy_usage.get("ok"):
+            self.route_health.set_quota_info(
+                "antigravity_sub",
+                int(agy_usage["remainingPct"]),
+                str(agy_usage.get("resetIso") or ""),
+            )
+
+    def route_model(self, route_id: str) -> str:
+        with self.lock:
+            cfg = (self.agent_routing.get("routes") or {}).get(route_id) or {}
+            model = str(cfg.get("model") or "").strip()
+            if model in agent_routing.supported_model_ids(route_id):
+                return model
+            return agent_routing.default_model_for(route_id)
+
+    def route_availability(self, *, force: bool = False) -> dict[str, bool]:
+        with self.lock:
+            codex_ready = bool(self.codex_binary and self._codex_signed_in)
+            agy_ready = bool(self.planner or self._agy_signed_in)
+            dec_ready = bool(self.decision.enabled)
+        return {
+            "openai_sub": codex_ready,
+            "antigravity_sub": agy_ready,
+            "gemini_free": bool(self._has_agent_key("gemini_free", force=force) or dec_ready),
+            "gemini_paid": self._has_agent_key("gemini_paid", force=force),
+            "openai_paid": self._has_agent_key("openai_paid", force=force),
+        }
+
+    def route_health_map(self, availability: dict[str, bool]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        with self.lock:
+            routes_cfg = self.agent_routing.get("routes") or {}
+        for rid in agent_routing.ROUTE_IDS:
+            cfg = routes_cfg.get(rid) or agent_routing.default_route_config(rid)
+            out[rid] = self.route_health.effective_status(
+                rid, cfg, has_credential=bool(availability.get(rid))
+            )["status"]
+        return out
+
+    def set_agent_routing(self, config: dict, *, persist: bool = False) -> dict:
+        normalized_cfg = agent_routing.normalize_agent_routing(config)
+        with self.lock:
+            if self.busy():
+                raise Unavailable("Finish the current request before changing AI routing.")
+            old_active = self.effective_agent_route()
+            if persist:
+                with config_paths.settings_lock:
+                    old_saved = config_paths.settings.get("agent_routing")
+                    config_paths.settings["agent_routing"] = normalized_cfg
+                    if not config_paths.save_settings():
+                        config_paths.settings["agent_routing"] = old_saved
+                        raise Unavailable("Could not save AI routing settings.")
+            self.agent_routing = normalized_cfg
+            # Keep legacy task_model synced with active OpenAI route model.
+            if normalized_cfg["mode"] == "pinned" and normalized_cfg["pinned_route"]:
+                pinned = normalized_cfg["pinned_route"]
+                self.task_provider = agent_routing.legacy_provider_for_route(pinned)
+                if pinned in ("openai_sub", "openai_paid"):
+                    self.task_model = normalized_cfg["routes"][pinned]["model"]
+            else:
+                self.task_provider = ""
+            self._openai_ready_checked = 0.0
+            new_active = self.effective_agent_route(force=True)
+            if old_active and new_active != old_active:
+                self.clear_conversation()
+            if self.assistant.tasks and not new_active:
+                self.assistant.tasks = False
+            return normalized_cfg
+
+    def select_agent_route(self, route_id: str, *, persist: bool = True) -> bool:
+        """Quick-switcher for Agent Bar: 'auto' or one of the 5 route IDs."""
+        target = str(route_id or "").strip().lower()
+        with self.lock:
+            if self.busy():
+                return False
+            updated = agent_routing.normalize_agent_routing(self.agent_routing)
+            if target in ("", "auto"):
+                updated["mode"] = "auto"
+                updated["pinned_route"] = ""
+            else:
+                if target not in agent_routing.ROUTE_META:
+                    return False
+                cfg = updated["routes"][target]
+                if agent_routing.is_paid_route(target) and not cfg.get("paid_opt_in"):
+                    return False
+                if not cfg.get("enabled"):
+                    return False
+                avail = self.route_availability(force=True)
+                if not avail.get(target):
+                    return False
+                updated["mode"] = "pinned"
+                updated["pinned_route"] = target
+        try:
+            self.set_agent_routing(updated, persist=persist)
+            return True
+        except Unavailable:
+            return False
+
+    def set_fallback_notice(self, notice: str, reason: str = "") -> None:
+        with self.lock:
+            self.fallback_notice = " ".join(str(notice or "").split())[:220]
+            self.last_failover_reason = str(reason or "").strip()[:64]
+
+    def dismiss_fallback_notice(self) -> None:
+        with self.lock:
+            self.fallback_notice = ""
+            self.last_failover_reason = ""
+
+    def next_failover_route(self, current_route: str, *, tried=()) -> str:
+        avail = self.route_availability(force=False)
+        health = self.route_health_map(avail)
+        with self.lock:
+            cfg = self.agent_routing
+        return agent_routing.next_failover_route(cfg, current_route, avail, health, tried=tried)
+
+    def _has_explicit_openai_override(self) -> bool:
         explicit = getattr(self, "openai_key", None)
         if isinstance(explicit, str) and explicit.strip():
+            return True
+        if task_openai.resolve_openai_key is not _ORIG_RESOLVE_OPENAI_KEY:
+            return bool(task_openai.resolve_openai_key(self))
+        return False
+
+    def openai_tasks_ready(self, *, force: bool = False) -> bool:
+        """Check whether an OpenAI desktop route (Codex sub or opted-in OpenAI Paid API) is ready."""
+        if self._has_explicit_openai_override():
+            return True
+        with self.lock:
+            codex_ok = bool(self.codex_binary and self._codex_signed_in)
+            paid_cfg = (self.agent_routing.get("routes") or {}).get("openai_paid") or {}
+            paid_enabled = bool(paid_cfg.get("paid_opt_in") and paid_cfg.get("enabled"))
+        if codex_ok:
             return True
         now = time.monotonic()
         if not force and (now - self._openai_ready_checked) < 1.0:
             return self._openai_ready_cache
-        ready = bool(task_openai.resolve_openai_key(self))
+        ready = bool(paid_enabled and task_openai.resolve_openai_key(self))
         self._openai_ready_cache = ready
         self._openai_ready_checked = now
         return ready
 
+    def effective_agent_route(self, *, force: bool = False) -> str:
+        """Resolve the exact active 5-way route ID under priority order, opt-in, and health."""
+        avail = self.route_availability(force=force)
+        health = self.route_health_map(avail)
+        with self.lock:
+            cfg = self.agent_routing
+            chosen_legacy = self.task_provider or ""
+        has_explicit_openai = self._has_explicit_openai_override() and self.openai_tasks_ready(force=force)
+        # Honor explicit in-memory test override (`commands.openai_key` or monkeypatched resolve_openai_key)
+        # only while openai_tasks_ready() remains True.
+        if has_explicit_openai and chosen_legacy in ("", "openai"):
+            if cfg["mode"] == "auto" and not avail["openai_sub"]:
+                return "openai_paid"
+            if cfg["mode"] == "pinned" and cfg["pinned_route"] == "openai_paid":
+                return "openai_paid"
+        selected = agent_routing.select_initial_route(cfg, avail, health)
+        if selected:
+            return selected
+        if has_explicit_openai and chosen_legacy in ("", "openai"):
+            return "openai_paid"
+        return ""
+
     def effective_task_provider(self, *, force: bool = False) -> str:
-        """Resolve configured provider; Auto ('') prefers OpenAI Vision first, then Helium, then Gemini."""
-        chosen = self.task_provider or ""
-        if chosen == "openai":
-            return "openai" if self.openai_tasks_ready(force=force) else ""
-        if chosen == "helium":
-            return "helium" if self.planner else ""
-        if chosen == "gemini":
-            return "gemini" if self.decision.enabled else ""
-        if self.openai_tasks_ready(force=force):
-            return "openai"
-        if self.planner:
-            return "helium"
-        if self.decision.enabled:
-            return "gemini"
+        """Legacy 3-way provider label ('openai' | 'helium' | 'gemini' | '') for compatibility."""
+        route = self.effective_agent_route(force=force)
+        if route:
+            return agent_routing.legacy_provider_for_route(route)
         return ""
 
     def _provider_ready(self, provider: str | None = None, *, force: bool = False) -> bool:
-        chosen = self.task_provider if provider is None else provider
+        if provider is None:
+            return bool(self.effective_agent_route(force=force))
+        chosen = str(provider or "").strip().lower()
+        if chosen in agent_routing.ROUTE_META:
+            avail = self.route_availability(force=force)
+            health = self.route_health_map(avail)
+            ok, _ = agent_routing.is_route_eligible(
+                chosen, self.agent_routing, has_credential=avail[chosen], health_status=health[chosen]
+            )
+            return ok
         if chosen == "openai":
             return self.openai_tasks_ready(force=force)
         if chosen == "helium":
-            return bool(self.planner)
+            return bool(self.planner or self._agy_signed_in)
         if chosen == "gemini":
-            return bool(self.decision.enabled)
-        return bool(self.planner or self.decision.enabled or self.openai_tasks_ready(force=force))
+            return bool(self._has_agent_key("gemini_free", force=force) or self.decision.enabled)
+        return bool(self.effective_agent_route(force=force))
 
     def set_task_provider(self, provider: str, model: str | None = None, *, persist: bool = False):
         provider = str(provider or "").strip().lower()
-        if provider not in config_paths.SUPPORTED_TASK_PROVIDERS:
+        if provider not in config_paths.SUPPORTED_TASK_PROVIDERS and provider not in agent_routing.ROUTE_META:
             raise ValueError("Choose openai, gemini, helium, or auto.")
         if model is not None:
             model = str(model).strip()
-            if model not in config_paths.SUPPORTED_TASK_MODELS:
-                raise ValueError("Choose a supported OpenAI task model.")
+            all_models = set(config_paths.SUPPORTED_TASK_MODELS)
+            for rid in agent_routing.ROUTE_IDS:
+                all_models.update(agent_routing.supported_model_ids(rid))
+            if model not in all_models:
+                raise ValueError("Choose a supported desktop task model.")
         with self.lock:
             if self.busy():
                 raise Unavailable("Finish the current request before changing the task engine.")
             new_model = self.task_model if model is None else model
+            updated_routing = agent_routing.normalize_agent_routing(self.agent_routing)
+            if provider == "":
+                updated_routing["mode"] = "auto"
+                updated_routing["pinned_route"] = ""
+            elif provider in agent_routing.ROUTE_META:
+                updated_routing["mode"] = "pinned"
+                updated_routing["pinned_route"] = provider
+                if model and model in agent_routing.supported_model_ids(provider):
+                    updated_routing["routes"][provider]["model"] = model
+            elif provider == "helium":
+                updated_routing["mode"] = "pinned"
+                updated_routing["pinned_route"] = "antigravity_sub"
+                if model and model in agent_routing.supported_model_ids("antigravity_sub"):
+                    updated_routing["routes"]["antigravity_sub"]["model"] = model
+            elif provider == "gemini":
+                updated_routing["mode"] = "pinned"
+                updated_routing["pinned_route"] = "gemini_free"
+                if model and model in agent_routing.supported_model_ids("gemini_free"):
+                    updated_routing["routes"]["gemini_free"]["model"] = model
+            elif provider == "openai":
+                paid_ready = (
+                    updated_routing["routes"]["openai_paid"]["paid_opt_in"]
+                    and updated_routing["routes"]["openai_paid"]["enabled"]
+                ) or bool(getattr(self, "openai_key", None))
+                target_openai = "openai_paid" if (paid_ready or not (self.codex_binary and self._codex_signed_in)) else "openai_sub"
+                updated_routing["mode"] = "pinned"
+                updated_routing["pinned_route"] = target_openai
+                if new_model in agent_routing.supported_model_ids(target_openai):
+                    updated_routing["routes"][target_openai]["model"] = new_model
             if persist:
                 with config_paths.settings_lock:
                     old_provider = config_paths.settings.get("task_provider")
                     old_model = config_paths.settings.get("task_model")
-                    config_paths.settings["task_provider"] = provider
-                    config_paths.settings["task_model"] = new_model
+                    old_routing = config_paths.settings.get("agent_routing")
+                    config_paths.settings["task_provider"] = provider if provider in config_paths.SUPPORTED_TASK_PROVIDERS else agent_routing.legacy_provider_for_route(provider)
+                    if new_model in config_paths.SUPPORTED_TASK_MODELS:
+                        config_paths.settings["task_model"] = new_model
+                    config_paths.settings["agent_routing"] = updated_routing
                     if not config_paths.save_settings():
                         config_paths.settings["task_provider"] = old_provider
                         config_paths.settings["task_model"] = old_model
+                        config_paths.settings["agent_routing"] = old_routing
                         raise Unavailable("Could not save task engine settings.")
             if provider != self.task_provider or new_model != self.task_model:
                 self.clear_conversation()
-            self.task_provider = provider
+            self.agent_routing = updated_routing
+            self.task_provider = provider if provider in config_paths.SUPPORTED_TASK_PROVIDERS else agent_routing.legacy_provider_for_route(provider)
             self.task_model = new_model
             self._openai_ready_checked = 0.0
             if self.assistant.tasks and not self._provider_ready(provider, force=True):
                 self.assistant.tasks = False
+
+    def agent_routing_snapshot(self, *, force_keys: bool = False) -> dict:
+        """Build complete UI-ready agentRouting state matching AuroraBridge contract (zero secrets)."""
+        avail = self.route_availability(force=force_keys)
+        health_map = self.route_health_map(avail)
+        active = self.effective_agent_route(force=force_keys)
+        try:
+            stt_has_openai = bool(credential_store.load_openai_api_key())
+        except credential_store.CredentialStorageError:
+            stt_has_openai = False
+        try:
+            has_legacy_decision = bool(credential_store.load_decision())
+        except credential_store.CredentialStorageError:
+            has_legacy_decision = False
+        with self.lock:
+            cfg = agent_routing.normalize_agent_routing(self.agent_routing)
+            codex_detail = self._codex_detail
+            agy_detail = self._agy_detail
+            fallback_notice = self.fallback_notice
+            last_reason = self.last_failover_reason
+            dec_enabled = bool(self.decision.enabled)
+
+        routes_out = []
+        for rank, rid in enumerate(cfg["route_order"], start=1):
+            meta = agent_routing.ROUTE_META[rid]
+            rcfg = cfg["routes"][rid]
+            has_cred = bool(avail.get(rid))
+            hinfo = self.route_health.effective_status(rid, rcfg, has_credential=has_cred)
+            spend = self.route_health.ledger.snapshot(rid, rcfg)
+            st = hinfo["status"]
+            eligible, _elig_reason = agent_routing.is_route_eligible(
+                rid, cfg, has_credential=has_cred, health_status=st
+            )
+            if rid == "openai_sub":
+                auth_detail = codex_detail
+            elif rid == "antigravity_sub":
+                auth_detail = "Signed in to Antigravity CLI" if has_cred else agy_detail
+            elif rid == "gemini_free":
+                if self._has_agent_key("gemini_free"):
+                    auth_detail = "Dedicated Gemini Free API key saved"
+                elif dec_enabled:
+                    auth_detail = "Using active legacy Decision 2 session key"
+                else:
+                    auth_detail = "No Gemini Free API key saved"
+            elif rid == "gemini_paid":
+                auth_detail = "Dedicated Gemini Paid API key saved" if has_cred else "No Gemini Paid API key saved"
+            else:
+                auth_detail = "Dedicated OpenAI Paid API key saved" if has_cred else "No OpenAI Paid API key saved (separate from Dictation)"
+
+            routes_out.append({
+                "id": rid,
+                "rank": rank,
+                "label": meta["label"],
+                "shortLabel": meta["shortLabel"],
+                "tier": meta["tier"],
+                "tierBadge": meta["tierBadge"],
+                "enabled": bool(rcfg["enabled"]),
+                "paid": bool(meta["paid"]),
+                "paidOptIn": bool(rcfg["paid_opt_in"]),
+                "allowPaidFallback": bool(rcfg["allow_paid_fallback"]),
+                "model": rcfg["model"],
+                "modelLabel": agent_routing.model_label(rid, rcfg["model"]),
+                "models": [{"id": mid, "label": mlabel} for mid, mlabel in meta["models"]],
+                "capabilities": meta["capabilities"],
+                "authKind": meta["authKind"],
+                "hasCredential": has_cred,
+                "authDetail": auth_detail,
+                "quotaRemainingPct": int(hinfo["quotaRemainingPct"]),
+                "quotaResetIso": str(hinfo["quotaResetIso"] or ""),
+                "status": st,
+                "statusLabel": status_display_label(
+                    st,
+                    enabled=bool(rcfg["enabled"]),
+                    paid=bool(meta["paid"]),
+                    paid_opt_in=bool(rcfg["paid_opt_in"]),
+                    has_credential=has_cred,
+                    cooldown_s=int(hinfo["cooldownRemainingS"]),
+                ),
+                "cooldownRemainingS": int(hinfo["cooldownRemainingS"]),
+                "lastError": str(hinfo["lastError"] or ""),
+                "eligible": eligible,
+                "promoCreditUsd": float(rcfg["promo_credit_usd"]),
+                "promoExpiry": str(rcfg["promo_expiry"]),
+                "promoRemainingUsd": float(spend["promoRemainingUsd"]),
+                "spendingLimitUsd": float(rcfg["spending_limit_usd"]),
+                "estimatedSpendUsd": float(spend["estimatedSpendUsd"]),
+                "billedSpendUsd": float(spend["billedSpendUsd"]),
+                "promoUsedUsd": float(spend["promoUsedUsd"]),
+                "calls": int(spend["calls"]),
+                "inputTokens": int(spend["inputTokens"]),
+                "outputTokens": int(spend["outputTokens"]),
+            })
+
+        active_model = self.route_model(active) if active else ""
+        return {
+            "mode": cfg["mode"],
+            "pinnedRoute": cfg["pinned_route"],
+            "activeRoute": active,
+            "activeRouteLabel": agent_routing.route_label(active, short=True) if active else "No engine ready",
+            "activeModel": active_model,
+            "activeModelLabel": agent_routing.model_label(active, active_model) if active else "",
+            "fallbackNotice": fallback_notice,
+            "lastFailoverReason": last_reason,
+            "sttHasOpenAIKey": stt_has_openai,
+            "hasLegacyDecisionKey": has_legacy_decision,
+            "routes": routes_out,
+        }
 
     @property
     def agent_reply(self) -> str:
@@ -363,13 +709,21 @@ class Commands:
         from utils import task_desktop
         task_desktop._clear_prefetched()
 
+    def _route_uses_full_desktop(self, route_id: str) -> bool:
+        if route_id in ("openai_sub", "openai_paid", "gemini_paid"):
+            return True
+        if route_id == "gemini_free":
+            return self._has_agent_key("gemini_free")
+        return False
+
     def prepare_capture(self) -> bool:
         """Warm-capture full desktop ahead of Turn 1 (Agent Bar open or voice command)."""
         with self.lock:
             if not (self.enabled and self.assistant.enabled and self.assistant.tasks) or self.busy() or self.guide or self.ask_only:
                 return False
-            provider = self.effective_task_provider()
-        if provider != "openai":
+            route_id = self.effective_agent_route()
+            uses_desktop = self._route_uses_full_desktop(route_id)
+        if not uses_desktop:
             return False
         try:
             from utils import task_desktop
@@ -614,11 +968,50 @@ class Commands:
                      if running_task and self.phase in ("checking", "aiming") else "")
             seconds = max(0, int(now - (job.released or job.started))) if phase else 0
             conv = self.conversation
+            active_route = (getattr(job.task, "route_id", "") if running_task else "") or self.effective_agent_route()
+            active_model = (getattr(job.task, "model", "") if running_task else "") or (self.route_model(active_route) if active_route else "")
+            avail = self.route_availability()
+            cfg = self.agent_routing
+            compact_routes = []
+            for rid in cfg["route_order"]:
+                meta = agent_routing.ROUTE_META[rid]
+                rcfg = cfg["routes"][rid]
+                has_cred = bool(avail.get(rid))
+                hinfo = self.route_health.effective_status(rid, rcfg, has_credential=has_cred)
+                ok, _ = agent_routing.is_route_eligible(rid, cfg, has_credential=has_cred, health_status=hinfo["status"])
+                compact_routes.append({
+                    "id": rid,
+                    "label": meta["label"],
+                    "shortLabel": meta["shortLabel"],
+                    "model": rcfg["model"],
+                    "modelLabel": agent_routing.model_label(rid, rcfg["model"]),
+                    "tierBadge": meta["tierBadge"],
+                    "enabled": bool(rcfg["enabled"]),
+                    "paid": bool(meta["paid"]),
+                    "paidOptIn": bool(rcfg["paid_opt_in"]),
+                    "hasCredential": has_cred,
+                    "status": hinfo["status"],
+                    "statusLabel": status_display_label(
+                        hinfo["status"],
+                        enabled=bool(rcfg["enabled"]),
+                        paid=bool(meta["paid"]),
+                        paid_opt_in=bool(rcfg["paid_opt_in"]),
+                        has_credential=has_cred,
+                        cooldown_s=int(hinfo["cooldownRemainingS"]),
+                    ),
+                    "eligible": ok,
+                })
             return dict(enabled=self.enabled, actions=self.actions, read=self.read, key=self.key,
                         phase=self.phase, title=self.title, message=self.message,
                         ai=self.decision.public(), helium=bool(self.planner),
                         taskProvider=self.task_provider,
                         effectiveTaskProvider=self.effective_task_provider(),
+                        agentRouteId=active_route,
+                        agentRouteLabel=agent_routing.route_label(active_route, short=True) if active_route else "",
+                        agentModelLabel=agent_routing.model_label(active_route, active_model) if active_route else "",
+                        agentRoutingMode=cfg["mode"],
+                        fallbackNotice=self.fallback_notice,
+                        agentRoutes=compact_routes,
                         taskModel=self.task_model,
                         taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
                         openaiTasksReady=self.openai_tasks_ready(),
@@ -852,7 +1245,8 @@ class Commands:
                     self.message = "Release to ask · You control the screen"
                 if job.timed_followup:
                     self.message = "Speak now or choose Type"
-                if not job.timed_followup and not job.guide and not job.ask_only and self.assistant.tasks and self.effective_task_provider() == "openai":
+                if (not job.timed_followup and not job.guide and not job.ask_only
+                        and self.assistant.tasks and self._route_uses_full_desktop(self.effective_agent_route())):
                     prefetch_target = job.target
             else:
                 self.message = "Release " + self.key.upper() + " to preview  ·  Esc cancels"

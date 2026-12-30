@@ -19,10 +19,17 @@ _VERBS = {
     "drag": "drag", "window": "window", "press": "key", "scroll": "scroll",
     "inspect": "inspect", "wait": "wait", "note": "note", "point": "point",
 }
-_PROVIDERS = ("openai", "helium", "gemini")
+_PROVIDERS = (
+    "openai", "helium", "gemini",
+    "openai_sub", "antigravity_sub", "gemini_free", "gemini_paid", "openai_paid",
+)
 _MODES = ("run", "ask", "guide")
 _RESULTS = ("done", "reply", "question", "paused", "cancelled", "guide", "stopped", "unverified")
 _EVIDENCE = ("none", "screen", "visual", "marks")
+_FAILOVER_REASONS = frozenset({
+    "rate_limited", "credit_exhausted", "quota_exhausted",
+    "budget_reached", "auth_failed", "unavailable",
+})
 
 
 def _ms(seconds):
@@ -44,6 +51,8 @@ class RunTrace:
         self._actions = []
         self._batches = 0
         self._interrupted = 0
+        self._failovers = 0
+        self._fallback_reason = ""
         self._evidence = "none"
 
     @contextmanager
@@ -75,6 +84,14 @@ class RunTrace:
             with self._lock:
                 self._evidence = category
 
+    def failover(self, new_provider, reason_kind=""):
+        with self._lock:
+            self._failovers += 1
+            if new_provider in _PROVIDERS:
+                self._provider = new_provider
+            if reason_kind in _FAILOVER_REASONS:
+                self._fallback_reason = reason_kind
+
     def snapshot(self, *, result, total_ms, recoveries=0, refreshes=0):
         with self._lock:
             elapsed = dict(self._elapsed)
@@ -98,6 +115,8 @@ class RunTrace:
                 "actions": list(self._actions),
                 "batches": self._batches,
                 "interruptedBatches": self._interrupted,
+                "failovers": self._failovers,
+                "fallbackReason": self._fallback_reason,
                 "replans": max(0, int(recoveries)),
                 "movedTargets": max(0, int(refreshes)),
             }

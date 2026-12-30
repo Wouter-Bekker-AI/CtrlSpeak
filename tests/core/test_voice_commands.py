@@ -694,8 +694,17 @@ def test_commands_task_provider_snapshot_persist_and_600_char_run_text(rig, monk
     c = rig.cmd
     c.configure(True, True, True, "f8")
     c.assistant.enabled = True
-    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: "sk-synthetic-cmd-key")
+    # STT key alone must NEVER unlock paid Desktop Agent OpenAI without dedicated key + opt-in.
+    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: "sk-stt-only-key")
+    monkeypatch.setattr(credential_store, "has_agent_api_key", lambda rid: rid == "openai_paid")
+    monkeypatch.setattr(credential_store, "load_agent_api_key", lambda rid: "sk-synthetic-cmd-key" if rid == "openai_paid" else None)
     monkeypatch.setattr("utils.transcription_backend.get_session_openai_api_key", lambda: None)
+    assert c.openai_tasks_ready(force=True) is False  # Paid opt-in is OFF by default!
+
+    routing = dict(c.agent_routing)
+    routing["routes"]["openai_paid"]["paid_opt_in"] = True
+    routing["routes"]["openai_paid"]["enabled"] = True
+    c.set_agent_routing(routing)
 
     c.set_task_provider("openai", "gpt-6.3-astra", persist=True)
     snap = c.snapshot()
@@ -704,6 +713,7 @@ def test_commands_task_provider_snapshot_persist_and_600_char_run_text(rig, monk
     assert snap["taskModels"] == ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]
     assert snap["openaiTasksReady"] is True
     assert snap["effectiveTaskProvider"] == "openai"
+    assert snap["agentRouteId"] == "openai_paid"
     assert snap["step"] == 0 and snap["maxSteps"] == 30
     assert "sk-synthetic-cmd-key" not in repr(snap)
     assert config_paths.load_settings()["task_provider"] == "openai"
@@ -771,12 +781,16 @@ def test_effective_task_provider_auto_precedence_and_native_tray_callbacks(rig, 
     from utils import credential_store, system
 
     c = rig.cmd
-    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: "sk-auto-key")
+    monkeypatch.setattr(credential_store, "has_agent_api_key", lambda rid: False)
+    monkeypatch.setattr(credential_store, "load_agent_api_key", lambda rid: None)
     monkeypatch.setattr("utils.transcription_backend.get_session_openai_api_key", lambda: None)
     c.configure(True, True, True, "f8")
     c.task_provider = ""
-    # Auto ("") prioritizes OpenAI Vision first whenever an OpenAI key is ready,
-    # even if legacy Gemini or Helium is also configured.
+    # Auto ("") prioritizes OpenAI Subscription (Codex) first when signed in,
+    # then Antigravity Subscription (Helium), then Gemini Free (never un-opted Paid!).
+    c.codex_binary = "codex.exe"
+    c._codex_signed_in = True
+    assert c.effective_agent_route(force=True) == "openai_sub"
     assert c.effective_task_provider(force=True) == "openai"
     c.set_decision("synthetic-gemini-key", 1, False)
     assert c.effective_task_provider(force=True) == "openai"
@@ -787,11 +801,13 @@ def test_effective_task_provider_auto_precedence_and_native_tray_callbacks(rig, 
     assert c.effective_task_provider(force=True) == "gemini"
     c.set_task_provider("helium")
     assert c.effective_task_provider(force=True) == "helium"
-    # When OpenAI key is absent, Auto falls back helium -> gemini
+    # When Codex is unavailable, Auto falls back antigravity_sub (helium) -> gemini_free (gemini)
     c.set_task_provider("")
-    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: None)
+    c._codex_signed_in = False
+    assert c.effective_agent_route(force=True) == "antigravity_sub"
     assert c.effective_task_provider(force=True) == "helium"
     c.planner = ""
+    assert c.effective_agent_route(force=True) == "gemini_free"
     assert c.effective_task_provider(force=True) == "gemini"
 
     # Native tray callbacks enqueue utils.gui._open_agent_bar / _open_commands_page / _open_key_phrases_page
@@ -982,20 +998,22 @@ def test_v01520_snapshot_batch_narration_uipi_notice_and_prepare_capture(rig, mo
     snap2 = c.snapshot()
     assert snap2["batchStep"] == 0 and snap2["batchTotal"] == 0 and snap2["elevatedNotice"] == ""
 
-    # prepare_capture() triggers task_desktop.prefetch_desktop() only when OpenAI autonomous tasks are active & idle
+    # prepare_capture() triggers task_desktop.prefetch_desktop() only when a full-desktop vision route is active & idle
     calls = []
-    monkeypatch.setattr(task_desktop, "prefetch_desktop", lambda active_target=None: calls.append(active_target) or True)
-    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: "sk-test-key")
+    monkeypatch.setattr(task_desktop, "prefetch_desktop", lambda active_target=None, **kw: calls.append(active_target) or True)
+    monkeypatch.setattr(credential_store, "has_agent_api_key", lambda rid: False)
     monkeypatch.setattr("utils.transcription_backend.get_session_openai_api_key", lambda: None)
 
     assert c.prepare_capture() is False  # assistant/tasks off
     c.assistant.enabled = True
     c.assistant.tasks = True
-    c.task_provider = "gemini"
     c.set_decision("synthetic-gemini", 1, False)
-    assert c.prepare_capture() is False  # non-OpenAI provider
+    c.set_task_provider("gemini")
+    assert c.prepare_capture() is False  # legacy window-only Decision 2 Gemini does not prefetch desktop
 
-    c.set_task_provider("openai")
+    c.codex_binary = "codex.exe"
+    c._codex_signed_in = True
+    c.set_task_provider("")
     assert c.prepare_capture() is True
     assert len(calls) == 1
 

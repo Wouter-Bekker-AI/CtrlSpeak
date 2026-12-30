@@ -371,7 +371,11 @@ def test_openai_responses_planner_schema_store_false_and_no_secret_leak(monkeypa
     from utils import credential_store, task_openai
 
     secret = "sk-synthetic-openai-test-key-01514"
-    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: secret)
+    # Dedicated Desktop Agent OpenAI key is strictly isolated from Dictation STT key.
+    monkeypatch.setattr(credential_store, "load_openai_api_key", lambda: "sk-stt-only-must-not-leak")
+    monkeypatch.setattr(credential_store, "load_agent_api_key", lambda rid: None)
+    assert task_openai.resolve_openai_key() == ""
+    monkeypatch.setattr(credential_store, "load_agent_api_key", lambda rid: secret if rid == "openai_paid" else None)
     assert task_openai.resolve_openai_key() == secret
     assert task_openai.normalize_model("gpt-6.2-sol") == "gpt-6.2-sol"
     assert task_openai.normalize_model("gpt-6.3-astra") == "gpt-6.3-astra"
@@ -2476,7 +2480,8 @@ def test_last_run_report_does_not_export_screen_content_or_mutable_history(monke
     cmd = live.cmd
     report = cmd.task_report()
     data = json.loads(report)
-    assert data["result"] == "reply" and data["engine"] == "openai" and data["mode"] == "ask"
+    assert data["result"] == "reply" and data["engine"] == "openai_paid" and data["mode"] == "ask"
+    assert data["failovers"] == 0 and data["fallbackReason"] == ""
     assert data["turns"] == data["observations"] == 1 and not data["actions"]
     for text in ["Personal file", "Private answer", "sensitive document", "Chrome", "synthetic-test"]:
         assert text not in report
@@ -2823,3 +2828,179 @@ def test_status_display_respects_gaps_and_negative_origins(point, expected):
         {"number": 3, "rect": [-1920, 0, 0, 1080]},
     ]})
     assert tasks._display_at(view, point) == expected
+
+
+def test_v0160_ranked_failover_cross_modality_reobserve_paid_lock_and_zero_duplicate_actions(monkeypatch, tmp_path):
+    from utils import agent_routing, config_paths, route_health, voice_commands as voice
+
+    def _build_routed_cmd(clock_ref):
+        host = SimpleNamespace(
+            settings=dict(config_paths.DEFAULT_SETTINGS),
+            client_enabled=True,
+            _transcription_state_lock=threading.RLock(),
+            is_transcription_busy=lambda: False,
+        )
+        c = voice.Commands(host, SimpleNamespace(foreground=lambda: TARGET), clock=lambda: clock_ref[0])
+        c.route_health = route_health.RouteHealthTracker(
+            ledger=route_health.SpendLedger(tmp_path / f"spend-{clock_ref[0]}.sqlite3"),
+            clock=lambda: clock_ref[0],
+        )
+        c.configure(True, True, True, "f8")
+        c.assistant.enabled = c.assistant.tasks = True
+        return c
+
+    # 1. Cross-modality failover: openai_sub (full_desktop=True) hits 429 rate_limited ->
+    #    puts openai_sub in temporary cooldown (NOT credit_exhausted!), fails over to antigravity_sub
+    #    (full_desktop=False), re-observes in window scope BEFORE calling fallback, completes cleanly!
+    now = [100.0]
+    c = _build_routed_cmd(now)
+    c.codex_binary = "codex.exe"
+    c._codex_signed_in = True
+    c.planner = "agy.exe"
+    c.agent_keys = {}
+    monkeypatch.setattr(voice.credential_store, "has_agent_api_key", lambda rid: False)
+
+    observed_scopes = []
+
+    def fake_observe(seq, target, goal, share_image, valid, *, ocr=False, full_desktop=False, zoom_box=None, **kw):
+        observed_scopes.append((seq, full_desktop))
+        if full_desktop:
+            return _desktop_view(seq, color="white", label="Visible result")
+        return screen(seq, "Visible result")
+
+    monkeypatch.setattr(desk, "observe", fake_observe)
+
+    called_routes = []
+
+    def fake_next_turn_for_route(commands, route_id, model, goal, history, view, valid, *, notes=()):
+        called_routes.append((route_id, view.scope))
+        if route_id == "openai_sub":
+            raise route_health.ProviderError("openai_sub", "rate_limited", "Busy", retry_after_s=45.0)
+        return answer('reply "Verified from Antigravity fallback"'), {"input_tokens": 0, "output_tokens": 0}
+
+    monkeypatch.setattr(task_model, "next_turn_for_route", fake_next_turn_for_route)
+    assert c.run_text("Explain what is on screen")
+    c.worker.join(10)
+    assert called_routes == [("openai_sub", "desktop"), ("antigravity_sub", "window")]
+    assert observed_scopes == [(1, True), (2, False)]  # Re-observed in window scope for antigravity_sub!
+    assert "Verified from Antigravity fallback" in c.task_detail
+    assert "Codex" in c.fallback_notice and "Antigravity" in c.fallback_notice
+    # openai_sub is in temporary cooldown, NOT credit_exhausted!
+    st_codex = c.route_health.effective_status("openai_sub", c.agent_routing["routes"]["openai_sub"])
+    assert st_codex["status"] == "cooldown" and st_codex["cooldownRemainingS"] == 45
+    trace_data = json.loads(c.task_report())
+    assert trace_data["engine"] == "antigravity_sub"
+    assert trace_data["failovers"] == 1 and trace_data["fallbackReason"] == "rate_limited"
+
+    # 2. Paid fallback lock: when allow_paid_fallback=False, failover MUST STOP instead of billing openai_paid;
+    #    when allow_paid_fallback=True, failover reaches openai_paid and meters tokens in SpendLedger!
+    now2 = [200.0]
+    c2 = _build_routed_cmd(now2)
+    c2.codex_binary = "codex.exe"
+    c2._codex_signed_in = True
+    c2.agent_keys = {"openai_paid": "sk-agent-paid"}
+    cfg2 = agent_routing.default_agent_routing()
+    cfg2["routes"]["openai_paid"]["paid_opt_in"] = True
+    cfg2["routes"]["openai_paid"]["enabled"] = True
+    cfg2["routes"]["openai_paid"]["allow_paid_fallback"] = False
+    c2.set_agent_routing(cfg2)
+
+    paid_calls = []
+
+    def fail_codex_then_paid(commands, route_id, model, goal, history, view, valid, *, notes=()):
+        paid_calls.append(route_id)
+        if route_id == "openai_sub":
+            raise route_health.ProviderError("openai_sub", "quota_exhausted", "Codex quota reached")
+        return answer('reply "Handled by OpenAI Paid"'), {"input_tokens": 200_000, "output_tokens": 10_000}
+
+    monkeypatch.setattr(task_model, "next_turn_for_route", fail_codex_then_paid)
+    assert c2.run_text("Explain this screen")
+    c2.worker.join(10)
+    assert paid_calls == ["openai_sub"]  # Blocked! Did NOT spill into openai_paid!
+    assert "quota" in c2.message.casefold()
+
+    # Now opt into allow_paid_fallback=True and reset codex quota so failover runs cleanly
+    c2.route_health.reset_cooldown("openai_sub")
+    cfg2["routes"]["openai_paid"]["allow_paid_fallback"] = True
+    c2.set_agent_routing(cfg2)
+    paid_calls.clear()
+    assert c2.run_text("Explain this screen")
+    c2.worker.join(10)
+    assert paid_calls == ["openai_sub", "openai_paid"]
+    assert "Handled by OpenAI Paid" in c2.task_detail
+    spend = c2.route_health.ledger.snapshot("openai_paid", c2.agent_routing["routes"]["openai_paid"])
+    assert spend["calls"] == 1 and spend["inputTokens"] == 200_000 and spend["outputTokens"] == 10_000
+    assert spend["billedSpendUsd"] > 0.0
+
+    # 3. STRICT ZERO-DUPLICATE-ACTION GUARD: once act() dispatches input, failure NEVER triggers failover!
+    now3 = [300.0]
+    c3 = _build_routed_cmd(now3)
+    c3.codex_binary = "codex.exe"
+    c3._codex_signed_in = True
+    c3.agent_keys = {"gemini_free": "AIza-free"}
+    monkeypatch.setattr(voice.credential_store, "has_agent_api_key", lambda rid: rid == "gemini_free")
+    dispatched_clicks = []
+    plan_routes = []
+    v_click = _desktop_view(1, color="white", label="Submit")
+    monkeypatch.setattr(v_click, "check_pixels", lambda *a, **kw: None)
+    monkeypatch.setattr(desk, "observe", lambda seq, *a, **kw: v_click)
+    monkeypatch.setattr(win, "point_on_monitor", lambda x, y: True)
+    monkeypatch.setattr(win, "window_at", lambda pt: (TARGET.hwnd, TARGET.pid, TARGET.app, "Chrome"))
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (32, 32), "white"))
+
+    def click_then_crash(pt, valid, arrived, g):
+        arrived(pt)
+        dispatched_clicks.append(pt)
+        raise Unavailable("Click delivery uncertain after press.")
+
+    monkeypatch.setattr(win, "click_point", click_then_crash)
+
+    def plan_click(commands, route_id, model, goal, history, view, valid, *, notes=()):
+        plan_routes.append(route_id)
+        return answer("click 200 200"), {"input_tokens": 0, "output_tokens": 0}
+
+    monkeypatch.setattr(task_model, "next_turn_for_route", plan_click)
+    assert c3.run_text("Click the target button")
+    c3.worker.join(10)
+    assert len(dispatched_clicks) == 1          # Strictly ONE click, NEVER duplicated!
+    assert plan_routes == ["openai_sub"]        # Never failed over to gemini_free after dispatch!
+
+    # 4. Ask-only and Guide-only stay strictly read-only across automatic failover!
+    now4 = [400.0]
+    c4 = _build_routed_cmd(now4)
+    c4.codex_binary = "codex.exe"
+    c4._codex_signed_in = True
+    c4.agent_keys = {"gemini_free": "AIza-free"}
+    ask_routes = []
+
+    def ask_failover(commands, route_id, model, goal, history, view, valid, *, notes=()):
+        ask_routes.append(route_id)
+        if route_id == "openai_sub":
+            raise route_health.ProviderError("openai_sub", "rate_limited", "Busy", retry_after_s=30.0)
+        return answer('reply "Read-only explanation from Gemini Free"'), {"input_tokens": 0, "output_tokens": 0}
+
+    monkeypatch.setattr(task_model, "next_turn_for_route", ask_failover)
+    assert c4.set_ask_only(True) is True
+    assert c4.run_text("What is on my screen?")
+    c4.worker.join(10)
+    assert ask_routes == ["openai_sub", "gemini_free"]
+    assert "Read-only explanation from Gemini Free" in c4.task_detail
+    assert c4.ask_only is True
+
+    # Guide-only failover updates guide.provider cleanly and emits zero clicks
+    c4.set_ask_only(False)
+    c4.route_health.reset_cooldown("openai_sub")
+    guide_routes = []
+
+    def guide_failover(commands, route_id, model, goal, history, view, valid, *, notes=()):
+        guide_routes.append(route_id)
+        if route_id == "openai_sub":
+            raise route_health.ProviderError("openai_sub", "rate_limited", "Busy", retry_after_s=30.0)
+        return answer('reply "Click the File menu first."'), {"input_tokens": 0, "output_tokens": 0}
+
+    monkeypatch.setattr(task_model, "next_turn_for_route", guide_failover)
+    assert c4.run_text("Guide me through saving this file")
+    c4.worker.join(10)
+    assert guide_routes == ["openai_sub", "gemini_free"]
+    assert c4.guide is not None and c4.guide.provider == "gemini"
+    assert "File menu" in c4.guide.text

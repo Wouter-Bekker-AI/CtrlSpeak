@@ -382,3 +382,267 @@ def test_key_phrases_page_renders_9_presets_editor_shortcut_recorder_and_dry_run
         app.processEvents()
         bridge.close()
         qInstallMessageHandler(previous)
+
+
+def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldown_and_task_activity():
+    from PySide6.QtCore import Slot
+
+    QQuickStyle.setStyle("Basic")
+    app = QApplication.instance() or QApplication(["agent-routing-qml-test"])
+    app.setQuitOnLastWindowClosed(False)
+
+    calls = []
+
+    class RoutingSpyBridge(AuroraBridge):
+        @Slot(str, str)
+        def setAgentRoutingMode(self, mode, pinned_route):
+            calls.append(("mode", mode, pinned_route))
+
+        @Slot(str, int)
+        def moveAgentRoute(self, route_id, direction):
+            calls.append(("move", route_id, direction))
+
+        @Slot(str, bool)
+        def setAgentRouteEnabled(self, route_id, enabled):
+            calls.append(("enable", route_id, enabled))
+
+        @Slot(str, str)
+        def setAgentRouteModel(self, route_id, model_id):
+            calls.append(("model", route_id, model_id))
+
+        @Slot(str, bool, bool)
+        def setAgentPaidPolicy(self, route_id, paid_opt_in, allow_paid_fallback):
+            calls.append(("paid_policy", route_id, paid_opt_in, allow_paid_fallback))
+
+        @Slot(str, float, str, float)
+        def setAgentRouteBudget(self, route_id, promo_usd, promo_expiry, spending_limit_usd):
+            calls.append(("budget", route_id, round(promo_usd, 2), promo_expiry, round(spending_limit_usd, 2)))
+
+        @Slot(str)
+        def resetAgentRouteSpend(self, route_id):
+            calls.append(("reset_spend", route_id))
+
+        @Slot(str)
+        def resetAgentRouteCooldown(self, route_id):
+            calls.append(("reset_cooldown", route_id))
+
+        @Slot(str, str, result=bool)
+        def saveAgentRouteKey(self, route_id, key):
+            calls.append(("save_key", route_id, bool(key)))
+            return True
+
+        @Slot(str)
+        def clearAgentRouteKey(self, route_id):
+            calls.append(("clear_key", route_id))
+
+        @Slot()
+        def copySttOpenAIKeyToAgent(self):
+            calls.append(("copy_stt_key",))
+
+        @Slot(str)
+        def importLegacyGeminiKeyToAgent(self, route_id):
+            calls.append(("import_legacy_gemini", route_id))
+
+        @Slot()
+        def refreshAgentRoutes(self):
+            calls.append(("refresh",))
+
+        @Slot()
+        def dismissAgentFallbackNotice(self):
+            calls.append(("dismiss_fallback",))
+
+    bridge = RoutingSpyBridge(offline=True, start_timer=False)
+    sample_routing = {
+        "mode": "auto",
+        "pinnedRoute": "",
+        "activeRoute": "antigravity_sub",
+        "activeRouteLabel": "Antigravity Sub",
+        "activeModel": "gemini-helium-high",
+        "activeModelLabel": "Helium High",
+        "fallbackNotice": "OpenAI Subscription rate-limited (42s cooldown) — automatically switched to Antigravity Subscription.",
+        "lastFailoverReason": "rate_limited",
+        "sttHasOpenAIKey": True,
+        "hasLegacyDecisionKey": True,
+        "routes": [
+            {
+                "id": "openai_sub", "rank": 1, "label": "OpenAI Subscription (Codex CLI)", "shortLabel": "Codex",
+                "tier": "subscription", "tierBadge": "SUBSCRIPTION", "enabled": True, "paid": False,
+                "paidOptIn": False, "allowPaidFallback": False, "model": "gpt-6.1-terra",
+                "models": [{"id": "gpt-6.1-terra", "label": "gpt-6.1-terra"}, {"id": "gpt-6.2-sol", "label": "gpt-6.2-sol"}],
+                "capabilities": "Dual-monitor vision, batching & annotations",
+                "authKind": "cli", "hasCredential": True, "authDetail": "Logged in using ChatGPT",
+                "quotaRemainingPct": -1, "quotaResetIso": "",
+                "status": "rate_limited", "statusLabel": "Rate limited", "cooldownRemainingS": 42, "lastError": "",
+                "promoCreditUsd": 0.0, "promoExpiry": "", "promoRemainingUsd": 0.0, "spendingLimitUsd": 0.0,
+                "estimatedSpendUsd": 0.0, "billedSpendUsd": 0.0, "promoUsedUsd": 0.0, "calls": 0, "inputTokens": 0, "outputTokens": 0,
+            },
+            {
+                "id": "antigravity_sub", "rank": 2, "label": "Antigravity Subscription (agy CLI)", "shortLabel": "Antigravity",
+                "tier": "subscription", "tierBadge": "SUBSCRIPTION", "enabled": True, "paid": False,
+                "paidOptIn": False, "allowPaidFallback": False, "model": "gemini-helium-high",
+                "models": [{"id": "gemini-helium-high", "label": "Helium High"}, {"id": "gemini-helium-medium", "label": "Helium Medium"}],
+                "capabilities": "Text, UI controls & local OCR",
+                "authKind": "cli", "hasCredential": True, "authDetail": "Signed in via Antigravity CLI",
+                "quotaRemainingPct": 71, "quotaResetIso": "2026-12-30T22:20Z",
+                "status": "ready", "statusLabel": "Ready", "cooldownRemainingS": 0, "lastError": "",
+                "promoCreditUsd": 0.0, "promoExpiry": "", "promoRemainingUsd": 0.0, "spendingLimitUsd": 0.0,
+                "estimatedSpendUsd": 0.0, "billedSpendUsd": 0.0, "promoUsedUsd": 0.0, "calls": 0, "inputTokens": 0, "outputTokens": 0,
+            },
+            {
+                "id": "gemini_free", "rank": 3, "label": "Gemini Free API", "shortLabel": "Gemini Free",
+                "tier": "free_api", "tierBadge": "FREE API", "enabled": True, "paid": False,
+                "paidOptIn": False, "allowPaidFallback": False, "model": "gemini-3.5-flash-lite",
+                "models": [{"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite"}],
+                "capabilities": "Vision, batching & annotations · Free-tier key",
+                "authKind": "api_key", "hasCredential": False, "authDetail": "Separate from Paid Gemini key",
+                "quotaRemainingPct": -1, "quotaResetIso": "",
+                "status": "unavailable", "statusLabel": "Key needed", "cooldownRemainingS": 0, "lastError": "",
+                "promoCreditUsd": 0.0, "promoExpiry": "", "promoRemainingUsd": 0.0, "spendingLimitUsd": 0.0,
+                "estimatedSpendUsd": 0.0, "billedSpendUsd": 0.0, "promoUsedUsd": 0.0, "calls": 0, "inputTokens": 0, "outputTokens": 0,
+            },
+            {
+                "id": "gemini_paid", "rank": 4, "label": "Gemini Paid API", "shortLabel": "Gemini Paid",
+                "tier": "paid_api", "tierBadge": "PAID · OPT-IN", "enabled": False, "paid": True,
+                "paidOptIn": False, "allowPaidFallback": False, "model": "gemini-helium",
+                "models": [{"id": "gemini-helium", "label": "Gemini Helium"}],
+                "capabilities": "Vision, batching & annotations · Paid project key",
+                "authKind": "api_key", "hasCredential": False, "authDetail": "Separate from Free Gemini key",
+                "quotaRemainingPct": -1, "quotaResetIso": "",
+                "status": "disabled", "statusLabel": "Opt-in required", "cooldownRemainingS": 0, "lastError": "",
+                "promoCreditUsd": 10.0, "promoExpiry": "2027-03-31", "promoRemainingUsd": 8.5, "spendingLimitUsd": 5.0,
+                "estimatedSpendUsd": 1.5, "billedSpendUsd": 0.0, "promoUsedUsd": 1.5, "calls": 4, "inputTokens": 12000, "outputTokens": 900,
+            },
+            {
+                "id": "openai_paid", "rank": 5, "label": "OpenAI Paid API", "shortLabel": "OpenAI Paid",
+                "tier": "paid_api", "tierBadge": "PAID · OPT-IN", "enabled": False, "paid": True,
+                "paidOptIn": True, "allowPaidFallback": False, "model": "gpt-6.1-terra",
+                "models": [{"id": "gpt-6.1-terra", "label": "gpt-6.1-terra"}, {"id": "gpt-6.2-sol", "label": "gpt-6.2-sol"}],
+                "capabilities": "Dual-monitor vision · Dedicated Agent key",
+                "authKind": "api_key", "hasCredential": False, "authDetail": "Separate from Dictation STT key",
+                "quotaRemainingPct": -1, "quotaResetIso": "",
+                "status": "disabled", "statusLabel": "Disabled", "cooldownRemainingS": 0, "lastError": "",
+                "promoCreditUsd": 0.0, "promoExpiry": "", "promoRemainingUsd": 0.0, "spendingLimitUsd": 5.0,
+                "estimatedSpendUsd": 1.25, "billedSpendUsd": 1.25, "promoUsedUsd": 0.0, "calls": 3, "inputTokens": 8000, "outputTokens": 500,
+            },
+        ],
+    }
+    bridge._publish(
+        commandsSupported=True,
+        clientEnabled=True,
+        agentRouting=sample_routing,
+        commands={
+            "enabled": True,
+            "assistant": True,
+            "tasks": True,
+            "busy": False,
+            "phase": "idle",
+            "title": "Ready",
+            "message": "",
+            "key": "f8",
+            "helium": True,
+            "vision": False,
+            "ai": {"connected": False, "cap": 1, "share": False},
+            "agentRouteId": "antigravity_sub",
+            "agentRouteLabel": "Antigravity Sub",
+            "agentModelLabel": "Helium High",
+            "fallbackNotice": sample_routing["fallbackNotice"],
+            "lastRun": {
+                "version": 1,
+                "mode": "run",
+                "engine": "antigravity_sub",
+                "result": "done",
+                "totalMs": 2400,
+                "planMs": 1500,
+                "observeMs": 320,
+                "reviewMs": 0,
+                "turns": 2,
+                "observations": 2,
+                "batches": 1,
+                "replans": 0,
+                "failovers": 1,
+                "fallbackReason": "rate_limited",
+                "actions": ["click", "type"],
+            },
+            "history": [],
+        },
+    )
+    errors = []
+    previous = qInstallMessageHandler(
+        lambda _kind, _context, message: errors.append(str(message))
+        if (".qml:" in str(message) or "Binding loop" in str(message)) else None
+    )
+    engine = QQmlApplicationEngine()
+    engine.setInitialProperties({"backend": bridge})
+    try:
+        engine.load(QUrl.fromLocalFile(str(ROOT / "ui/aurora/Main.qml")))
+        assert engine.rootObjects(), errors
+        window = engine.rootObjects()[0]
+        window.resize(1280, 820)
+        window.setProperty("currentPage", "Commands")
+        QTest.qWait(100)
+
+        commands_view = window.findChild(QQuickItem, "commandsView")
+        assert visual_child(window.contentItem(), "agentTab2").property("text") == "AI Providers"
+        assert window.findChild(QQuickItem, "commandsFallbackBadge").isVisible()
+        # Regression check: empty activeRoute with "No engine ready" label must never produce "No engine ready is ready".
+        bridge._publish(agentRouting={**sample_routing, "activeRoute": "", "activeRouteLabel": "No engine ready"},
+                        commands={**bridge.state["commands"], "assistant": False, "tasks": False, "helium": False,
+                                  "agentRouteId": "", "agentRouteLabel": "No engine ready"})
+        QTest.qWait(30)
+        assert "is ready" not in visual_child(window.contentItem(), "openaiKeyStatusBadge").property("text").lower()
+        bridge._publish(agentRouting=sample_routing,
+                        commands={**bridge.state["commands"], "assistant": True, "tasks": True, "helium": True,
+                                  "agentRouteId": "antigravity_sub", "agentRouteLabel": "Antigravity Sub"})
+        QTest.qWait(30)
+
+        # Open AI Routing tab (section 2) and verify all 5 ranked route cards + legacy GooglePanel coexist cleanly.
+        commands_view.setProperty("section", 2)
+        QTest.qWait(120)
+        root_item = window.contentItem()
+        assert visual_child(root_item, "agentRoutingPanel") is not None
+        assert visual_child(root_item, "agentRoutingSummaryCard") is not None
+        assert visual_child(root_item, "agentRoutingFallbackBanner").isVisible()
+        for rid in ("openai_sub", "antigravity_sub", "gemini_free", "gemini_paid", "openai_paid"):
+            assert visual_child(root_item, f"agentRouteCard-{rid}") is not None, f"Missing card {rid}"
+
+        # Legacy GooglePanel controls remain visible in section 2 for verify_google_windows.py compatibility.
+        assert window.findChild(QQuickItem, "setupGoogle") is not None
+        assert window.findChild(QQuickItem, "enableHelium") is not None
+
+        # Paid route without paidOptIn (gemini_paid) keeps enable switch disabled; opted-in openai_paid allows toggle.
+        assert not visual_child(root_item, "enableRoute-gemini_paid").isEnabled()
+        assert visual_child(root_item, "enableRoute-openai_paid").isEnabled()
+        assert visual_child(root_item, "copySttKeyToAgentButton").isVisible()
+        assert visual_child(root_item, "importLegacyGemini-gemini_free").isVisible()
+
+        # Exercise key UI actions -> verify exact bridge slot calls.
+        assert QMetaObject.invokeMethod(visual_child(root_item, "dismissAgentFallbackButton"), "click")
+        assert QMetaObject.invokeMethod(visual_child(root_item, "resetCooldown-openai_sub"), "click")
+        assert QMetaObject.invokeMethod(visual_child(root_item, "moveRouteDown-openai_sub"), "click")
+        assert QMetaObject.invokeMethod(visual_child(root_item, "paidOptIn-gemini_paid"), "click")
+        assert QMetaObject.invokeMethod(visual_child(root_item, "saveBudget-gemini_paid"), "click")
+        assert QMetaObject.invokeMethod(visual_child(root_item, "copySttKeyToAgentButton"), "click")
+        QTest.qWait(40)
+        assert ("dismiss_fallback",) in calls
+        assert ("reset_cooldown", "openai_sub") in calls
+        assert ("move", "openai_sub", 1) in calls
+        assert ("paid_policy", "gemini_paid", True, False) in calls
+        assert ("budget", "gemini_paid", 10.0, "2027-03-31", 5.0) in calls
+        assert ("copy_stt_key",) in calls
+
+        # Switch to Activity tab (section 3) -> verify new route engine label & failover notice.
+        commands_view.setProperty("section", 3)
+        QTest.qWait(80)
+        assert "Antigravity Sub" in visual_child(root_item, "lastRunSummary").property("text")
+        notices_text = visual_child(root_item, "lastRunNotices").property("text")
+        assert "1 failover" in notices_text and "rate_limited" in notices_text
+
+        assert (ROOT / "ui/aurora/AgentRoutingPanel.qml").is_file()
+        assert not errors, errors
+        window.hide()
+    finally:
+        engine.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+        bridge.close()
+        qInstallMessageHandler(previous)

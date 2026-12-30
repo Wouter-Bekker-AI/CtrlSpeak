@@ -106,7 +106,9 @@ ports the number selection and layout from app/controls/numbers.js and scroll ve
 from app/controls/outcome.js, and adapts pre-batch action validation, lively-surface pixel
 guarding, and non-covering callout placement/contrast halos from app/commands.js,
 app/controls/guard.js, app/label.js, and app/label.css to Python and Qt.
-OpenSky’s app/coach.js informed the design of the independently implemented user-paced guide.
+OpenSky’s app/coach.js informed the design of the independently implemented user-paced guide,
+and app/codex.js and app/providers.js informed CtrlSpeak’s read-only Codex CLI adapter and
+API-key prefix validation.
 
 MIT License
 

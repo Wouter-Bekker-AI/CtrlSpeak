@@ -41,7 +41,7 @@ Dictation stays the default. Each stage has its own test boundary. No update may
 | 0.15.34 | Verify the window that received the action | The assistant checks the target window before reporting progress and can confirm a late result locally. |
 | 0.15.35 | Keep multi-step input in the intended field | The assistant checks which editor owns the keyboard before typing and pressing Enter, even when two controls share one window. |
 | 0.15.36 | Follow the assistant while it works | Watch the Agent Bar move through Look, Plan, Act and Check. Pause an autonomous task and give a correction without losing the conversation. |
-| 0.16.0 | Optional conversational voice | Benchmark interruption, data sharing, latency and cost. |
+| 0.16.0 | 5-Provider Desktop Agent Routing, Ranked Failover & Billing Protection | Independent selectable routes (`openai_sub` read-only Codex CLI, `antigravity_sub` selectable models + quota tracking, `gemini_free`, `gemini_paid`, `openai_paid`), pre-dispatch zero-duplicate-action failover, isolated Free/Paid/STT credentials, paid-off-by-default opt-in guards, promo credit & spending-cap ledger, transient rate-limit vs credit-exhaustion detection, and the Aurora Glass `AI Providers` panel + Agent Bar quick-switcher. |
 | 0.17.0 | Reliable voice assistance and recovery | Review each permission, platform and recovery path independently. |
 
 ## Next proposed updates

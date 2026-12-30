@@ -17,6 +17,11 @@ import threading
 from urllib.parse import urlsplit
 
 from utils.version import APP_VERSION
+from utils.agent_routing import (
+    default_agent_routing,
+    is_valid_agent_routing_setting,
+    normalize_agent_routing,
+)
 from utils.languages import is_valid_allowed_output_languages_setting
 from utils.key_phrases import (
     SUPPORTED_FEEDBACK_MODES,
@@ -72,6 +77,7 @@ DEFAULT_SETTINGS: Dict[str, object] = {
     "task_provider": "",
     "task_pace": "balanced",
     "task_model": "gpt-6.1-terra",
+    "agent_routing": default_agent_routing(),
     "agent_bar_hotkey": "ctrl+space",
     "assistant_auto_enable": True,
     "assistant_voice_followups": False,
@@ -151,6 +157,7 @@ _SETTING_VALIDATORS: Dict[str, Callable[[object], bool]] = {
     "task_pace": lambda value: value in SUPPORTED_TASK_PACES,
     "task_provider": lambda value: value in SUPPORTED_TASK_PROVIDERS,
     "task_model": lambda value: value in SUPPORTED_TASK_MODELS,
+    "agent_routing": is_valid_agent_routing_setting,
     "agent_bar_hotkey": lambda value: value in SUPPORTED_AGENT_BAR_HOTKEYS,
     "assistant_auto_enable": lambda value: isinstance(value, bool),
     "assistant_voice_followups": lambda value: isinstance(value, bool),
@@ -307,6 +314,10 @@ def _salvage_settings(loaded: Dict[str, object]) -> tuple[Dict[str, object], lis
             valid = False
         if valid:
             salvaged[key] = deepcopy(value)
+        elif key == "agent_routing" and isinstance(value, dict):
+            # Salvage valid per-route preferences cleanly on upgrade/partial edits.
+            salvaged[key] = normalize_agent_routing(value)
+            invalid_fields.append(key)
         else:
             invalid_fields.append(key)
 

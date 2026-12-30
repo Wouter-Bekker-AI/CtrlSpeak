@@ -22,6 +22,7 @@
     <category>Accessibility</category>
   </categories>
   <releases>
+    <release version="0.16.0" date="2026-12-30"><description><p>Overhaul Desktop Agent AI routing with 5 independent selectable providers (OpenAI Subscription via read-only no-tools Codex CLI, Antigravity Subscription CLI with selectable models and quota monitoring, Gemini Free API, Gemini Paid API, and OpenAI Paid API), ranked automatic failover with strict pre-dispatch zero-duplicate-action guarantees, isolated per-route credentials separate from Dictation STT, billing protection with paid routes disabled by default, promotional credit and spending-cap tracking, transient 429 rate-limit cooldown vs true credit-exhaustion detection, and the new Aurora Glass AI Providers panel and Agent Bar quick-switcher.</p></description></release>
     <release version="0.15.36" date="2026-12-29"><description><p>Watch the Agent Bar move through Look, Plan, Act and Check. Pause an autonomous task and give a correction without losing the conversation.</p></description></release>
     <release version="0.15.35" date="2026-12-29"><description><p>The assistant checks which editor owns the keyboard before typing and pressing Enter, even when two controls share one window.</p></description></release>
     <release version="0.15.34" date="2026-12-29"><description><p>The assistant checks the target window before reporting progress and can confirm a late result locally.</p></description></release>

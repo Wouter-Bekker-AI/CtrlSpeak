@@ -1109,3 +1109,100 @@ def test_monitor_projection_never_reassigns_an_unplugged_monitor_or_dead_zone(qt
     assert not project_annotations_to_screens([mark], screens, physical_monitors=physical)
     arrow = dict(kind="arrow", targetRect=[2600, 45, 52, 28], end=[2559, 56], start=[2580, 44])
     assert not project_annotations_to_screens([arrow], screens, physical_monitors=physical)
+
+
+def test_agent_bar_routing_quick_switcher_and_fallback_chip(qt_app):
+    from PySide6.QtCore import QMetaObject, qInstallMessageHandler
+
+    routes = [
+        {"id": "openai_sub", "shortLabel": "Codex", "enabled": True, "paid": False, "paidOptIn": False, "status": "ready"},
+        {"id": "antigravity_sub", "shortLabel": "Antigravity", "enabled": True, "paid": False, "paidOptIn": False, "status": "ready"},
+        {"id": "gemini_free", "shortLabel": "Gemini Free", "enabled": True, "paid": False, "paidOptIn": False, "status": "rate_limited"},
+        {"id": "gemini_paid", "shortLabel": "Gemini Paid", "enabled": False, "paid": True, "paidOptIn": False, "status": "disabled"},
+        {"id": "openai_paid", "shortLabel": "OpenAI Paid", "enabled": False, "paid": True, "paidOptIn": False, "status": "disabled"},
+    ]
+    fixture = dict(
+        number=60, assistant=True, enabled=True, key="f8", rect=None, visible=False,
+        phase="idle", title="Ready", message="", steps=[], seconds=0,
+        taskProvider="", taskModel="gpt-6.1-terra",
+        taskModels=["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
+        openaiTasksReady=False, tasks=True, runningTask=False, step=0, maxSteps=24,
+        handsFree=False, numbers=[], choices=[], annotations=[],
+        agentRouteId="openai_sub", agentRouteLabel="Codex", agentModelLabel="gpt-6.1-terra",
+        agentRoutingMode="auto", agentRoutes=routes,
+        fallbackNotice="Codex rate-limited — switched to Antigravity for this turn.",
+    )
+    events = []
+
+    def select_route(route_id):
+        events.append(("route", route_id))
+        fixture["agentRoutingMode"] = "pinned" if route_id else "auto"
+        if route_id:
+            fixture["agentRouteId"] = route_id
+
+    def dismiss_fallback():
+        events.append(("dismiss_fallback",))
+        fixture["fallbackNotice"] = ""
+
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture), approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None,
+        select_agent_route=select_route, dismiss_fallback_notice=dismiss_fallback,
+        key="f8", task_detail="", heard="",
+    )
+    qml_errors = []
+    prev_handler = qInstallMessageHandler(
+        lambda _kind, _ctx, msg: qml_errors.append(str(msg))
+        if (".qml:" in str(msg) or "Binding loop" in str(msg)) else None
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(50)
+        dock_root = panel.dock.rootObject()
+        assert dock_root.property("activeEngineLabel") == "Codex · gpt-6.1-terra"
+
+        # Fallback chip visible and dismissible.
+        fb_card = dock_root.findChild(QQuickItem, "dockFallbackNoticeCard")
+        fb_text = dock_root.findChild(QQuickItem, "dockFallbackNoticeText")
+        fb_dismiss = dock_root.findChild(QQuickItem, "dockDismissFallbackButton")
+        assert fb_card is not None and fb_card.isVisible()
+        assert "Antigravity" in fb_text.property("text")
+        assert QMetaObject.invokeMethod(fb_dismiss, "click")
+        QTest.qWait(40)
+        assert ("dismiss_fallback",) in events
+        assert not fb_card.isVisible()
+
+        # Quick switcher popover lists Auto (Ranked) + 5 routes; paid un-opted routes are disabled.
+        def _visual_child(item, target_name):
+            if item.objectName() == target_name:
+                return item
+            for child in item.childItems():
+                found = _visual_child(child, target_name)
+                if found is not None:
+                    return found
+            return None
+
+        dock_root.setProperty("pickerOpen", True)
+        QTest.qWait(50)
+        auto_opt = _visual_child(dock_root, "dockRouteOption-auto")
+        agy_opt = _visual_child(dock_root, "dockRouteOption-antigravity_sub")
+        paid_opt = _visual_child(dock_root, "dockRouteOption-openai_paid")
+        assert auto_opt is not None and auto_opt.isVisible()
+        assert agy_opt is not None and agy_opt.isEnabled()
+        assert paid_opt is not None and not paid_opt.isEnabled()
+
+        assert QMetaObject.invokeMethod(agy_opt, "click")
+        QTest.qWait(40)
+        assert ("route", "antigravity_sub") in events
+        dock_root.setProperty("pickerOpen", True)
+        QTest.qWait(30)
+        assert QMetaObject.invokeMethod(auto_opt, "click")
+        QTest.qWait(40)
+        assert ("route", "") in events
+        assert not qml_errors, qml_errors
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+        qInstallMessageHandler(prev_handler)

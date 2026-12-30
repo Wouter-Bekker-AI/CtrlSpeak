@@ -12,6 +12,16 @@ ScrollView {
     required property var backend
     readonly property var s: backend ? backend.state : ({})
     readonly property var c: s.commands || ({})
+    readonly property var routing: (s && s.agentRouting && typeof s.agentRouting === "object") ? s.agentRouting : ({})
+    readonly property string activeRouteId: String(c.agentRouteId || routing.activeRoute || "")
+    readonly property string activeRouteSummary: {
+        if (!activeRouteId) return ""
+        var rLabel = String(c.agentRouteLabel || routing.activeRouteLabel || "")
+        var mLabel = String(c.agentModelLabel || routing.activeModelLabel || routing.activeModel || "")
+        if (!rLabel) return ""
+        return mLabel ? (rLabel + " · " + mLabel) : rLabel
+    }
+    readonly property string fallbackNotice: String(c.fallbackNotice || routing.fallbackNotice || "").trim()
     readonly property bool assistant: !!c.assistant
     readonly property bool askOnly: !!c.askOnly
     onAskOnlyChanged: if (!askOnly && request) request.clear()
@@ -75,20 +85,22 @@ ScrollView {
         if (!s.commandsSupported) return "Desktop control requires Windows"
         if (!s.clientEnabled) return "Start the client in System"
         if (restoring && !canArmTasks) return "Checking your Helium sign-in…"
-        if (c.tasks && engineReady) return engineName + "  ·  Autonomous tasks on"
+        var hasReadyRoute = activeRouteId.length > 0 && activeRouteSummary.length > 0
+        var label = hasReadyRoute ? activeRouteSummary : engineName
+        if (c.tasks && (engineReady || hasReadyRoute)) return label + "  ·  Autonomous tasks on"
         if (assistant) return "Local controls  ·  Hold " + (c.key || "f8").toUpperCase() + " to speak"
-        if (engineReady) return engineName + " is ready"
+        if (engineReady || hasReadyRoute) return label + " is ready"
         return "Local commands available"
     }
     readonly property string scopeDescription: {
         if (!s.commandsSupported) return "You can still create workflows and practice commands below."
         if (!s.clientEnabled) return "Start the desktop client to use screen controls and voice commands."
         if (restoring && !canArmTasks) return "Checking Helium. Commands are available while you wait."
-        if (!engineReady) {
+        if (!engineReady && !activeRouteId) {
             if (selectedProvider === "helium") return s.heliumSaved
-                    ? "Start assistant to reconnect your saved Helium account." : "Sign in and enable Helium under Google AI."
-            if (selectedProvider === "gemini") return "Start assistant and activate your Gemini key under Google AI."
-            return configuredProvider === "" ? "Add an OpenAI key or set up Helium or Gemini under Google AI." : "Add your OpenAI key in System to enable this engine."
+                    ? "Start assistant to reconnect your saved Helium account." : "Sign in and enable Helium under AI Providers."
+            if (selectedProvider === "gemini") return "Start assistant and activate your Gemini key under AI Providers."
+            return configuredProvider === "" ? "Sign in to Codex or Antigravity, or configure an API key under AI Providers." : "Configure your OpenAI key under AI Providers to enable this engine."
         }
         if (selectedProvider === "openai") return "Vision tasks share all screens with OpenAI. API charges may apply."
         if (selectedProvider === "helium") return "Helium uses your Antigravity quota and receives text and control labels only."
@@ -245,7 +257,7 @@ ScrollView {
             entries: [
                 {label: "Controls", icon: "agent-controls"},
                 {label: "Workflows", icon: "agent-flow"},
-                {label: "Google AI", icon: "agent-ai"},
+                {label: "AI Providers", icon: "agent-ai"},
                 {label: "Activity", icon: "agent-activity"}
             ]
             current: page.section
@@ -469,6 +481,41 @@ ScrollView {
                     visible: !!page.s.commandError; text: page.s.commandError || ""
                     color: Theme.error; font.pixelSize: 12
                 }
+                Rectangle {
+                    objectName: "commandsFallbackBadge"
+                    visible: page.fallbackNotice.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: Math.ceil(cmdFallbackRow.implicitHeight) + 12
+                    radius: 11
+                    color: "#FFF6E5"
+                    border.width: 1
+                    border.color: "#E8BA6B"
+                    RowLayout {
+                        id: cmdFallbackRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 8
+                        spacing: 8
+                        Label {
+                            text: "FAILOVER"
+                            font.pixelSize: 10; font.bold: true; color: "#8A4F04"
+                        }
+                        Label {
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            wrapMode: Text.Wrap; textFormat: Text.PlainText
+                            font.pixelSize: 12; color: "#6B3C04"
+                            text: page.fallbackNotice
+                        }
+                        GlassButton {
+                            text: "AI Providers"
+                            implicitHeight: 26
+                            leftPadding: 8; rightPadding: 8; topPadding: 2; bottomPadding: 2
+                            onClicked: page.section = 2
+                        }
+                    }
+                }
             }
         }
 
@@ -539,10 +586,10 @@ ScrollView {
                         visible: page.s.commandsSupported === true && (!page.s.clientEnabled || !page.canArmTasks)
                         enabled: !page.c.busy
                         text: !page.s.clientEnabled ? "Open System" : page.selectedProvider === "openai"
-                                ? "Set up OpenAI" : "Open Google AI"
+                                ? "Set up AI Providers" : "Open AI Providers"
                         implicitHeight: 32
                         onClicked: {
-                            if (!page.s.clientEnabled || page.selectedProvider === "openai")
+                            if (!page.s.clientEnabled)
                                 page.backend.action("openSystem")
                             else page.section = 2
                         }
@@ -854,8 +901,20 @@ ScrollView {
             }
         }
 
-        GooglePanel {
-            Layout.fillWidth: true; visible: page.section === 2; backend: page.backend
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: page.section === 2
+            spacing: 14
+
+            AgentRoutingPanel {
+                Layout.fillWidth: true
+                backend: page.backend
+            }
+
+            GooglePanel {
+                Layout.fillWidth: true
+                backend: page.backend
+            }
         }
 
         WorkflowEditor {

@@ -1,8 +1,9 @@
 """OpenAI Responses API vision planner for CtrlSpeak desktop tasks.
 
-Uses the user's existing Windows Credential Manager OpenAI key
-(``CtrlSpeak/OpenAI/APIKey``) with ``store: false`` and strict JSON schema
-output. Never reads credentials from environment variables or logs secrets.
+Uses the dedicated Windows Credential Manager Desktop Agent OpenAI key
+(``CtrlSpeak/Agent/OpenAIPaid/APIKey``) with ``store: false`` and strict JSON
+schema output. Never silently reads the Dictation/STT key, environment
+variables, or logs secrets.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import time
 
 from utils import credential_store
 from utils.command_intents import Unavailable
+from utils.route_health import ProviderError, classify_openai_error
 
 OPENAI_HOST = "api.openai.com"
 OPENAI_RESPONSES_PATH = "/v1/responses"
@@ -23,6 +25,8 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-6.1-terra",
     "gpt-6.2-sol",
     "gpt-6.3-astra",
+    "gpt-5.4",
+    "gpt-5.4-mini",
 )
 PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v6"
 _TRANSIENT_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
@@ -47,7 +51,7 @@ class _KeepAlivePool:
                     pass
                 self._conn = None
 
-    def post(self, key: str, payload: bytes, *, timeout: float = 35.0) -> tuple[int, bytes]:
+    def post(self, key: str, payload: bytes, *, timeout: float = 35.0) -> tuple[int, bytes, dict[str, str]]:
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {key}",
@@ -66,11 +70,12 @@ class _KeepAlivePool:
                     self._conn.request("POST", OPENAI_RESPONSES_PATH, body=payload, headers=headers)
                     reply = self._conn.getresponse()
                     status = reply.status
+                    resp_headers = {k.lower(): v for k, v in reply.getheaders()}
                     raw = reply.read(262_145)
                     if reply.will_close:
                         self._conn.close()
                         self._conn = None
-                    return status, raw
+                    return status, raw, resp_headers
                 except (OSError, http.client.HTTPException):
                     try:
                         if self._conn is not None:
@@ -306,23 +311,21 @@ RESPONSE_SCHEMA = {
 
 
 def resolve_openai_key(commands=None) -> str:
-    """Return the user's configured OpenAI API key without touching env vars."""
+    """Return ONLY the dedicated Desktop Agent OpenAI Paid API key (never reads STT key or env vars)."""
     explicit = getattr(commands, "openai_key", None)
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
+    explicit_map = getattr(commands, "agent_keys", None)
+    if isinstance(explicit_map, dict):
+        val = explicit_map.get("openai_paid")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
     try:
-        key = credential_store.load_openai_api_key()
+        key = credential_store.load_agent_api_key("openai_paid")
     except credential_store.CredentialStorageError:
         key = None
     if key and key.strip():
         return key.strip()
-    try:
-        from utils.transcription_backend import get_session_openai_api_key
-        session = get_session_openai_api_key()
-        if isinstance(session, str) and session.strip():
-            return session.strip()
-    except Exception:
-        pass
     return ""
 
 
@@ -334,33 +337,25 @@ def normalize_model(model: str | None) -> str:
 
 
 def _post_responses(key: str, payload: bytes, *, timeout: float = 35.0) -> dict:
-    last_error = None
-    for attempt in range(3):
-        try:
-            status, raw = _POOL.post(key, payload, timeout=timeout)
-            if status == 401:
-                raise Unavailable("OpenAI rejected your API key. Check Routing → OpenAI API key.")
-            if status == 400:
-                detail = raw.decode("utf-8", errors="replace")[:512]
-                raise _RejectedOptionError(status, detail)
-            if status in _TRANSIENT_HTTP_STATUS and attempt < 2:
-                last_error = status
-                time.sleep(0.6 * (2 ** attempt))
-                continue
-            if status == 429:
-                raise Unavailable("OpenAI rate limit or credit limit reached. Task stopped.")
-            if status != 200:
-                raise Unavailable(f"OpenAI vision HTTP {status}. Check model access or quota.")
-            if len(raw) > 262_144:
-                raise ValueError("Response too large")
-            return json.loads(raw.decode("utf-8"))
-        except (OSError, http.client.HTTPException) as exc:
-            last_error = exc
-            if attempt < 2:
-                time.sleep(0.6 * (2 ** attempt))
-                continue
-            raise
-    raise Unavailable(f"OpenAI vision request failed ({last_error}). Try again.")
+    try:
+        result = _POOL.post(key, payload, timeout=timeout)
+        if len(result) == 3:
+            status, raw, resp_headers = result
+        else:
+            status, raw = result
+            resp_headers = {}
+        if status == 400:
+            detail = raw.decode("utf-8", errors="replace")[:512]
+            raise _RejectedOptionError(status, detail)
+        if status != 200:
+            raise classify_openai_error(status, raw, resp_headers, route_id="openai_paid")
+        if len(raw) > 262_144:
+            raise ValueError("Response too large")
+        return json.loads(raw.decode("utf-8"))
+    except (ProviderError, Unavailable, _RejectedOptionError):
+        raise
+    except (OSError, http.client.HTTPException) as exc:
+        raise ProviderError("openai_paid", "unavailable", "Could not reach OpenAI API. Check network access.") from exc
 
 
 def _extract_output_text(response: dict) -> str:
@@ -374,10 +369,31 @@ def _extract_output_text(response: dict) -> str:
             if not isinstance(part, dict):
                 continue
             if part.get("type") == "refusal":
-                raise Unavailable("OpenAI declined this screen action.")
+                raise ProviderError(
+                    "openai_paid",
+                    "invalid_response",
+                    "OpenAI declined this screen action.",
+                    failover_allowed=False,
+                )
             if part.get("type") == "output_text" and isinstance(part.get("text"), str) and part["text"].strip():
                 return part["text"]
     raise ValueError("Missing output_text in OpenAI response")
+
+
+def _extract_usage(response: dict) -> dict[str, int]:
+    usage = response.get("usage") if isinstance(response, dict) else None
+    if not isinstance(usage, dict):
+        return {"input_tokens": 0, "output_tokens": 0}
+    in_tok = usage.get("input_tokens")
+    if not isinstance(in_tok, int):
+        in_tok = usage.get("prompt_tokens")
+    out_tok = usage.get("output_tokens")
+    if not isinstance(out_tok, int):
+        out_tok = usage.get("completion_tokens")
+    return {
+        "input_tokens": max(0, int(in_tok or 0)),
+        "output_tokens": max(0, int(out_tok or 0)),
+    }
 
 
 def _build_body(chosen_model: str, content: list[dict], *, skip: set[str]) -> bytes:
@@ -403,7 +419,7 @@ def _build_body(chosen_model: str, content: list[dict], *, skip: set[str]) -> by
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
-def next_action(
+def next_action_with_usage(
     key: str,
     model: str,
     context: str,
@@ -411,10 +427,12 @@ def next_action(
     valid,
     *,
     poster=_post_responses,
-) -> dict:
-    """Request one structured Freefall desktop action from OpenAI Responses API."""
-    if not key or not valid():
-        raise Unavailable("Save an OpenAI API key in Routing to use OpenAI desktop tasks.")
+) -> tuple[dict, dict[str, int]]:
+    """Request one structured Freefall desktop action + usage counters from OpenAI Responses API."""
+    if not key:
+        raise ProviderError("openai_paid", "auth_failed", "Save an OpenAI Paid API key in AI Routing.")
+    if not valid():
+        raise Unavailable("Task interrupted.")
     chosen_model = normalize_model(model)
     content = [{"type": "input_text", "text": context}]
     if frame is not None:
@@ -442,21 +460,43 @@ def next_action(
                     skip.add("prompt_cache_key")
                     dropped = True
                 if not dropped:
-                    raise Unavailable(f"OpenAI vision HTTP {exc.status}. Check model access or quota.") from None
+                    raise ProviderError(
+                        "openai_paid",
+                        "unavailable",
+                        f"OpenAI vision HTTP {exc.status}. Check model access or quota.",
+                    ) from None
                 with _OPTIONS_LOCK:
                     _UNSUPPORTED_OPTIONS.setdefault(chosen_model, set()).update(skip)
                 if not valid():
                     raise Unavailable("Task interrupted.")
         else:
-            raise Unavailable("OpenAI vision HTTP 400. Check model access or quota.")
+            raise ProviderError("openai_paid", "unavailable", "OpenAI vision HTTP 400. Check model access or quota.")
         if not valid():
             raise Unavailable("Task interrupted.")
         status = response.get("status")
         if status and status not in ("completed",):
             raise ValueError(f"Unexpected status {status}")
         raw_text = _extract_output_text(response)
-        return json.loads(raw_text)
-    except Unavailable:
+        return json.loads(raw_text), _extract_usage(response)
+    except (ProviderError, Unavailable):
         raise
-    except (KeyError, IndexError, ValueError, TypeError, AttributeError, OSError, http.client.HTTPException):
-        raise Unavailable("No complete desktop action from OpenAI. Check API access or try again.") from None
+    except (KeyError, IndexError, ValueError, TypeError, AttributeError, OSError, http.client.HTTPException) as exc:
+        raise ProviderError(
+            "openai_paid",
+            "unavailable",
+            "No complete desktop action from OpenAI. Check API access or try again.",
+        ) from exc
+
+
+def next_action(
+    key: str,
+    model: str,
+    context: str,
+    frame,
+    valid,
+    *,
+    poster=_post_responses,
+) -> dict:
+    """Backwards-compatible wrapper returning only the parsed action dict."""
+    answer, _usage = next_action_with_usage(key, model, context, frame, valid, poster=poster)
+    return answer

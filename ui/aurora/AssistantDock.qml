@@ -17,6 +17,8 @@ Item {
     signal pause(int requestNumber)
     signal submitPrompt(string text)
     signal selectEngine(string provider, string model)
+    signal selectRoute(string routeId, string mode)
+    signal dismissFallbackNotice()
     signal requestFocus()
     signal dismissFocus()
     signal clearConversation()
@@ -110,13 +112,26 @@ Item {
     readonly property bool openaiReady: info.openaiTasksReady === true
     readonly property bool geminiReady: !!(info.ai && info.ai.connected)
     readonly property bool heliumReady: !!info.helium
-    readonly property bool engineReady: taskProvider === "openai" ? openaiReady
+    readonly property string agentRouteId: String(info.agentRouteId || "")
+    readonly property string agentRouteLabel: String(info.agentRouteLabel || "")
+    readonly property string agentModelLabel: String(info.agentModelLabel || "")
+    readonly property string agentRoutingMode: String(info.agentRoutingMode || "auto")
+    readonly property var agentRoutes: info.agentRoutes || []
+    readonly property string fallbackNotice: String(info.fallbackNotice || "").trim()
+    readonly property bool hasFallbackNotice: fallbackNotice.length > 0
+    readonly property bool engineReady: agentRouteId.length > 0 ? true
+                                        : taskProvider === "openai" ? openaiReady
                                         : taskProvider === "gemini" ? geminiReady
                                         : taskProvider === "helium" ? heliumReady
                                         : (openaiReady || geminiReady || heliumReady)
-    readonly property string activeEngineLabel: taskProvider === "helium" ? "Helium"
-                                                : taskProvider === "gemini" ? "Gemini"
-                                                : taskModel
+    readonly property string activeEngineLabel: {
+        if (agentRouteId.length > 0 && agentRouteLabel.length > 0) {
+            return agentModelLabel.length > 0 ? (agentRouteLabel + " · " + agentModelLabel) : agentRouteLabel
+        }
+        return taskProvider === "helium" ? "Helium"
+               : taskProvider === "gemini" ? "Gemini"
+               : taskModel
+    }
     readonly property bool hasNumbers: !!(info.numbers && info.numbers.length > 0)
     readonly property bool hasAnnotations: !!(info.annotations && info.annotations.length > 0)
     readonly property int batchStep: Number(info.batchStep || 0)
@@ -880,8 +895,92 @@ Item {
                     anchors.margins: 6
                     spacing: 6
 
+                    // v0.16.0 Ranked 5-Route Quick Switcher (when agentRoutes populated)
+                    Button {
+                        id: autoRouteChip
+                        objectName: "dockRouteOption-auto"
+                        visible: dock.agentRoutes.length > 0
+                        readonly property bool selected: dock.agentRoutingMode !== "pinned"
+                        implicitHeight: 28
+                        implicitWidth: autoRouteChipText.implicitWidth + 20
+                        hoverEnabled: true
+                        text: "Auto (Ranked)"
+                        background: Rectangle {
+                            radius: 14
+                            color: autoRouteChip.selected ? Theme.accent : autoRouteChip.hovered ? "#E0EBFF" : "#FFFFFF"
+                            border.width: 1
+                            border.color: autoRouteChip.selected ? Theme.accent : "#C8D7F8"
+                        }
+                        contentItem: Text {
+                            id: autoRouteChipText
+                            text: autoRouteChip.text
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            font.weight: autoRouteChip.selected ? Font.DemiBold : Font.Medium
+                            color: autoRouteChip.selected ? "white" : Theme.text
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: {
+                            dock.pickerOpen = false
+                            dock.selectRoute("", "auto")
+                        }
+                    }
+
                     Repeater {
-                        model: dock.taskModels
+                        model: dock.agentRoutes
+                        Button {
+                            id: routeChip
+                            required property var modelData
+                            readonly property bool selected: dock.agentRoutingMode === "pinned" && dock.agentRouteId === modelData.id
+                            readonly property bool selectable: !!modelData.enabled && (!modelData.paid || !!modelData.paidOptIn)
+                            readonly property string statusKey: String(modelData.status || "")
+                            objectName: "dockRouteOption-" + modelData.id
+                            enabled: selectable
+                            implicitHeight: 28
+                            implicitWidth: routeChipRow.implicitWidth + 18
+                            hoverEnabled: true
+                            background: Rectangle {
+                                radius: 14
+                                color: routeChip.selected ? Theme.accent
+                                       : !routeChip.enabled ? "#F3F5FA"
+                                       : routeChip.hovered ? "#E0EBFF" : "#FFFFFF"
+                                border.width: 1
+                                border.color: routeChip.selected ? Theme.accent : "#C8D7F8"
+                            }
+                            contentItem: RowLayout {
+                                id: routeChipRow
+                                spacing: 5
+                                Rectangle {
+                                    Layout.preferredWidth: 7
+                                    Layout.preferredHeight: 7
+                                    radius: 3.5
+                                    color: (routeChip.statusKey === "rate_limited" || routeChip.statusKey === "cooldown") ? Theme.warning
+                                           : (routeChip.statusKey === "credit_exhausted" || routeChip.statusKey === "quota_exhausted" || routeChip.statusKey === "budget_reached" || routeChip.statusKey === "auth_failed") ? Theme.error
+                                           : (routeChip.statusKey === "ready" && routeChip.selectable && modelData.hasCredential !== false) ? Theme.success
+                                           : "#9AA6C1"
+                                }
+                                Text {
+                                    text: (modelData.shortLabel || modelData.label || modelData.id)
+                                          + (modelData.paid && !modelData.paidOptIn ? " (Opt-in)"
+                                             : !modelData.enabled ? " (Off)" : "")
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 12
+                                    font.weight: routeChip.selected ? Font.DemiBold : Font.Medium
+                                    color: routeChip.selected ? "white" : (routeChip.enabled ? Theme.text : Theme.muted)
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                            onClicked: {
+                                dock.pickerOpen = false
+                                dock.selectRoute(modelData.id, "pinned")
+                            }
+                        }
+                    }
+
+                    // Legacy fallback chips (when agentRoutes not supplied by minimal fixtures)
+                    Repeater {
+                        model: dock.agentRoutes.length === 0 ? dock.taskModels : []
                         Button {
                             id: modelChip
                             required property string modelData
@@ -917,6 +1016,7 @@ Item {
                     Button {
                         id: geminiChip
                         objectName: "dockModelOption-gemini"
+                        visible: dock.agentRoutes.length === 0
                         readonly property bool selected: dock.taskProvider === "gemini"
                         implicitHeight: 28
                         implicitWidth: geminiChipText.implicitWidth + 20
@@ -947,6 +1047,7 @@ Item {
                     Button {
                         id: heliumChip
                         objectName: "dockModelOption-helium"
+                        visible: dock.agentRoutes.length === 0
                         readonly property bool selected: dock.taskProvider === "helium"
                         implicitHeight: 28
                         implicitWidth: heliumChipText.implicitWidth + 20
@@ -982,9 +1083,88 @@ Item {
                         font.family: Theme.fontFamily
                         font.pixelSize: 11
                         color: Theme.warning
-                        text: dock.taskProvider === "openai"
-                              ? "Save OpenAI key in System"
-                              : "Configure in Commands → Google AI"
+                        text: "Configure routes in Commands → AI Providers"
+                    }
+                }
+            }
+
+            Rectangle {
+                id: fallbackNoticeCard
+                objectName: "dockFallbackNoticeCard"
+                visible: dock.hasFallbackNotice
+                Layout.fillWidth: true
+                implicitHeight: Math.ceil(fallbackNoticeRow.implicitHeight) + 12
+                radius: 12
+                color: "#F0F5FF"
+                border.width: 1.2
+                border.color: "#A8C3FA"
+
+                RowLayout {
+                    id: fallbackNoticeRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    Rectangle {
+                        implicitHeight: 19
+                        implicitWidth: dockFailoverBadge.implicitWidth + 12
+                        radius: 9.5
+                        color: "#D8E7FF"
+                        border.width: 1
+                        border.color: "#A8C3FA"
+                        Text {
+                            id: dockFailoverBadge
+                            anchors.centerIn: parent
+                            text: "FAILOVER"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 9
+                            font.bold: true
+                            font.letterSpacing: 0.5
+                            color: "#1646B0"
+                        }
+                    }
+
+                    Label {
+                        objectName: "dockFallbackNoticeText"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: "#1C356E"
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        text: dock.fallbackNotice
+                    }
+
+                    Button {
+                        id: dismissFallbackBtn
+                        objectName: "dockDismissFallbackButton"
+                        implicitWidth: 22
+                        implicitHeight: 22
+                        hoverEnabled: true
+                        text: "×"
+                        Accessible.name: "Dismiss fallback notice"
+                        background: Rectangle {
+                            radius: 11
+                            color: dismissFallbackBtn.hovered ? "#DCE8FF" : "#FFFFFF"
+                            border.width: 1
+                            border.color: "#B8CEFA"
+                        }
+                        contentItem: Text {
+                            text: "×"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 13
+                            color: Theme.muted
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: dock.dismissFallbackNotice()
                     }
                 }
             }

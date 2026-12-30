@@ -9,7 +9,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from utils import task_permissions as permissions
+from utils import agent_routing, task_permissions as permissions
+from utils.route_health import ProviderError
 from utils.task_trace import RunTrace
 from utils import task_evidence
 from utils.guide_session import MAX_GUIDE_STEPS, resolve_hint
@@ -44,6 +45,16 @@ _MONITOR_INSPECT = re.compile(
 )
 _REPLY_LINE = re.compile(r'^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?reply\s*:?\s*(".*")`?\s*$', re.I)
 _FAST_LOCAL_APPS = frozenset({"notepad", "calculator", "file explorer", "settings", "paint"})
+_ORIG_NEXT_TURN = task_model.next_turn
+
+_FAILOVER_REASON_LABELS = {
+    "rate_limited": "Rate limited",
+    "credit_exhausted": "Credits exhausted",
+    "quota_exhausted": "Quota exhausted",
+    "budget_reached": "Spend limit reached",
+    "auth_failed": "Auth error",
+    "unavailable": "Unavailable",
+}
 
 
 class _BatchStepAbort(Unavailable):
@@ -286,33 +297,116 @@ class Runner:
         self.recoveries = 0
         self.ocr = False
         self.zoom_box = None
-        # The observation scope and destination must stay paired throughout a task.
-        self.provider = provider = task_model._resolve_provider(commands)
-        self.trace = RunTrace(provider, "ask" if self.ask_only else "guide" if self.guide else "run",
+        # The observation scope and destination stay paired per turn; ranked failover
+        # may only occur inside _plan_with_failover BEFORE any input is dispatched.
+        initial_route = (
+            commands.effective_agent_route() if hasattr(commands, "effective_agent_route") else ""
+        ) or task_model._resolve_provider(commands)
+        self.route_id = ""
+        self.provider = ""
+        self.model = ""
+        self.route = ""
+        self.share_image = False
+        self.full_desktop = False
+        self.autonomous = False
+        self.glide_seconds = self.pace.local_glide_seconds
+        self._failed_over = False
+        self._initial_task_provider = getattr(commands, "task_provider", "")
+        self._initial_routing = (
+            dict(commands.agent_routing) if isinstance(getattr(commands, "agent_routing", None), dict) else None
+        )
+        self._apply_route(initial_route)
+        trace_engine = self.route_id if self.route_id in agent_routing.ROUTE_IDS else self.provider
+        self.trace = RunTrace(trace_engine, "ask" if self.ask_only else "guide" if self.guide else "run",
                               spoken=getattr(job, "voice", False))
-        if provider == "openai":
-            model = getattr(commands, "task_model", "gpt-6.1-terra") or "gpt-6.1-terra"
-            self.route = f"OpenAI ({model})"
-            self.share_image = True
-            self.full_desktop = True
-            self.autonomous = True
-        elif provider == "helium":
-            self.route = "Helium"
-            self.share_image = False
-            self.full_desktop = False
-            self.autonomous = False
+
+    def _apply_route(self, route_id: str) -> None:
+        commands = self.c
+        rid = route_id if route_id in agent_routing.ROUTE_META else ""
+        if rid:
+            self.route_id = rid
+            self.provider = agent_routing.legacy_provider_for_route(rid)
+            self.model = (
+                commands.route_model(rid) if hasattr(commands, "route_model")
+                else agent_routing.default_model_for(rid)
+            )
+            if rid == "openai_sub":
+                self.route = f"Codex ({self.model})"
+                self.share_image = True
+                self.full_desktop = True
+                self.autonomous = True
+            elif rid == "openai_paid":
+                self.route = f"OpenAI ({self.model})"
+                self.share_image = True
+                self.full_desktop = True
+                self.autonomous = True
+            elif rid == "antigravity_sub":
+                self.route = "Helium" if self.model == "gemini-helium-high" else f"Antigravity ({self.model})"
+                self.share_image = False
+                self.full_desktop = False
+                self.autonomous = False
+            elif rid == "gemini_paid":
+                self.route = f"Gemini Paid ({self.model})"
+                self.share_image = True
+                self.full_desktop = True
+                self.autonomous = True
+            else:  # gemini_free
+                has_dedicated = hasattr(commands, "_has_agent_key") and commands._has_agent_key("gemini_free")
+                if has_dedicated:
+                    self.route = f"Gemini Free ({self.model})"
+                    self.share_image = True
+                    self.full_desktop = True
+                    self.autonomous = True
+                else:
+                    self.route = "Gemini"
+                    self.share_image = bool(commands.assistant.vision)
+                    self.full_desktop = False
+                    self.autonomous = False
         else:
-            self.route = "Gemini"
-            self.share_image = bool(commands.assistant.vision)
-            self.full_desktop = False
-            self.autonomous = False
+            # Legacy provider fallback (e.g. lightweight mocked commands in unit tests).
+            self.route_id = ""
+            self.provider = route_id
+            if route_id == "openai":
+                self.model = getattr(commands, "task_model", "gpt-6.1-terra") or "gpt-6.1-terra"
+                self.route = f"OpenAI ({self.model})"
+                self.share_image = True
+                self.full_desktop = True
+                self.autonomous = True
+            elif route_id == "helium":
+                self.model = "gemini-helium-high"
+                self.route = "Helium"
+                self.share_image = False
+                self.full_desktop = False
+                self.autonomous = False
+            else:
+                self.model = "gemini-3.5-flash-lite"
+                self.route = "Gemini"
+                self.share_image = bool(commands.assistant.vision)
+                self.full_desktop = False
+                self.autonomous = False
         self.glide_seconds = self.pace.glide_seconds if self.autonomous else self.pace.local_glide_seconds
+        if self.guide is not None:
+            self.guide.provider = self.provider
 
     def valid(self):
-        if self.ask_only and (not self.c.ask_only or self.c.effective_task_provider() != self.provider):
-            return False
-        if self.guide and (self.c.guide is not self.guide or self.c.effective_task_provider() != self.guide.provider):
-            return False
+        if self.ask_only:
+            if not self.c.ask_only:
+                return False
+            if self._failed_over:
+                if (getattr(self.c, "task_provider", "") != self._initial_task_provider
+                        or getattr(self.c, "agent_routing", None) != self._initial_routing):
+                    return False
+            elif self.c.effective_task_provider() != self.provider:
+                return False
+        if self.guide:
+            if self.c.guide is not self.guide:
+                return False
+            if self._failed_over:
+                if (getattr(self.c, "task_provider", "") != self._initial_task_provider
+                        or getattr(self.c, "agent_routing", None) != self._initial_routing):
+                    return False
+            elif self.c.effective_task_provider() != self.guide.provider:
+                return False
         return (self.c.assistant.tasks and self.c.assistant.enabled and self.c.actions
                 and self.c._current(self.job))
 
@@ -328,8 +422,73 @@ class Runner:
             self.c.rect = rect
 
     def _plan(self, current, history, **options):
-        with self.trace.track("plan"):
-            return task_model.next_turn(self.c, self.goal, history, current, self.valid, **options)
+        answer, _view = self._plan_with_failover(current, history, **options)
+        return answer
+
+    def _plan_with_failover(self, current, history, **options):
+        """Plan one turn with ranked automatic failover STRICTLY before any input dispatch."""
+        view = current
+        tried: list[str] = []
+        health = getattr(self.c, "route_health", None)
+        use_legacy_hook = (task_model.next_turn is not _ORIG_NEXT_TURN) or (not self.route_id)
+
+        while True:
+            if not self.valid():
+                raise Unavailable("Task interrupted.")
+            rid = self.route_id or self.provider
+            model = self.model
+            tried.append(rid)
+            route_cfg = (
+                (getattr(self.c, "agent_routing", None) or {}).get("routes", {}).get(rid)
+                or (agent_routing.default_route_config(rid) if rid in agent_routing.ROUTE_META else {})
+            )
+            try:
+                if health is not None and rid in agent_routing.PAID_ROUTE_IDS:
+                    health.preflight_budget(rid, route_cfg)
+                with self.trace.track("plan"):
+                    if use_legacy_hook:
+                        answer = task_model.next_turn(self.c, self.goal, history, view, self.valid, **options)
+                        usage = {"input_tokens": 0, "output_tokens": 0}
+                    else:
+                        answer, usage = task_model.next_turn_for_route(
+                            self.c, rid, model, self.goal, history, view, self.valid, **options
+                        )
+                if health is not None and rid in agent_routing.ROUTE_META:
+                    health.record_success(rid)
+                    if usage.get("input_tokens") or usage.get("output_tokens"):
+                        health.ledger.record_usage(
+                            rid, model, int(usage.get("input_tokens") or 0),
+                            int(usage.get("output_tokens") or 0), route_cfg,
+                        )
+                return answer, view
+            except ProviderError as err:
+                if not self.valid() or self.job.cancelled.is_set():
+                    raise Unavailable("Task interrupted.") from None
+                cooldown_s = 0
+                if health is not None and rid in agent_routing.ROUTE_META:
+                    cooldown_s = health.record_error(rid, err)
+                if not err.failover_allowed or not hasattr(self.c, "next_failover_route"):
+                    raise
+                next_rid = self.c.next_failover_route(rid, tried=tried)
+                if not next_rid or next_rid in tried:
+                    raise
+                old_modality = (self.full_desktop, self.share_image)
+                old_label = agent_routing.route_label(rid, short=True)
+                reason_text = _FAILOVER_REASON_LABELS.get(err.kind, "Unavailable")
+                if err.kind == "rate_limited" and cooldown_s > 0:
+                    reason_text = f"{reason_text} · {cooldown_s}s"
+                self._failed_over = True
+                self._apply_route(next_rid)
+                new_label = agent_routing.route_label(next_rid, short=True)
+                notice = f"Switched from {old_label} ({reason_text}) → {new_label}"
+                if hasattr(self.c, "set_fallback_notice"):
+                    self.c.set_fallback_notice(notice, err.kind)
+                self.trace.failover(next_rid, err.kind)
+                if (self.full_desktop, self.share_image) != old_modality:
+                    # Cross-modality failover (vision <-> controls-only): re-observe in matching scope
+                    # before calling fallback planner so coordinates/controls match 100%.
+                    view = self.observe()
+                use_legacy_hook = task_model.next_turn is not _ORIG_NEXT_TURN
 
     def observe(self):
         with self.trace.track("observe"):
@@ -1015,7 +1174,7 @@ class Runner:
     def _ask_turn(self, current):
         """One fresh observation and one reply. No action handlers or retries are reachable."""
         self.stage("checking", "Preparing an answer", activity="plan")
-        answer = self._plan(current, [])
+        answer, current = self._plan_with_failover(current, [])
         if answer.get("steps") or answer.get("review"):
             raise Unavailable("Ask only blocked an action. No input sent.")
         command = parse_action(answer, current)
@@ -1038,7 +1197,7 @@ class Runner:
         if not self.job.refresh_hint and len(guide.hints) >= MAX_GUIDE_STEPS:
             raise Unavailable("Guide limit reached. End this guide to start a new one.")
         self.stage("checking", "Preparing the next hint", activity="plan")
-        answer = self._plan(current, [])
+        answer, current = self._plan_with_failover(current, [])
         command = parse_action(answer, current)
         hint, marks = resolve_hint(command, answer, current)
         with self.c.lock:
@@ -1083,9 +1242,9 @@ class Runner:
         for turn in range(LIMIT+1):
             self.stage("checking", "Choosing the next action", activity="plan")
             if self.notes:
-                answer = self._plan(current, self.history, notes=self.notes)
+                answer, current = self._plan_with_failover(current, self.history, notes=self.notes)
             else:
-                answer = self._plan(current, self.history)
+                answer, current = self._plan_with_failover(current, self.history)
             raw_steps = list(answer.get("steps") or ())
             raw_lines = [answer["action"], *raw_steps]
             permissions.reject_sensitive_lines(raw_lines)

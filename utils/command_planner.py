@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import time
 
 from utils.command_ai import ACTIONS, safe_goal
 from utils.command_intents import Unavailable
+from utils.route_health import classify_agy_error
 
 MAX_STEPS = 5
 AGENT = "ctrlspeak-navigation"
@@ -111,11 +113,71 @@ def login(binary, interactive):
     # Login stays inside Google's CLI and browser. No token is returned to Aurora.
     if not binary or binary != executable():
         raise Unavailable("Rescan and check the CLI path.")
-    with tempfile.TemporaryDirectory(prefix="ctrlspeak-login-") as folder:
+    with tempfile.TemporaryDirectory(prefix="ctrlspeak-login-", ignore_cleanup_errors=True) as folder:
         if interactive:
             _run(binary, ["login"], folder, lambda: False, 150)
         _run(binary, ["login", "--status"], folder, lambda: False, 10)
     return binary
+
+
+def login_status(binary=None, *, timeout=6.0) -> tuple[bool, str]:
+    """Read-only Antigravity CLI login status check (never opens a browser)."""
+    exe = binary if binary is not None else executable()
+    if not exe:
+        return False, "Antigravity CLI not found."
+    try:
+        with tempfile.TemporaryDirectory(prefix="ctrlspeak-agy-status-", ignore_cleanup_errors=True) as folder:
+            _run(exe, ["login", "--status"], folder, lambda: False, timeout)
+        return True, "Signed in to Antigravity CLI"
+    except LoginRequired:
+        return False, "Not signed in to Antigravity CLI."
+    except Unavailable:
+        return False, "Antigravity CLI unavailable."
+
+
+_USAGE_PCT_RE = re.compile(r"(\d{1,3})\s*%")
+_USAGE_ISO_RE = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))")
+
+
+def parse_usage_output(text: str) -> dict:
+    """Parse read-only `agy usage` output into remaining % and reset timestamp."""
+    pct = -1
+    reset_iso = ""
+    for line in (text or "").splitlines():
+        clean = line.strip()
+        if not clean:
+            continue
+        low = clean.casefold()
+        if "gemini" in low or "five hour" in low or "remaining" in low or "%" in clean:
+            m_pct = _USAGE_PCT_RE.search(clean)
+            if m_pct:
+                val = int(m_pct.group(1))
+                if 0 <= val <= 100:
+                    pct = val
+                    m_iso = _USAGE_ISO_RE.search(clean)
+                    if m_iso:
+                        reset_iso = m_iso.group(1)
+                    if "gemini" in low:
+                        break
+    return {
+        "ok": pct >= 0,
+        "remainingPct": pct,
+        "resetIso": reset_iso,
+        "summary": f"{pct}% remaining" if pct >= 0 else "",
+    }
+
+
+def usage_status(binary=None, *, timeout=6.0) -> dict:
+    """Run read-only `agy usage` to surface subscription quota remaining & reset time."""
+    exe = binary if binary is not None else executable()
+    if not exe:
+        return {"ok": False, "remainingPct": -1, "resetIso": "", "summary": ""}
+    try:
+        with tempfile.TemporaryDirectory(prefix="ctrlspeak-agy-usage-", ignore_cleanup_errors=True) as folder:
+            out = _run(exe, ["usage"], folder, lambda: False, timeout)
+        return parse_usage_output(out.decode("utf-8", errors="replace"))
+    except Unavailable:
+        return {"ok": False, "remainingPct": -1, "resetIso": "", "summary": ""}
 
 
 def checked_steps(steps):
@@ -125,23 +187,69 @@ def checked_steps(steps):
     return tuple(steps)
 
 
-def _structured(output, agent):
+def _allowed_models(expected_model: str | None) -> set[str]:
+    allowed = {MODEL, "gemini-helium"}
+    if expected_model:
+        allowed.add(expected_model)
+        for suffix in ("-xhigh", "-high", "-medium", "-low"):
+            if expected_model.endswith(suffix):
+                allowed.add(expected_model[: -len(suffix)])
+    return allowed
+
+
+_SAFE_STEP_TYPES = frozenset({"", "user_input", "agent_response", "thinking"})
+
+
+def _extract_json_response(text: object):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("empty response")
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I | re.S).strip()
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except ValueError:
+        pass
+    # agy.exe 1.6.1 may concatenate repeated JSON object lines in result.response.
+    for line in reversed(cleaned.splitlines()):
+        item = line.strip()
+        if not item:
+            continue
+        try:
+            parsed = json.loads(item)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            continue
+    raise ValueError("no JSON object in response")
+
+
+def _structured(output, agent, *, expected_model=None, allow_catalog_tools=False):
     try:
         events = [json.loads(line) for line in output.splitlines() if line.strip()]
         init = events[0]["init"]
         if (events[0]["event"] != "init" or init["agent"] != agent
-                or init["model"] not in (MODEL, "gemini-helium")
-                or init["tools"] or init["permission_mode"] == "always-proceed"):
+                or init["model"] not in _allowed_models(expected_model)
+                or (not allow_catalog_tools and init["tools"])
+                or init["permission_mode"] == "always-proceed"):
             raise ValueError
         for event in events[1:-1]:
             step = event["step_update"]
+            step_type = str(step.get("step_type") or "")
             if (event["event"] != "step_update" or step.get("tool_info") or step.get("subagent_info")
-                    or step.get("step_type") in ("tool", "subagent")):
+                    or step_type not in _SAFE_STEP_TYPES):
                 raise ValueError
         result = events[-1]["result"]
         if events[-1]["event"] != "result" or result["status"] != "SUCCESS":
             raise ValueError
-        return result["structured_output"]
+        structured = result.get("structured_output")
+        if structured is not None:
+            return structured
+        if allow_catalog_tools:
+            return _extract_json_response(result.get("response"))
+        raise ValueError
     except (KeyError, IndexError, AttributeError, TypeError, ValueError):
         raise Unavailable("Unrecognized or unsafe planner response. Nothing proposed.") from None
 
@@ -156,7 +264,7 @@ def _parse(output):
 def plan(binary, goal, valid):
     if not binary or binary != executable() or not safe_goal(goal):
         raise Unavailable("Check Antigravity or rephrase your browser goal.")
-    with tempfile.TemporaryDirectory(prefix="ctrlspeak-planner-") as folder:
+    with tempfile.TemporaryDirectory(prefix="ctrlspeak-planner-", ignore_cleanup_errors=True) as folder:
         agents = Path(folder) / ".agents/agents"
         agents.mkdir(parents=True)
         (agents / (AGENT + ".md")).write_text(_PROFILE, encoding="utf-8")

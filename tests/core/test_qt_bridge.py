@@ -680,8 +680,14 @@ def test_openai_task_provider_settings_slots_and_no_key_leak(google, monkeypatch
     b.system.commands.desktop = SimpleNamespace(foreground=lambda: None)
     monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
 
-    # Vault has OpenAI key -> openaiTasksReady is True, secret never leaks into state or snapshot
-    values[store.OPENAI_CREDENTIAL_TARGET] = "sk-synthetic-vault-secret-01514"
+    # STT OpenAI key alone MUST NOT silently enable paid Desktop Agent OpenAI!
+    values[store.OPENAI_CREDENTIAL_TARGET] = "sk-stt-only-secret-0160"
+    b.poll()
+    assert b.state["openaiTasksReady"] is False
+
+    # Saving dedicated openai_paid key + explicit Paid Opt-In enables openai_paid with zero key leak
+    assert b.saveAgentRouteKey("openai_paid", "sk-synthetic-vault-secret-01514") is True
+    assert b.setAgentPaidPolicy("openai_paid", True, False) is True
     b.setTaskProvider("openai")
     b.setTaskModel("gpt-6.2-sol")
     assert b.state["taskPace"] == "balanced"
@@ -714,13 +720,13 @@ def test_openai_task_provider_settings_slots_and_no_key_leak(google, monkeypatch
     assert reloaded["agent_bar_hotkey"] == "alt+space"
     assert reloaded["assistant_auto_enable"] is True
 
-    # setDesktopTasks(True) succeeds for task_provider=="openai" when Credential Manager has key
+    # setDesktopTasks(True) succeeds for opted-in openai_paid when dedicated key is present
     b.setAssistant(True)
     b.setDesktopTasks(True)
     assert b.state["commands"]["tasks"] is True
 
-    # Removing OpenAI key blocks setDesktopTasks(True) for openai provider
-    values.pop(store.OPENAI_CREDENTIAL_TARGET, None)
+    # Removing dedicated OpenAI Paid key blocks setDesktopTasks(True) even when STT key remains
+    assert b.clearAgentRouteKey("openai_paid") is True
     b.setDesktopTasks(False)
     b.setDesktopTasks(True)
     assert b.state["commands"]["tasks"] is False
@@ -737,7 +743,7 @@ def test_run_agent_prompt_auto_arms_and_stop_agent_cancels(google, monkeypatch):
     from utils import credential_store as store
 
     b, values, _ = google
-    values[store.OPENAI_CREDENTIAL_TARGET] = "sk-synthetic-vault-secret-01514"
+    values[store.AGENT_OPENAI_PAID_TARGET] = "sk-synthetic-vault-secret-01514"
     monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
     b.system.client_enabled = True
     b.system.commands.host = SimpleNamespace(
@@ -747,6 +753,7 @@ def test_run_agent_prompt_auto_arms_and_stop_agent_cancels(google, monkeypatch):
         is_transcription_busy=lambda: False,
     )
     b.system.commands.desktop = SimpleNamespace(foreground=lambda: None)
+    assert b.setAgentPaidPolicy("openai_paid", True, False) is True
     b.setTaskProvider("openai")
 
     started_texts = []
@@ -793,18 +800,22 @@ def test_bridge_continuity_state_and_clear_conversation_slot(google):
 
 
 def test_v01513_post_update_zero_click_boot_auto_arms_openai_and_tray_actions(bridge, monkeypatch):
-    from utils import credential_store as store
+    from utils import agent_routing, credential_store as store
     from utils.voice_commands import Commands
 
-    values = {store.OPENAI_CREDENTIAL_TARGET: "sk-synthetic-post-update-key"}
+    values = {store.AGENT_OPENAI_PAID_TARGET: "sk-synthetic-post-update-key"}
     vault = SimpleNamespace(read=values.get, write=values.__setitem__, delete=lambda k: values.pop(k, None))
     monkeypatch.setattr(store, "_get_backend", lambda: vault)
     monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
     monkeypatch.setattr(module.sys, "platform", "win32")
 
-    # Seed legacy v0.15.13 settings: task_provider="" (Auto) + assistant_auto_enable=True
+    # Seed settings with explicit paid opt-in + assistant_auto_enable=True
+    routing_cfg = agent_routing.default_agent_routing()
+    routing_cfg["routes"]["openai_paid"]["paid_opt_in"] = True
+    routing_cfg["routes"]["openai_paid"]["enabled"] = True
     with config_paths.settings_lock:
         config_paths.settings["task_provider"] = ""
+        config_paths.settings["agent_routing"] = routing_cfg
         config_paths.settings["assistant_auto_enable"] = True
         config_paths.save_settings()
 
@@ -973,8 +984,13 @@ def test_default_auto_enable_arms_only_when_engine_ready_and_ctrl_space_arms_tas
         assert booted.state["assistantAutoEnable"] is True
         assert booted.state["commands"]["assistant"] is False
 
-        # 2. Once an OpenAI key is saved, Ctrl+Space hotkey immediately arms Assistant + Tasks
-        vault_values[store.OPENAI_CREDENTIAL_TARGET] = "sk-synthetic-ctrl-space-key"
+        # 2. Saving an STT-only OpenAI key MUST NOT silently arm paid OpenAI tasks!
+        vault_values[store.OPENAI_CREDENTIAL_TARGET] = "sk-stt-only-should-not-arm"
+        assert sysmod.commands.effective_agent_route(force=True) == ""
+
+        # 3. Once a free agent key (gemini_free) is saved, Ctrl+Space hotkey immediately arms Assistant + Tasks
+        vault_values[store.AGENT_GEMINI_FREE_TARGET] = "AIza-synthetic-ctrl-space-key"
+        sysmod.commands.invalidate_route_key_cache()
         controller = DesktopDictationController(sysmod)
         controller.host.logger = config_paths.get_logger()
         controller._changed = lambda: None
@@ -1072,3 +1088,81 @@ def test_timing_clipboard_copy_is_explicit_and_never_uses_history(google, monkey
     assert clipboard == [c.task_report()] and "private history" not in clipboard[0]
     assert b.clearCommandActivity() and not c.history
     assert not b.copyTaskReport() and len(clipboard) == 1
+
+
+def test_v0160_agent_routing_bridge_slots_state_contract_and_isolation(google, monkeypatch, tmp_path):
+    import json
+    from utils import credential_store as store, route_health
+
+    b, values, _ = google
+    c = b.system.commands
+    c.route_health = route_health.RouteHealthTracker(
+        ledger=route_health.SpendLedger(tmp_path / "bridge-spend.sqlite3"),
+    )
+
+    # 1. Initial agentRouting state exposes all 5 routes with paid disabled by default
+    ar = b.state["agentRouting"]
+    assert ar["mode"] == "auto"
+    assert [r["id"] for r in ar["routes"]] == [
+        "openai_sub", "antigravity_sub", "gemini_free", "gemini_paid", "openai_paid"
+    ]
+    by_id = {r["id"]: r for r in ar["routes"]}
+    assert by_id["gemini_paid"]["paidOptIn"] is False and by_id["gemini_paid"]["enabled"] is False
+    assert by_id["openai_paid"]["paidOptIn"] is False and by_id["openai_paid"]["enabled"] is False
+
+    # 2. Cannot enable or pin paid route before explicit Paid Opt-In
+    assert b.setAgentRouteEnabled("openai_paid", True) is False
+    assert b.setAgentRoutingMode("pinned", "openai_paid") is False
+
+    # 3. Reorder, model selection, Paid Opt-In, and Budget limits persist cleanly
+    assert b.moveAgentRoute("gemini_free", "up") is True
+    assert [r["id"] for r in b.state["agentRouting"]["routes"]][:3] == ["openai_sub", "gemini_free", "antigravity_sub"]
+    assert b.setAgentRouteModel("gemini_free", "gemini-2.5-flash") is True
+    assert b.setAgentPaidPolicy("openai_paid", True, True) is True
+    assert b.setAgentRouteBudget("openai_paid", 20.0, "2027-06-30", 10.0) is True
+    assert b.setAgentRouteBudget("openai_paid", 20.0, "invalid-date", 10.0) is False
+
+    # 4. Separate credentials + prefix validation + copy from STT + import legacy Gemini (never leaked in state!)
+    values[store.OPENAI_CREDENTIAL_TARGET] = "sk-stt-secret-key"
+    values[store.DECISION_CREDENTIAL_TARGET] = json.dumps({"key": "AIza-legacy-secret", "cap": 5})
+    assert b.saveAgentRouteKey("gemini_free", "sk-wrong-prefix") is False
+    assert b.saveAgentRouteKey("openai_paid", "AIza-wrong-prefix") is False
+    assert b.copySttOpenAIKeyToAgent() is True
+    assert b.importLegacyGeminiKeyToAgent("gemini_free") is True
+    assert b.saveAgentRouteKey("gemini_paid", "AIza-separate-paid-key") is True
+    state_repr = repr(b.state)
+    for secret in ("sk-stt-secret-key", "AIza-legacy-secret", "AIza-separate-paid-key"):
+        assert secret not in state_repr
+    assert values[store.AGENT_OPENAI_PAID_TARGET] == "sk-stt-secret-key"
+    assert values[store.AGENT_GEMINI_FREE_TARGET] == "AIza-legacy-secret"
+    assert values[store.AGENT_GEMINI_PAID_TARGET] == "AIza-separate-paid-key"
+
+    # 5. Pinning, Agent Bar quick switcher, cooldown reset, spend reset, and fallback banner dismissal
+    assert b.setAgentRoutingMode("pinned", "openai_paid") is True
+    assert b.state["agentRouting"]["mode"] == "pinned"
+    assert b.state["agentRouting"]["pinnedRoute"] == "openai_paid"
+    assert c.select_agent_route("auto", persist=True) is True
+    b.poll()
+    assert b.state["agentRouting"]["mode"] == "auto"
+
+    c.route_health.record_error("openai_paid", route_health.ProviderError("openai_paid", "rate_limited", "Busy", retry_after_s=45.0))
+    c.route_health.ledger.record_usage("openai_paid", "gpt-6.1-terra", 100_000, 10_000, c.agent_routing["routes"]["openai_paid"])
+    c.set_fallback_notice("Switched from OpenAI Paid (Rate limited · 45s) → Gemini Free", "rate_limited")
+    b.poll()
+    ar2 = b.state["agentRouting"]
+    assert ar2["fallbackNotice"].startswith("Switched from OpenAI Paid")
+    paid_row = next(r for r in ar2["routes"] if r["id"] == "openai_paid")
+    assert paid_row["status"] == "cooldown" and paid_row["calls"] == 1
+
+    assert b.resetAgentRouteCooldown("openai_paid") is True
+    assert b.resetAgentRouteSpend("openai_paid") is True
+    b.dismissAgentFallbackNotice()
+    ar3 = b.state["agentRouting"]
+    assert ar3["fallbackNotice"] == ""
+    paid_row3 = next(r for r in ar3["routes"] if r["id"] == "openai_paid")
+    assert paid_row3["status"] == "ready" and paid_row3["calls"] == 0
+
+    # 6. Clearing a key removes only that slot and preserves STT key
+    assert b.clearAgentRouteKey("openai_paid") is True
+    assert store.AGENT_OPENAI_PAID_TARGET not in values
+    assert values[store.OPENAI_CREDENTIAL_TARGET] == "sk-stt-secret-key"
