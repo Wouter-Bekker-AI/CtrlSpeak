@@ -1564,7 +1564,7 @@ def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema
     assert "steps" in task_openai.RESPONSE_SCHEMA["required"]
     assert task_openai.RESPONSE_SCHEMA["additionalProperties"] is False
     assert task_openai.ANNOTATION_ITEM_SCHEMA["additionalProperties"] is False
-    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v9"
+    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v10"
     assert {"circle", "step", "erase"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["properties"]["kind"]["enum"])
     assert {"stepNumber", "spotlight", "pin"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["required"])
 
@@ -3355,11 +3355,13 @@ def test_v0162_non_autonomous_rejected_steps_batch_recovers_cleanly_without_send
 def test_v0163_rightclick_element_id_parsing_dispatch_and_settle(rig, monkeypatch):
     from utils import task_openai
 
-    # Prompt instructions document rightclick #N and hidden-extension F2 hint
+    # Prompt instructions document rightclick #N, single-turn click batching, and hidden-extension F2 hint
     assert "rightclick #N" in task_openai.OPENAI_INSTRUCTIONS
-    assert "omit .txt/extension" in task_openai.OPENAI_INSTRUCTIONS
+    assert "double extension" in task_openai.OPENAI_INSTRUCTIONS
+    assert "Never put two `click` or `type #N`" in task_openai.OPENAI_INSTRUCTIONS
     assert "rightclick #N" in task_model.INSTRUCTIONS
-    assert "omit .txt/extension" in task_model.INSTRUCTIONS
+    assert "double extension" in task_model.INSTRUCTIONS
+    assert "Never put two click or type #N" in task_model.INSTRUCTIONS
 
     v1 = screen(1, "draft.txt")
     v2 = screen(2, "draft.txt", "Rename")
@@ -3550,3 +3552,91 @@ def test_v0163_adaptive_wide_overview_edge_parallel_prefetch_uia_and_latency_tel
     assert route_st["lastLatencyMs"] >= 1
     assert route_st["avgLatencyMs"] >= 1
     assert route_st["successRatePct"] == 100
+
+
+def test_v0164_malformed_steps_sanitization_and_runner_recovery(monkeypatch, tmp_path):
+    # 1. _validate_answer strips whitespace and drops empty/whitespace-only steps cleanly
+    clean = task_model._validate_answer({
+        "action": "press ctrl+f",
+        "steps": ["  ", 'type "alpha"', "", "  press enter  "],
+        "expect": "Search",
+        "review": False,
+    })
+    assert clean["steps"] == ['type "alpha"', "press enter"]
+
+    # 2. Non-list, non-string, >12 items, or non-printable chars raise BadStepsFormat (subclass of Unavailable)
+    for bad in ("not-a-list", [123], ["wait 100"] * 13, ["bad\x00step"]):
+        with pytest.raises(task_model.BadStepsFormat):
+            task_model._validate_answer({"action": "wait 100", "steps": bad, "expect": "x", "review": False})
+
+    # 3. Runner recovers cleanly from BadStepsFormat mid-task (ZERO input sent!) instead of aborting
+    v1 = _desktop_view(1, color="white", label="Ready")
+    live = _openai_rig(monkeypatch, tmp_path, screens=[v1], replies=[
+        {"action": "wait 100", "steps": [None, 42], "expect": "Bad steps", "review": False, "annotations": []},
+        answer('reply "Recovered after malformed steps"'),
+    ])
+    live.run("Find target text and report")
+    assert len(live.contexts) == 2
+    assert "Invalid batch steps (no input sent)" in live.contexts[1]["previous_steps"][0]["observed"]
+    assert "Recovered after malformed steps" in live.cmd.task_detail
+
+    # 4. Pre-execution batch rejections allow up to 5 zero-input recoveries with explicit click/#N guidance
+    live2 = _openai_rig(monkeypatch, tmp_path, screens=[v1], replies=[
+        {"action": "click 100 100", "steps": ["click 200 200"], "expect": "Two clicks", "review": False, "annotations": []},
+        {"action": "click 100 100", "steps": ["click 200 200"], "expect": "Two clicks", "review": False, "annotations": []},
+        {"action": "click 100 100", "steps": ["click 200 200"], "expect": "Two clicks", "review": False, "annotations": []},
+        {"action": "click 100 100", "steps": ["click 200 200"], "expect": "Two clicks", "review": False, "annotations": []},
+        answer('reply "Sent single action cleanly"'),
+    ])
+    live2.run("Fill form and check box")
+    assert len(live2.contexts) == 5
+    assert "Never put two click or type #N" in live2.contexts[-1]["previous_steps"][-1]["observed"]
+    assert "Sent single action cleanly" in live2.cmd.task_detail
+
+
+def test_v0164_paraphrased_multi_token_corroborates_and_explorer_hidden_ext_hint(monkeypatch):
+    # 1. Paraphrased multi-token done evidence succeeds when all real identifiers match screen
+    view = screen(1, "OPENED: Item 26 · Billing Alerts")
+    assert view.corroborates("Clicked Item 26 · Billing Alerts in the right detail pane")
+    assert view.corroborates("Item 26 Billing Alerts opened in main content panel")
+    assert view.corroborates("Billing Alerts is now opened in the right detail pane")
+
+    # Still strictly fail-closed on mismatched numbers, hallucinated nouns, pure framing words, or unverified status
+    assert not view.corroborates("Clicked Item 27 · Billing Alerts in the right detail pane")
+    assert not view.corroborates("Opened right detail pane")
+    assert not screen(1, "Page 26").corroborates("Clicked Item 26 in Antarctica")
+    assert not screen(1, "Unchanged").corroborates("Item archived")
+    assert not screen(1, "Blank").corroborates("Already fullscreen")
+
+    # 2. File Explorer observe() emits explorer_hint when HideFileExt=1, and omits it on ordinary apps
+    exp_target = desktop.Target(710, 720, 730, "File Explorer")
+    chrome_target = desktop.Target(711, 721, 731, "Chrome")
+    hit = Hit(exp_target, "listitem", "report_draft", (20, 40, 140, 24), "item-1", raw_name="report_draft")
+    frame = Image.new("RGB", (640, 360), "white")
+
+    monkeypatch.setattr(win, "_default_input_desktop", lambda: True)
+    monkeypatch.setattr(win, "bounds", lambda t: (0, 0, 640, 360))
+    monkeypatch.setattr(win, "visible", lambda t, pt: True)
+    monkeypatch.setattr(win, "elements", lambda t: [hit])
+    monkeypatch.setattr(desk, "_explorer_hides_extensions", lambda: True)
+    monkeypatch.setattr(desk, "_display_key", lambda: ((1, (0, 0, 640, 360)),))
+    monkeypatch.setattr(desk.screen_vision, "capture_desktop", lambda rows: (frame, (0, 0, 640, 360)))
+    monkeypatch.setattr(desk.screen_vision, "capture_masked", lambda box, rows: frame)
+    monkeypatch.setattr(desk.screen_vision, "read_text", lambda img: [])
+
+    exp_row = SimpleNamespace(target=exp_target, title="Scratch", minimized=False,
+                              display=SimpleNamespace(number=1, rect=(0, 0, 640, 360)), rect=(0, 0, 640, 360))
+    monkeypatch.setattr(desk, "_inventory_for_observe", lambda t: ([exp_row], [], None))
+    monkeypatch.setattr(desktop, "foreground", lambda: exp_target)
+    v_exp_fd = desk.observe(1, exp_target, "Rename report_draft to report_final.txt", True, lambda: True, full_desktop=True)
+    assert "explorer_hint" in v_exp_fd.prompt and "WITHOUT the extension" in v_exp_fd.prompt["explorer_hint"]
+    v_exp_win = desk.observe(2, exp_target, "Rename report_draft to report_final.txt", False, lambda: True, full_desktop=False)
+    assert "explorer_hint" in v_exp_win.prompt
+
+    # Non-Explorer window NEVER gets explorer_hint
+    ch_row = SimpleNamespace(target=chrome_target, title="Form", minimized=False,
+                             display=SimpleNamespace(number=1, rect=(0, 0, 640, 360)), rect=(0, 0, 640, 360))
+    monkeypatch.setattr(desk, "_inventory_for_observe", lambda t: ([ch_row], [], None))
+    monkeypatch.setattr(desktop, "foreground", lambda: chrome_target)
+    v_ch = desk.observe(3, chrome_target, "Submit form", True, lambda: True, full_desktop=True)
+    assert "explorer_hint" not in v_ch.prompt

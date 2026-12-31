@@ -212,6 +212,56 @@ _CORROBORATE_STOPWORDS = frozenset({
     "displays", "displaying", "displayed", "visible", "verified", "matching",
     "matches", "matched", "successfully", "confirmed", "currently",
 })
+# Neutral action/layout narration words used when models paraphrase completion
+# evidence (e.g. "Clicked Item 26 Billing Alerts in right detail pane"). Never
+# enough on their own, and never includes state claims like fullscreen/archived.
+_CORROBORATE_FRAMING_WORDS = frozenset({
+    "clicked", "click", "selected", "select", "opened", "open", "renamed", "rename",
+    "scrolled", "scroll", "navigated", "typed", "entered", "filled", "found", "located",
+    "switched", "moved", "changed", "updated", "completed", "finished", "done",
+    "appears", "appeared", "appear", "reads", "read", "says", "saying",
+    "pane", "panel", "sidebar", "section", "banner", "header", "heading", "area",
+    "right", "left", "top", "bottom", "main", "detail", "details", "content",
+    "page", "screen", "window", "dialog", "tab", "list", "menu", "field", "box",
+    "file", "folder", "item", "entry", "row", "button", "link", "text", "label",
+})
+_EXPLORER_APPS = frozenset({"explorer", "file explorer"})
+_EXPLORER_HIDDEN_EXT_HINT = (
+    'File Explorer is hiding file extensions: when renaming with F2 or Rename, '
+    'type ONLY the base name WITHOUT the extension (e.g. "report_final", NOT "report_final.txt") '
+    'to avoid double extensions (.txt.txt).'
+)
+
+
+def _explorer_hides_extensions() -> bool:
+    """Return True when Windows File Explorer hides known file extensions (HideFileExt != 0)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, "HideFileExt")
+            return bool(int(val))
+    except OSError:
+        return True
+    except Exception:
+        return False
+
+
+def _maybe_explorer_hint(app_name: str, controls: list[dict], goal: str) -> str:
+    if str(app_name or "").casefold() not in _EXPLORER_APPS:
+        return ""
+    if _explorer_hides_extensions():
+        return _EXPLORER_HIDDEN_EXT_HINT
+    # Fallback for tests / non-Win32: inline Explorer rename edit without a dot while goal names an extension.
+    if re.search(r"\b[\w-]+\.[a-z0-9]{2,5}\b", str(goal or ""), re.I):
+        for el in controls or ():
+            if el.get("role") == "edit" and el.get("focused") and el.get("label") and "." not in str(el["label"]):
+                return _EXPLORER_HIDDEN_EXT_HINT
+    return ""
 _SINGLE_WORD_KNOWN_APPS = frozenset(
     name for name in (*BUILTIN_APPS.keys(), *APP_PATHS.keys()) if " " not in name and len(name) >= 4
 )
@@ -595,6 +645,7 @@ class View:
             w for w in ev_words
             if w not in _CORROBORATE_STOPWORDS and w not in hard_word_pieces and not w.isdigit()
         ]
+        core_words = [w for w in salient_words if w not in _CORROBORATE_FRAMING_WORDS]
         mentioned_apps = [w for w in ev_words if w in _SINGLE_WORD_KNOWN_APPS]
 
         def _matches_chunks(chunks, *, allow_joined_exact=False):
@@ -623,12 +674,20 @@ class View:
                 if salient_words:
                     if has_strong:
                         return any(w in corpus_words for w in salient_words)
-                    return all(w in corpus_words for w in salient_words)
+                    check_words = core_words or salient_words
+                    if all(w in corpus_words for w in check_words):
+                        return True
+                    matched_salient = sum(1 for w in salient_words if w in corpus_words)
+                    return matched_salient >= 2
                 return True
             # Pure descriptive / multi-clause evidence without numbers or codes:
-            # require every salient non-stopword token to appear in the corpus.
+            # require every salient non-stopword token (or every non-framing core
+            # identifier token when >= 2 core identifiers exist) to appear on screen.
             if len(ev_words) >= 2 and salient_words:
-                return all(w in corpus_words for w in salient_words)
+                if all(w in corpus_words for w in salient_words):
+                    return True
+                if len(core_words) >= 2 and all(w in corpus_words for w in core_words):
+                    return True
             return False
 
         if _matches_chunks(labels, allow_joined_exact=bool(self.prompt.get("local_ocr"))):
@@ -1078,6 +1137,9 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
         )
         if elevated:
             prompt["elevated_windows"] = _elevated_summary(elevated, view_box=desktop_box)
+        explorer_hint = _maybe_explorer_hint(active_app, lines, goal)
+        if explorer_hint:
+            prompt["explorer_hint"] = explorer_hint
         if scope == "zoom":
             prompt["zoom_box"] = list(view_box)
         if ocr:
@@ -1132,6 +1194,9 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
         prompt["monitors"] = monitors_meta
     if elevated:
         prompt["elevated_windows"] = _elevated_summary(elevated)
+    explorer_hint = _maybe_explorer_hint(target.app, lines, goal)
+    if explorer_hint:
+        prompt["explorer_hint"] = explorer_hint
     try:
         captured = screen_vision.capture_masked(box, all_rows)
         image = downscale(captured, 1440)

@@ -317,6 +317,7 @@ class Runner:
         self.seq = 0
         self.refreshes = 0
         self.recoveries = 0
+        self.batch_recoveries = 0
         self.ocr = False
         self.zoom_box = None
         # The observation scope and destination stay paired per turn; ranked failover
@@ -1441,10 +1442,26 @@ class Runner:
             return self._guide_turn(current)
         for turn in range(LIMIT+1):
             self.stage("checking", "Choosing the next action", activity="plan")
-            if self.notes:
-                answer, current = self._plan_with_failover(current, self.history, notes=self.notes)
-            else:
-                answer, current = self._plan_with_failover(current, self.history)
+            try:
+                if self.notes:
+                    answer, current = self._plan_with_failover(current, self.history, notes=self.notes)
+                else:
+                    answer, current = self._plan_with_failover(current, self.history)
+            except task_model.BadStepsFormat as exc:
+                if getattr(self, "batch_recoveries", 0) >= 5 or not self.valid():
+                    raise
+                self.recoveries += 1
+                self.batch_recoveries = getattr(self, "batch_recoveries", 0) + 1
+                self.history.append(dict(
+                    action="(malformed steps)",
+                    expected="",
+                    observed=(
+                        f"Invalid batch steps (no input sent): {exc} "
+                        "Return ONE single-line action with steps: [] (zero extra steps)."
+                    ),
+                    screen_changed=False,
+                ))
+                continue
             raw_steps = list(answer.get("steps") or ())
             raw_lines = [answer["action"], *raw_steps]
             permissions.reject_sensitive_lines(raw_lines)
@@ -1468,16 +1485,20 @@ class Runner:
             except Unavailable as exc:
                 msg = str(exc).casefold()
                 can_recover_batch = len(raw_lines) > 1
-                if ((not self.autonomous and not can_recover_batch) or self.recoveries >= 3 or not self.valid()
-                        or (len(raw_lines) == 1 and not any(token in msg for token in RECOVERABLE_ERRORS))):
+                if can_recover_batch:
+                    if getattr(self, "batch_recoveries", 0) >= 5 or not self.valid():
+                        raise
+                    self.batch_recoveries = getattr(self, "batch_recoveries", 0) + 1
+                elif (not self.autonomous or self.recoveries >= 3 or not self.valid()
+                        or not any(token in msg for token in RECOVERABLE_ERRORS)):
                     raise
                 self.recoveries += 1
                 if len(raw_lines) > 1 and not self.autonomous:
                     obs_msg = f"Invalid batch (no input sent): {exc} Return one valid single-line action with steps=[]."
                 elif len(raw_lines) > 1:
                     obs_msg = (
-                        f"Invalid batch (no input sent): {exc} Return either a safe batch "
-                        "(no pre-batch coordinates after layout changes) or one single-line action."
+                        f"Invalid batch (no input sent): {exc} Never put two click or type #N actions in one turn — "
+                        "return ONE single-line action with steps: [] now."
                     )
                 else:
                     obs_msg = f"Invalid action (no input sent): {exc} Return one valid single-line action."

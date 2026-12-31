@@ -4,6 +4,14 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.16.4 — 2026-12-31
+
+- **Lightweight-Model Agent Resilience (`utils/task_model.py`, `utils/desktop_tasks.py`, `utils/task_desktop.py`, `utils/task_openai.py`):**
+  - Sanitized whitespace-only entries in planner `steps` and converted malformed `steps` payloads into recoverable `BadStepsFormat` feedback (zero desktop input dispatched) instead of terminating multi-turn tasks mid-run.
+  - Upgraded `View.corroborates()` with neutral framing-word filtering so genuine paraphrased `done` completions whose numbers and salient on-screen identifiers all verify via UIA/OCR succeed cleanly while remaining strictly fail-closed on wrong numbers or unverified claims.
+  - Added read-only Windows `HideFileExt` detection (`current_screen.explorer_hint`) on File Explorer windows so inline F2 renames omit `.txt`/extensions when Explorer hides extensions (preventing `file.txt.txt` double extensions).
+  - Clarified single-click/field batching rules across OpenAI and Gemini/subscription prompts (`PROMPT_CACHE_KEY` bumped to `v10`) and separated zero-input pre-execution batch recoveries (`5`) from local execution error recoveries (`3`).
+
 ## 0.16.3 — 2026-12-31
 
 - **Add Parallel Speculative Capture + UIA Prefetch & Adaptive Wide Dual-Monitor Overview (`utils/screen_windows.py`, `utils/task_desktop.py`, `utils/voice_commands.py`, `utils/command_panel.py`):** Added non-throwing `warm_reader()`, parallelized desktop capture + overview encoding with UIA scanning inside `prefetch_desktop()` (cutting warm Turn-1 `observe()` from ~250 ms to ~0 ms while respecting `ProtectedField` and screen privacy), forwarded pre-focus foreground targets on `Ctrl+Space`, and bumped `balanced` overview resolution `2048 → 2400` on ultra-wide multi-monitor desktops (`aspect >= 2.6`).

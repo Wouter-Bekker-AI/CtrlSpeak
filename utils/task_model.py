@@ -47,7 +47,7 @@ press enter to submit a search, press tab, press escape,
 press backspace, press del, press f2, press f5, press alt+left, press ctrl+a,
 press ctrl+c, press ctrl+v, press ctrl+z, press ctrl+f, press ctrl+l,
 press ctrl+t, press ctrl+plus, press ctrl+minus, press down, press up, wait 500.
-In File Explorer when file extensions are hidden, omit .txt/extension when renaming with F2.
+In File Explorer when file extensions are hidden (e.g. "report_draft" shows without ".txt"), type ONLY the base name without ".txt"/extension (e.g. type "report_final", NEVER "report_final.txt") to avoid double extensions (.txt.txt).
 scroll 0 0 0 -4 scrolls down (+4 up). With an image, scroll X Y 0 -4 scrolls
 a pane under a point. Use point "exact visible text" to click a visible button,
 tab, or canvas control found in ocr_elements when no UIA #N ID exists. When an image is supplied,
@@ -57,6 +57,7 @@ On tall pages, prefer press ctrl+f followed by type "keyword" and press enter in
 For predictable safe sequences (e.g. open "Calculator" then type "142.5*3.2-18.4" then press enter,
 or focus #N then type "query" then press enter), put 0-5 follow-up action lines in steps.
 Never bundle review=true, done, reply, say, or pre-batch #N IDs after a layout-changing step.
+Never put two click or type #N actions in one batch (click checkboxes/buttons and fill separate fields one turn at a time; only batch click/focus -> type -> press or press ctrl+f -> type -> press enter).
 Do not bundle steps when submitting/saving forms or when any step requires review; return steps: [] and one single-line action instead.
 Use open for URLs, never type them into a web page or launch command interpreters.
 Only perform actions the requested goal needs. Never transmit secrets.
@@ -157,6 +158,10 @@ def _resolve_provider(commands) -> str:
     return "gemini"
 
 
+class BadStepsFormat(Unavailable):
+    """Malformed planner steps list (recoverable without sending any desktop input)."""
+
+
 def _validate_answer(answer) -> dict:
     if (not isinstance(answer, dict)
             or not {"action", "expect", "review"} <= set(answer)
@@ -175,10 +180,21 @@ def _validate_answer(answer) -> dict:
         answer = dict(answer, annotations=[])
     if "steps" in answer:
         raw_steps = answer["steps"]
-        if (not isinstance(raw_steps, list) or len(raw_steps) > 12
-                or not all(isinstance(s, str) and 0 < len(s) <= 2200 and s.isprintable() for s in raw_steps)):
-            raise Unavailable("Unexpected batch steps format. Task stopped.")
-        answer = dict(answer, steps=list(raw_steps[:5]))
+        if not isinstance(raw_steps, list):
+            raise BadStepsFormat("Unexpected batch steps format. Task stopped.")
+        cleaned_steps: list[str] = []
+        for entry in raw_steps:
+            if not isinstance(entry, str):
+                raise BadStepsFormat("Unexpected batch steps format. Task stopped.")
+            trimmed = entry.strip()
+            if not trimmed:
+                continue
+            if len(trimmed) > 2200 or not trimmed.isprintable():
+                raise BadStepsFormat("Unexpected batch steps format. Task stopped.")
+            cleaned_steps.append(trimmed)
+        if len(cleaned_steps) > 12:
+            raise BadStepsFormat("Unexpected batch steps format. Task stopped.")
+        answer = dict(answer, steps=cleaned_steps[:5])
     else:
         answer = dict(answer, steps=[])
     return answer

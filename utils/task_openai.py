@@ -29,7 +29,7 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-5.4",
     "gpt-5.4-mini",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v9"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v10"
 _PACE_JPEG = {
     "quick": (74, 2),
     "balanced": (80, 2),
@@ -179,7 +179,9 @@ PRACTICAL WINDOWS & BROWSER WORKFLOWS:
 - In native Windows Save As / Open dialogs, press alt+n focuses the File name box and press alt+s
   (or enter) saves cleanly.
 - In File Explorer, press alt+d focuses the address bar, ctrl+shift+n creates a new folder, and
-  f2 renames the selected item. In File Explorer when file extensions are hidden, omit .txt/extension when renaming with F2.
+  f2 renames the selected item. When File Explorer hides extensions (e.g. "report_draft" shows
+  without ".txt"), type ONLY the base name WITHOUT ".txt"/extension (e.g. type "report_final",
+  NEVER "report_final.txt") or Windows creates a double extension (.txt.txt).
 - In VS Code / editors, ctrl+p opens Quick Open, ctrl+shift+p opens Command Palette, and type
   preserves leading indentation spaces and \\t tabs.
 - Use window "..." to move, snap, maximize, minimize, or restore windows cleanly across Display 1
@@ -278,6 +280,9 @@ MULTI-ACTION BATCHING (`steps` array, 0 to 5 extra action lines after `action`, 
   - Launch/focus + type: `action: 'open "Calculator"'`, `steps: ['type "142.5*3.2-18.4"', "press enter"]`
   - Hover + reveal + click: `action: "move 700 400"`, `steps: ["wait 250", "click 860 610"]`
   - Save dialog: `action: "press alt+n"`, `steps: ['type "report.txt"', "press alt+s"]`
+- Never put two `click` or `type #N` actions in one batch (click checkboxes, dropdowns, and
+  buttons one turn at a time; only batch `click/focus -> type -> press` or `press ctrl+f ->
+  type -> press enter`).
 - After any click, key press, typing, scroll, drag, window change or launch, ask for a fresh
   observation before using coordinates or a control ID. Finish a batch at a URL launch or
   an action that may open a dialog or switch windows. Keystrokes must stay in the intended window.
