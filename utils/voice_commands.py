@@ -1023,8 +1023,8 @@ class Commands:
             if self._has_agent_key("gemini_free"):
                 return True
             if self.decision.enabled and str(getattr(self.decision, "_key", "") or "").strip():
-                from utils import screen_vision, task_model
-                return screen_vision._generate is task_model._ORIG_SCREEN_VISION_GENERATE
+                from utils import screen_vision
+                return screen_vision._generate is screen_vision._ORIG_GENERATE
         return False
 
     def prepare_capture(self) -> bool:

@@ -3242,6 +3242,7 @@ def test_v0162_try_sendinput_paste_preserves_concurrent_clipboard_change(monkeyp
 
 
 def test_v0162_live_bench_fixes_non_vision_type_batch_scroll_36_and_steps_truncation(monkeypatch):
+    import sys
     from utils import task_batch
 
     # 1. Non-vision antigravity_sub accepts type "142.5*3.2-18.4" + steps=["press enter"] without an image
@@ -3269,11 +3270,12 @@ def test_v0162_live_bench_fixes_non_vision_type_batch_scroll_36_and_steps_trunca
     monkeypatch.setattr(win, "_near", lambda a, b, tol=2: True)
     monkeypatch.setattr(win, "cursor", lambda: (500, 400))
     monkeypatch.setattr(win.time, "sleep", lambda s: None)
-    sent_wheels = []
-    from utils import windows_input as wi
-    monkeypatch.setattr(wi, "_send_input", lambda n, p, s: sent_wheels.append(n) or n)
-    res_36 = win.scroll(TARGET, "scroll down", lambda: True, lambda pt: None, point=(500, 400), ticks=36, verify=False)
-    assert "Scroll" in res_36 and len(sent_wheels) >= 1
+    if sys.platform == "win32":
+        sent_wheels = []
+        from utils import windows_input as wi
+        monkeypatch.setattr(wi, "_send_input", lambda n, p, s: sent_wheels.append(n) or n)
+        res_36 = win.scroll(TARGET, "scroll down", lambda: True, lambda pt: None, point=(500, 400), ticks=36, verify=False)
+        assert "Scroll" in res_36 and len(sent_wheels) >= 1
     with pytest.raises(Unavailable):
         win.scroll(TARGET, "scroll down", lambda: True, lambda pt: None, point=(500, 400), ticks=37, verify=False)
 

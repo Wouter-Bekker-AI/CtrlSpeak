@@ -190,6 +190,9 @@ def _generate(key, payload):
         conn.close()
 
 
+_ORIG_GENERATE = _generate
+
+
 def _payload(image, goal):
     from utils.freefall.gate import encode_jpeg, downscale
     jpeg = encode_jpeg(downscale(image, 1536), quality=88)

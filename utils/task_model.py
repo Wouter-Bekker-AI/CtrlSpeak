@@ -235,9 +235,9 @@ def next_turn_for_route(
         dec = getattr(commands, "decision", None)
         dec_key = str(getattr(dec, "_key", "") or "").strip() if getattr(dec, "enabled", False) else ""
         if not key and route_id == "gemini_free" and dec_key:
-            # Preserve legacy monkeypatched screen_vision._generate tests while giving
-            # real Decision 2 users full dual-monitor vision via task_gemini.next_action.
-            if screen_vision._generate is not _ORIG_SCREEN_VISION_GENERATE:
+            # Preserve legacy monkeypatched screen_vision._generate tests (regardless of import order!)
+            # while giving real Decision 2 users full dual-monitor vision via task_gemini.next_action.
+            if screen_vision._generate is not screen_vision._ORIG_GENERATE:
                 answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
             elif task_gemini.next_action is _ORIG_GEMINI_NEXT_ACTION:
                 answer, usage = task_gemini.next_action(
@@ -276,7 +276,7 @@ _ORIG_CODEX_NEXT_ACTION = task_codex.next_action
 _ORIG_GEMINI_NEXT_ACTION = task_gemini.next_action
 _ORIG_OPENAI_NEXT_ACTION = task_openai.next_action
 _ORIG_OPENAI_NEXT_ACTION_WITH_USAGE = task_openai.next_action_with_usage
-_ORIG_SCREEN_VISION_GENERATE = screen_vision._generate
+_ORIG_SCREEN_VISION_GENERATE = screen_vision._ORIG_GENERATE
 
 
 def next_turn(commands, goal, history, view, valid, *, notes=(), pace: str = "balanced"):

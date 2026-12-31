@@ -381,7 +381,7 @@ class Runner:
                 has_live_decision_key = bool(
                     getattr(dec, "enabled", False)
                     and str(getattr(dec, "_key", "") or "").strip()
-                    and screen_vision._generate is task_model._ORIG_SCREEN_VISION_GENERATE
+                    and screen_vision._generate is screen_vision._ORIG_GENERATE
                 )
                 if has_dedicated or has_live_decision_key:
                     self.route = f"Gemini Free ({self.model})"
