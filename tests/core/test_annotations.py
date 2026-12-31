@@ -311,3 +311,38 @@ def test_v0161_circle_step_spotlight_pin_erase_and_freefall_draw_parity():
     )
     ids = [m["id"] for m in after_evict]
     assert "pin0" in ids and "new1" in ids and "m1" not in ids
+
+
+def test_v0162_per_mark_anchoring_preserves_valid_and_pinned_desktop_marks_while_failing_closed_on_other_apps(monkeypatch):
+    from utils import screen_windows as win
+
+    view = SimpleNamespace(
+        window_bounds={(101, 50): (0, 0, 1000, 800)},
+        hits={1: SimpleNamespace(window=SimpleNamespace(hwnd=101, pid=50))},
+    )
+
+    def fake_window_at(pt):
+        x, y = pt
+        if x < 1000 and y < 800:
+            return (101, 50, "Notepad", "Notes")
+        if x >= 1500:
+            return (999, 88, "OtherApp", "Unobserved")
+        return (555, 12, "explorer", "Program Manager")  # desktop wallpaper
+
+    monkeypatch.setattr(win, "window_at", fake_window_at)
+    monkeypatch.setattr(win, "bounds", lambda target: (0, 0, 1000, 800))
+    monkeypatch.setattr(win, "visible", lambda target, pt: True)
+
+    marks = [
+        {"id": "m1", "kind": "step", "stepNumber": 1, "element": 1, "rect": [100, 100, 80, 30], "targetRect": [100, 100, 80, 30]},
+        {"id": "m2", "kind": "callout", "pin": True, "targetRect": [1200, 100, 10, 10], "text": "Desktop reminder"},
+        {"id": "m3", "kind": "box", "rect": [1600, 100, 80, 30], "text": "Unobserved app"},
+    ]
+    kept, anchors, anchor_ids = ann.bind_anchors_per_mark(view, marks)
+    # m1 (valid window mark) and m2 (pinned desktop note) survive; ONLY m3 (unobserved third-party app) is dropped!
+    assert [m["id"] for m in kept] == ["m1", "m2"]
+    assert len(anchors) == 1 and anchor_ids == ("m1",)
+
+    # Batch containing ONLY marks on an unobserved third-party app still fails closed cleanly!
+    kept_bad, anchors_bad, _ = ann.bind_anchors_per_mark(view, [marks[2]])
+    assert kept_bad == [] and anchors_bad == ()

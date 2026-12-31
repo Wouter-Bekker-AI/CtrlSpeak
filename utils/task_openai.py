@@ -29,7 +29,7 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-5.4",
     "gpt-5.4-mini",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v7"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v8"
 _PACE_JPEG = {
     "quick": (74, 2),
     "balanced": (80, 2),
@@ -173,6 +173,9 @@ PRACTICAL WINDOWS & BROWSER WORKFLOWS:
 - In Chrome/Edge, prefer press alt+d or ctrl+l followed by type "https://..." and press enter to
   navigate inside the CURRENT browser window/profile instead of launching a separate browser window.
 - Use note "..." to jot down data across scrolls or tabs before pasting/typing everything in one shot.
+- On tall web pages or long documents, prefer press ctrl+f followed by type "keyword" and press enter
+  (in one batch) to jump directly to target text instead of blind multi-turn scrolling. When using
+  scroll X Y, ensure X Y lands inside the target window's content area (not taskbar or desktop wallpaper).
 - In native Windows Save As / Open dialogs, press alt+n focuses the File name box and press alt+s
   (or enter) saves cleanly.
 - In File Explorer, press alt+d focuses the address bar, ctrl+shift+n creates a new folder, and
@@ -218,7 +221,7 @@ ACTIONS (return exactly ONE single-line action, straight double quotes around st
 - double X Y                  Double-click visual point.
 - rightclick X Y              Right-click visual point.
 - drag X1 Y1 X2 Y2            Drag from X1 Y1 to X2 Y2.
-- scroll X Y 0 -12            Scroll down at X Y up to 24 ticks (+12 scrolls up; 0 0 0 -12 for active window).
+- scroll X Y 0 -12            Scroll down at X Y up to 36 ticks (+12 scrolls up; 0 0 0 -12 for active window).
 - inspect "monitor 2"         Zoom into full crisp view of Monitor 1 or Monitor 2.
 - inspect X Y W H             Zoom into a 1:1 native-pixel close-up of box (X, Y, W, H).
 - note "text"                 Zero-mutation working-memory scratchpad (max 12 notes, 400 chars each)

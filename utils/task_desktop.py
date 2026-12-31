@@ -867,6 +867,71 @@ def _elevated_summary(elevated, view_box=None):
     return rows
 
 
+_OCR_AUTO_APPS = frozenset({
+    "chrome", "edge", "firefox", "brave", "vivaldi", "opera",
+    "electron", "spotify", "discord", "code", "vscode", "obs", "figma",
+})
+_ORIG_READ_TEXT = screen_vision.read_text
+
+
+def _spatial_ocr_elements(ocr_lines, image_size, uia_lines, *, limit: int = 48) -> list[dict]:
+    """Build compact scrubbed spatial OCR items deduplicated against interactive UIA controls."""
+    from utils.screen_privacy import scrub
+
+    iw = max(1, int(image_size[0])) if image_size and len(image_size) == 2 else 1
+    ih = max(1, int(image_size[1])) if image_size and len(image_size) == 2 else 1
+    uia_labels = {
+        " ".join(str(item.get("label") or "").casefold().split())
+        for item in (uia_lines or ())
+        if isinstance(item, dict) and item.get("label")
+    }
+    elements: list[dict] = []
+    seen_keys: set[tuple[str, int, int]] = set()
+    for line in ocr_lines or ():
+        if not isinstance(line, (list, tuple)) or not line:
+            continue
+        words = [w for w in line if isinstance(w, dict) and str(w.get("text") or "").strip()]
+        if not words:
+            continue
+        raw_text = " ".join(str(w.get("text") or "").strip() for w in words)
+        clean_text = scrub(" ".join(raw_text.split()))[:80]
+        if not clean_text:
+            continue
+        norm_text = clean_text.casefold()
+        if norm_text in uia_labels:
+            continue
+        rects = [
+            w.get("rect") for w in words
+            if isinstance(w.get("rect"), (list, tuple)) and len(w.get("rect")) == 4
+        ]
+        if not rects:
+            continue
+        x1 = min(int(r[0]) for r in rects)
+        y1 = min(int(r[1]) for r in rects)
+        x2 = max(int(r[0]) + max(1, int(r[2])) for r in rects)
+        y2 = max(int(r[1]) + max(1, int(r[3])) for r in rects)
+        bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+        cx_pct = max(0, min(100, round(100.0 * (x1 + bw / 2.0) / iw)))
+        cy_pct = max(0, min(100, round(100.0 * (y1 + bh / 2.0) / ih)))
+        dedup_key = (norm_text, cx_pct // 4, cy_pct // 4)
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+        elements.append({
+            "text": clean_text,
+            "center_percent": [cx_pct, cy_pct],
+            "rect_percent": [
+                max(0, min(100, round(100.0 * x1 / iw))),
+                max(0, min(100, round(100.0 * y1 / ih))),
+                max(1, min(100, round(100.0 * bw / iw))),
+                max(1, min(100, round(100.0 * bh / ih))),
+            ],
+        })
+        if len(elements) >= limit:
+            break
+    return elements
+
+
 def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_desktop=False,
             zoom_box=None, use_prefetch=False, overview_edge=2048):
     if not valid():
@@ -982,7 +1047,33 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
     if not valid() or not same(command_desktop.foreground(), target):
         raise Unavailable("Window changed during inspection.")
     table, hits, lines = table_for(sequence, box, rows, goal)
-    prompt = dict(app=target.app, open_apps=names, controls=lines)
+    monitors_meta = []
+    try:
+        monitors_meta = [
+            {"number": int(m["number"]), "primary": bool(m.get("primary"))}
+            for m in (win.display_rects() or ())
+            if isinstance(m, dict) and m.get("number") is not None
+        ]
+    except Exception:
+        monitors_meta = []
+    open_windows = _window_summary(apps, target)
+    active_row = next((r for r in open_windows if r.get("active")), None)
+    active_state = (
+        "fullscreen" if active_row and active_row.get("fullscreen")
+        else "maximized" if active_row and active_row.get("maximized")
+        else ("maximized" if _is_zoomed(target.hwnd) else "normal")
+    )
+    prompt = dict(
+        app=target.app,
+        active_window_state=active_state,
+        open_apps=names,
+        open_windows=open_windows,
+        controls=lines,
+    )
+    if monitors_meta:
+        prompt["monitors"] = monitors_meta
+    if elevated:
+        prompt["elevated_windows"] = _elevated_summary(elevated)
     try:
         captured = screen_vision.capture_masked(box, all_rows)
         image = downscale(captured, 1440)
@@ -990,10 +1081,20 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
         image = None
     if image and share_image:
         prompt["image_size"] = list(image.size)
-    if image and (ocr or not lines):
+    wants_auto_ocr = (
+        ocr
+        or not lines
+        or len(lines) <= 10
+        or (target.app or "").strip().casefold() in _OCR_AUTO_APPS
+    )
+    can_run_ocr = ocr or not lines or (sys.platform == "win32") or (screen_vision.read_text is not _ORIG_READ_TEXT)
+    if image and wants_auto_ocr and can_run_ocr:
         try:
             text = screen_vision.read_text(image)
             prompt["local_ocr"] = [" ".join(w["text"] for w in line)[:128] for line in text[:36]]
+            ocr_elems = _spatial_ocr_elements(text, image.size, lines, limit=48)
+            if ocr_elems:
+                prompt["ocr_elements"] = ocr_elems
         except Unavailable:
             pass
     return View(target, box, table, hits, prompt, image, tuple(apps),

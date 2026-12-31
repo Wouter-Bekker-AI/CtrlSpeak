@@ -496,6 +496,15 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         def dismissAgentFallbackNotice(self):
             calls.append(("dismiss_fallback",))
 
+        @Slot()
+        def dismissVisionNotice(self):
+            calls.append(("dismiss_vision",))
+
+        @Slot(result=bool)
+        def copyDiagnosticReport(self):
+            calls.append(("copy_diagnostics",))
+            return True
+
     bridge = RoutingSpyBridge(offline=True, start_timer=False)
     sample_routing = {
         "mode": "auto",
@@ -505,6 +514,7 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         "activeModel": "gemini-helium-high",
         "activeModelLabel": "Helium High",
         "fallbackNotice": "OpenAI Subscription rate-limited (42s cooldown) — automatically switched to Antigravity Subscription.",
+        "visionNotice": "Using Antigravity (controls + OCR only) — sign in to Codex or add a Gemini Free key for screen vision.",
         "lastFailoverReason": "rate_limited",
         "sttHasOpenAIKey": True,
         "hasLegacyDecisionKey": True,
@@ -609,6 +619,53 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
                 "fallbackReason": "rate_limited",
                 "actions": ["click", "type"],
             },
+            "recentRuns": [
+                {
+                    "timestampUtc": "2026-12-31T08:15:42Z",
+                    "mode": "task",
+                    "routeId": "antigravity_sub",
+                    "routeLabel": "Antigravity Sub",
+                    "model": "gemini-helium-medium",
+                    "turns": 3,
+                    "wallMs": 6420,
+                    "failovers": 1,
+                    "fallbackReason": "rate_limited",
+                    "estimatedCostUsd": 0.0,
+                    "costTier": "sub",
+                    "outcome": "done",
+                    "visionPreferred": False,
+                },
+                {
+                    "timestampUtc": "2026-12-31T08:12:09Z",
+                    "mode": "ask",
+                    "routeId": "gemini_free",
+                    "routeLabel": "Gemini Free",
+                    "model": "gemini-3.5-flash-lite",
+                    "turns": 1,
+                    "wallMs": 2150,
+                    "failovers": 0,
+                    "fallbackReason": "",
+                    "estimatedCostUsd": 0.0,
+                    "costTier": "free",
+                    "outcome": "reply",
+                    "visionPreferred": True,
+                },
+                {
+                    "timestampUtc": "2026-12-31T08:05:30Z",
+                    "mode": "guide",
+                    "routeId": "openai_paid",
+                    "routeLabel": "OpenAI Paid",
+                    "model": "gpt-6.1-terra",
+                    "turns": 2,
+                    "wallMs": 4890,
+                    "failovers": 0,
+                    "fallbackReason": "",
+                    "estimatedCostUsd": 0.004,
+                    "costTier": "paid",
+                    "outcome": "guide",
+                    "visionPreferred": True,
+                },
+            ],
             "history": [],
         },
     )
@@ -656,6 +713,12 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         assert visual_child(root_item, "agentRoutingPanel") is not None
         assert visual_child(root_item, "agentRoutingSummaryCard") is not None
         assert visual_child(root_item, "agentRoutingFallbackBanner").isVisible()
+        assert visual_child(root_item, "agentRoutingVisionBanner").isVisible()
+        assert "Antigravity" in visual_child(root_item, "agentRoutingVisionText").property("text")
+        assert QMetaObject.invokeMethod(visual_child(root_item, "dismissAgentVisionButton"), "click")
+        QTest.qWait(20)
+        assert ("dismiss_vision",) in calls
+        assert not visual_child(root_item, "agentRoutingVisionBanner").isVisible()
         for rid in ("openai_sub", "antigravity_sub", "gemini_free", "gemini_paid", "openai_paid"):
             assert visual_child(root_item, f"agentRouteCard-{rid}") is not None, f"Missing card {rid}"
 
@@ -692,12 +755,23 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         assert ("budget", "gemini_paid", 10.0, "2027-03-31", 5.0) in calls
         assert ("copy_stt_key",) in calls
 
-        # Switch to Activity tab (section 3) -> verify new route engine label & failover notice.
+        # Switch to Activity tab (section 3) -> verify new route engine label, failover notice, Recent Runs, and Copy diagnostic JSON.
         commands_view.setProperty("section", 3)
         QTest.qWait(80)
         assert "Antigravity Sub" in visual_child(root_item, "lastRunSummary").property("text")
         notices_text = visual_child(root_item, "lastRunNotices").property("text")
         assert "1 failover" in notices_text and "rate_limited" in notices_text
+        assert visual_child(root_item, "recentRunsCard").isVisible()
+        for r_idx in range(3):
+            assert visual_child(root_item, f"recentRunRow-{r_idx}").isVisible(), f"Missing recentRunRow-{r_idx}"
+        assert visual_child(root_item, "recentRunFailover-0").isVisible()
+        diag_btn = visual_child(root_item, "copyAgentDiagnostics")
+        assert diag_btn is not None and diag_btn.isVisible() and diag_btn.isEnabled()
+        assert QMetaObject.invokeMethod(diag_btn, "click")
+        QTest.qWait(30)
+        assert ("copy_diagnostics",) in calls
+        assert diag_btn.property("text") == "Copied"
+        assert "Diagnostic JSON copied" in visual_child(root_item, "taskTimingMessage").property("text")
 
         assert (ROOT / "ui/aurora/AgentRoutingPanel.qml").is_file()
         assert not errors, errors

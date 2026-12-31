@@ -722,7 +722,7 @@ def scroll(window, action, valid, arrived, *, point=None, ticks=3, verify=True):
     from utils.windows_input import INPUT, MOUSEINPUT, _send_input
     left, top, right, bottom = bounds(window)
     dest = point or ((left+right)//2, (top+bottom)//2)
-    if not 1 <= ticks <= 24 or not visible(window, dest) or not valid():
+    if not 1 <= ticks <= 36 or not visible(window, dest) or not valid():
         raise Unavailable("Window is covered.")
     glide(dest, valid)
     if sys.platform == "win32":

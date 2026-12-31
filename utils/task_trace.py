@@ -6,10 +6,13 @@ are accepted as telemetry. Nothing here reads or writes a file or the network.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
+import math
 import threading
 import time
 
+from utils import agent_routing
 from utils.version import APP_VERSION
 
 _PHASES = ("observe", "plan", "review")
@@ -30,6 +33,22 @@ _FAILOVER_REASONS = frozenset({
     "rate_limited", "credit_exhausted", "quota_exhausted",
     "budget_reached", "auth_failed", "unavailable",
 })
+_KNOWN_MODELS = frozenset(
+    mid for rid in agent_routing.ROUTE_IDS for mid in agent_routing.supported_model_ids(rid)
+) | frozenset(agent_routing.MODEL_PRICING_USD_PER_M)
+
+
+def _valid_model(model: object) -> str:
+    value = str(model or "").strip()
+    return value if value in _KNOWN_MODELS else ""
+
+
+def _cost_tier(provider: str) -> str:
+    if provider in ("openai_paid", "gemini_paid"):
+        return "paid"
+    if provider in ("gemini_free", "gemini"):
+        return "free"
+    return "sub"
 
 
 def _ms(seconds):
@@ -39,12 +58,24 @@ def _ms(seconds):
 class RunTrace:
     """One runner, with an independent lock so cancellation can freeze an unfinished wait."""
 
-    def __init__(self, provider, mode, *, spoken=False, clock=time.monotonic):
+    def __init__(
+        self,
+        provider,
+        mode,
+        *,
+        spoken=False,
+        model="",
+        vision_preferred=False,
+        clock=time.monotonic,
+    ):
         self._clock = clock
         self._lock = threading.Lock()
         self._provider = provider if provider in _PROVIDERS else "unknown"
         self._mode = mode if mode in _MODES else "run"
         self._source = "voice" if spoken else "text"
+        self._model = _valid_model(model)
+        self._vision_preferred = bool(vision_preferred)
+        self._estimated_cost_usd = 0.0
         self._elapsed = dict.fromkeys(_PHASES, 0.)
         self._counts = dict.fromkeys(_PHASES, 0)
         self._pending = {}
@@ -84,15 +115,43 @@ class RunTrace:
             with self._lock:
                 self._evidence = category
 
-    def failover(self, new_provider, reason_kind=""):
+    def set_route(self, provider, model=""):
+        with self._lock:
+            if provider in _PROVIDERS:
+                self._provider = provider
+            clean_model = _valid_model(model)
+            if clean_model:
+                self._model = clean_model
+
+    def set_vision_preferred(self, preferred: bool) -> None:
+        with self._lock:
+            self._vision_preferred = bool(preferred)
+
+    def add_cost(self, usd: float) -> None:
+        if isinstance(usd, bool):
+            return
+        try:
+            val = float(usd)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(val) or val <= 0.0:
+            return
+        with self._lock:
+            self._estimated_cost_usd = round(min(1000.0, self._estimated_cost_usd + val), 6)
+
+    def failover(self, new_provider, reason_kind="", *, new_model=""):
         with self._lock:
             self._failovers += 1
             if new_provider in _PROVIDERS:
                 self._provider = new_provider
+            clean_model = _valid_model(new_model)
+            if clean_model:
+                self._model = clean_model
             if reason_kind in _FAILOVER_REASONS:
                 self._fallback_reason = reason_kind
 
     def snapshot(self, *, result, total_ms, recoveries=0, refreshes=0):
+        ts_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         with self._lock:
             elapsed = dict(self._elapsed)
             now = self._clock()
@@ -100,8 +159,10 @@ class RunTrace:
                 elapsed[phase] += max(0., now - started)
             return {
                 "version": APP_VERSION,
+                "timestampUtc": ts_utc,
                 "mode": self._mode,
                 "engine": self._provider,
+                "model": self._model,
                 "input": self._source,
                 "result": result if result in _RESULTS else "stopped",
                 "evidence": self._evidence,
@@ -117,9 +178,37 @@ class RunTrace:
                 "interruptedBatches": self._interrupted,
                 "failovers": self._failovers,
                 "fallbackReason": self._fallback_reason,
+                "estimatedCostUsd": round(self._estimated_cost_usd, 6),
+                "costTier": _cost_tier(self._provider),
+                "visionPreferred": self._vision_preferred,
                 "replans": max(0, int(recoveries)),
                 "movedTargets": max(0, int(refreshes)),
             }
+
+    def recent_entry(self, *, result, total_ms, recoveries=0, refreshes=0) -> dict:
+        """Compact content-free entry for the 15-run Recent Runs activity table."""
+        snap = self.snapshot(result=result, total_ms=total_ms, recoveries=recoveries, refreshes=refreshes)
+        rid = snap["engine"]
+        route_label = (
+            agent_routing.route_label(rid, short=True)
+            if rid in agent_routing.ROUTE_META
+            else rid.capitalize()
+        )
+        return {
+            "timestampUtc": snap["timestampUtc"],
+            "mode": "task" if snap["mode"] == "run" else snap["mode"],
+            "routeId": rid,
+            "routeLabel": route_label,
+            "model": snap["model"],
+            "turns": snap["turns"],
+            "wallMs": snap["totalMs"],
+            "failovers": snap["failovers"],
+            "fallbackReason": snap["fallbackReason"],
+            "estimatedCostUsd": snap["estimatedCostUsd"],
+            "costTier": snap["costTier"],
+            "outcome": snap["result"],
+            "visionPreferred": snap["visionPreferred"],
+        }
 
     def report(self, **fields):
         return json.dumps(self.snapshot(**fields), ensure_ascii=False, indent=2)

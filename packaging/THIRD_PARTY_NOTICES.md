@@ -107,8 +107,9 @@ from app/controls/outcome.js, and adapts pre-batch action validation, lively-sur
 guarding, and non-covering callout placement/contrast halos from app/commands.js,
 app/controls/guard.js, app/label.js, and app/label.css to Python and Qt.
 OpenSky’s app/coach.js informed the design of the independently implemented user-paced guide,
-and app/codex.js and app/providers.js informed CtrlSpeak’s read-only Codex CLI adapter and
-API-key prefix validation.
+app/codex.js and app/providers.js informed CtrlSpeak’s read-only Codex CLI adapter and
+API-key prefix validation, and app/paste.js and app/input-guard.js informed CtrlSpeak’s
+clipboard-sequence-guarded paste restoration and popup/child-HWND focus settle handling.
 
 MIT License
 

@@ -45,6 +45,14 @@ _MONITOR_INSPECT = re.compile(
 )
 _REPLY_LINE = re.compile(r'^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?reply\s*:?\s*(".*")`?\s*$', re.I)
 _FAST_LOCAL_APPS = frozenset({"notepad", "calculator", "file explorer", "settings", "paint"})
+_DROPDOWN_NAV_KEYS = frozenset({
+    ("down",), ("up",), ("return",), ("escape",),
+    ("home",), ("end",), ("pageup",), ("pagedown",), ("tab",),
+    ("space",), ("left",), ("right",),
+})
+_POPUP_ROLES = frozenset({"listitem", "menuitem", "list", "menu", "combobox", "treeitem", "option"})
+_POPUP_WINDOW_CLASSES = frozenset({"#32768", "chrome_widgetwin_2", "mozilladropdownwindowclass"})
+_DESKTOP_WALLPAPER_APPS = frozenset({"explorer", "progman", "workerw", "shellexperiencehost", "desktop"})
 _ORIG_NEXT_TURN = task_model.next_turn
 _ORIG_NEXT_TURN_FOR_ROUTE = task_model.next_turn_for_route
 
@@ -159,7 +167,7 @@ def requested(text):
             or bool(re.search(r"\b(?:and then|then|and (?:search|find|open|click|go|select|type|navigate))\b", words)))
 
 
-def parse_action(answer, view):
+def parse_action(answer, view, *, allow_focused_type: bool = False):
     image_size = view.prompt.get("image_size") or (None, None)
     line = answer["action"]
     permissions.reject_sensitive_lines((line,))
@@ -202,7 +210,7 @@ def parse_action(answer, view):
         if not note_text or len(note_text) > MAX_NOTE_CHARS:
             raise Unavailable("Note text is missing or too long (max 400 characters).")
         cmd.args["text"] = note_text
-    if cmd.verb in ("move", "click", "double", "drag", "inspect", "type",
+    if cmd.verb in ("move", "click", "double", "drag", "inspect",
                     "box", "highlight", "circle", "ellipse", "arrow", "label", "card", "text", "step") and not image_size[0]:
         raise Unavailable("A visual point needs a current image.")
     return cmd
@@ -260,10 +268,11 @@ def review_needed(cmd, goal, hit, previous, *, autonomous=False):
                 return not re.search(r"(?<![\w.-])" + spoken + r"(?![\w.-])", goal.casefold())
             return True
         return not contains_words(goal, name)
-    if cmd.verb == "el_type":
+    if cmd.verb in ("el_type", "type"):
         return not contains_words(goal, cmd.args["text"]) or bool(RISK.search(goal))
     if cmd.verb == "press" and cmd.args["keys"] == ["return"]:
-        return not (previous and SEARCH.search(goal))
+        is_calc = bool(re.search(r"\b(?:calc(?:ulate|ulator)?|compute|equals?)\b", goal, re.I)) and not RISK.search(goal)
+        return not (previous and (SEARCH.search(goal) or is_calc))
     return cmd.verb in ("click", "double", "drag", "point", "window")
 
 
@@ -303,9 +312,16 @@ class Runner:
         self.zoom_box = None
         # The observation scope and destination stay paired per turn; ranked failover
         # may only occur inside _plan_with_failover BEFORE any input is dispatched.
-        initial_route = (
-            commands.effective_agent_route() if hasattr(commands, "effective_agent_route") else ""
-        ) or task_model._resolve_provider(commands)
+        self.vision_preferred = False
+        vision_notice = ""
+        if hasattr(commands, "effective_agent_route_for_goal"):
+            initial_route, vision_notice, self.vision_preferred = commands.effective_agent_route_for_goal(goal)
+        else:
+            initial_route = (
+                commands.effective_agent_route() if hasattr(commands, "effective_agent_route") else ""
+            ) or task_model._resolve_provider(commands)
+        if hasattr(commands, "set_vision_notice"):
+            commands.set_vision_notice(vision_notice)
         self.route_id = ""
         self.provider = ""
         self.model = ""
@@ -321,8 +337,13 @@ class Runner:
         )
         self._apply_route(initial_route)
         trace_engine = self.route_id if self.route_id in agent_routing.ROUTE_IDS else self.provider
-        self.trace = RunTrace(trace_engine, "ask" if self.ask_only else "guide" if self.guide else "run",
-                              spoken=getattr(job, "voice", False))
+        self.trace = RunTrace(
+            trace_engine,
+            "ask" if self.ask_only else "guide" if self.guide else "run",
+            spoken=getattr(job, "voice", False),
+            model=self.model,
+            vision_preferred=self.vision_preferred,
+        )
 
     def _apply_route(self, route_id: str) -> None:
         commands = self.c
@@ -356,7 +377,13 @@ class Runner:
                 self.autonomous = True
             else:  # gemini_free
                 has_dedicated = hasattr(commands, "_has_agent_key") and commands._has_agent_key("gemini_free")
-                if has_dedicated:
+                dec = getattr(commands, "decision", None)
+                has_live_decision_key = bool(
+                    getattr(dec, "enabled", False)
+                    and str(getattr(dec, "_key", "") or "").strip()
+                    and screen_vision._generate is task_model._ORIG_SCREEN_VISION_GENERATE
+                )
+                if has_dedicated or has_live_decision_key:
                     self.route = f"Gemini Free ({self.model})"
                     self.share_image = True
                     self.full_desktop = True
@@ -463,11 +490,13 @@ class Runner:
                         )
                 if health is not None and rid in agent_routing.ROUTE_META:
                     health.record_success(rid)
-                    if usage.get("input_tokens") or usage.get("output_tokens"):
-                        health.ledger.record_usage(
-                            rid, model, int(usage.get("input_tokens") or 0),
-                            int(usage.get("output_tokens") or 0), route_cfg,
-                        )
+                    in_tok = int(usage.get("input_tokens") or 0)
+                    out_tok = int(usage.get("output_tokens") or 0)
+                    if in_tok or out_tok:
+                        health.ledger.record_usage(rid, model, in_tok, out_tok, route_cfg)
+                        if agent_routing.is_paid_route(rid):
+                            from utils.route_health import estimate_cost_usd
+                            self.trace.add_cost(estimate_cost_usd(model, in_tok, out_tok))
                 return answer, view
             except ProviderError as err:
                 if not self.valid() or self.job.cancelled.is_set():
@@ -491,7 +520,7 @@ class Runner:
                 notice = f"Switched from {old_label} ({reason_text}) → {new_label}"
                 if hasattr(self.c, "set_fallback_notice"):
                     self.c.set_fallback_notice(notice, err.kind)
-                self.trace.failover(next_rid, err.kind)
+                self.trace.failover(next_rid, err.kind, new_model=self.model)
                 if (self.full_desktop, self.share_image) != old_modality:
                     # Cross-modality failover (vision <-> controls-only): re-observe in matching scope
                     # before calling fallback planner so coordinates/controls match 100%.
@@ -571,6 +600,8 @@ class Runner:
         is_browser = bool(before.target and before.target.app in win.BROWSER_APPS.values())
         if cmd.verb == "move":
             initial_wait = .24
+        elif cmd.verb == "click" and cmd.args.get("button") == "right":
+            initial_wait = .18
         elif self.autonomous and cmd.verb == "window":
             initial_wait = .06
         elif self.autonomous and is_browser and cmd.verb in ("click", "double", "press"):
@@ -588,6 +619,16 @@ class Runner:
                 raise Unavailable("Task stopped.")
             initial_wait = .12
             current = self.c.desktop.foreground()
+            if (not self.autonomous and (current is None or (getattr(current, "app", "") or "").casefold() == "explorer")
+                    and time.monotonic() < until):
+                # Brief 120ms focus settle retry on non-autonomous routes when taskbar/popup flickers.
+                for _ in range(4):
+                    if self.job.cancelled.wait(.03) or not self.valid():
+                        raise Unavailable("Task stopped.")
+                    retry_fg = self.c.desktop.foreground()
+                    if retry_fg is not None and (getattr(retry_fg, "app", "") or "").casefold() != "explorer":
+                        current = retry_fg
+                        break
             if current and (cmd.verb != "open" or not desk.same(current, before.target)):
                 opened_new = cmd.verb == "open" and not desk.same(current, before.target)
                 break
@@ -688,8 +729,11 @@ class Runner:
             self.zoom_box = view.desktop_rect(cmd.args["x"], cmd.args["y"], cmd.args["w"], cmd.args["h"])
             return "Zoomed into requested region"
         if getattr(self.c, "annotations", None):
-            # A prior pointer cannot describe or verify the next desktop state.
-            self.c.clear_annotations()
+            # A prior unpinned pointer cannot describe or verify the next desktop state.
+            try:
+                self.c.clear_annotations(keep_pinned=True)
+            except TypeError:
+                self.c.clear_annotations()
             self.drew_annotations = False
         allow_cross_window = view.scope in ("desktop", "zoom") and cmd.verb in ("move", "click", "double", "drag", "scroll", "window")
         if cmd.verb not in ("open", "window") and not allow_cross_window and (not view.target or desk.BLOCKED.search(view.target.app)):
@@ -708,7 +752,22 @@ class Runner:
             and cmd.verb in ("click", "double")
             and view.scope in ("desktop", "zoom")
         )
-        hit = self.target(view, cmd, allow_lively=allow_lively, after_hover=after_hover)
+        # Hovering over a native Win32/Chrome popup menu item repaints its highlight;
+        # avoid false StaleTarget rejections on open menus.
+        popup_target = False
+        if cmd.verb in ("click", "double") and view.scope in ("desktop", "zoom"):
+            try:
+                from utils.windows_input import get_class_name
+                pt_check = view.pixel(cmd.args["x"], cmd.args["y"])
+                own_check = win.window_at(pt_check)
+                if own_check and (
+                    get_class_name(own_check[0]) in _POPUP_WINDOW_CLASSES
+                    or bool(getattr(view.target, "menu_open", False))
+                ):
+                    popup_target = True
+            except Exception:
+                popup_target = False
+        hit = self.target(view, cmd, allow_lively=allow_lively, after_hover=(after_hover or popup_target))
         contact = self._contact
         visual = hit is not None and hit.role == "region"
         sampled_risk, sampled_field = _probe_control(view, hit.center, contact) if visual else (None, None)
@@ -719,9 +778,31 @@ class Runner:
             risk = risk or _risk_at(view, drop) or _live_risk_at(view, drop, drop_owner)
         keyboard = cmd.verb in ("type", "press")
         focus = desk.focused(view.target) if keyboard else None
+        is_dropdown_nav = False
         if keyboard and self.last_field and not self.last_field.accepts(view.target, focus):
-            self.last_field = None
-            raise Unavailable("The input field changed. No further keys sent.")
+            combo_keys = tuple(cmd.args.get("keys") or ()) if cmd.verb == "press" else ()
+            if (
+                cmd.verb == "press"
+                and combo_keys in _DROPDOWN_NAV_KEYS
+                and (
+                    self.last_field.focus[1] in ("combobox", "menuitem", "menu", "button")
+                    or (focus is not None and focus[1] in _POPUP_ROLES)
+                    or bool(getattr(view.target, "menu_open", False))
+                )
+            ):
+                is_dropdown_nav = True
+            else:
+                self.last_field = None
+                raise Unavailable("The input field changed. No further keys sent.")
+        elif (
+            cmd.verb == "press"
+            and tuple(cmd.args.get("keys") or ()) in _DROPDOWN_NAV_KEYS
+            and (
+                bool(getattr(view.target, "menu_open", False))
+                or (focus is not None and focus[1] in _POPUP_ROLES)
+            )
+        ):
+            is_dropdown_nav = True
         focused_hit = next((item for item in view.hits.values()
                             if focus and (item.identity, item.role) == focus), None)
         dynamic_review = permissions.environment_review(cmd, view.target, focus, focused_hit)
@@ -762,9 +843,10 @@ class Runner:
         if cmd.verb == "type":
             # A click can enter a password field within the same window.
             # Query UIA after the focus transition, before sending any text.
+            bound_focus = focus if (focus and focus[0]) else None
             result = desk.type_focused(cmd.args["text"], self._keyboard_guard(view.target),
-                                       self.arrived, expected=focus)
-            self.last_field = desk.InputField(view.target, focus)
+                                       self.arrived, expected=bound_focus)
+            self.last_field = desk.InputField(view.target, bound_focus) if bound_focus is not None else None
             return result
         if not allow_cross_window:
             win.protect(view.target)
@@ -780,15 +862,21 @@ class Runner:
             keys = desk.resolve_keys(combo)
             if not keys:
                 raise Unavailable("Unsupported shortcut. Task stopped.")
-            if not self.autonomous or previous:
-                if not previous and view.target.focus != self.c.desktop.foreground().focus:
+            if (not self.autonomous or previous) and not is_dropdown_nav:
+                live_fg = self.c.desktop.foreground()
+                if not previous and live_fg and not desk.same(live_fg, view.target):
                     raise Unavailable("The focused control changed.")
                 was_focused = next(((h.identity, h.role) for h in view.hits.values() if h.focused), None)
-                if was_focused and was_focused != focus and focus[1] not in ("edit", "combobox", "document"):
+                if (was_focused and focus and was_focused != focus
+                        and focus[1] not in ({"edit", "combobox", "document"} | _POPUP_ROLES)):
                     raise Unavailable("The focused control changed.")
             clip_before = desk.clipboard_sequence() if combo in CLIPBOARD_KEYS else None
             self.begin()
-            command_desktop._send(keys, self._keyboard_guard(view.target, focus))
+            guard_field = None if is_dropdown_nav else focus
+            command_desktop._send(keys, self._keyboard_guard(view.target, guard_field, allow_popup=is_dropdown_nav))
+            if is_dropdown_nav and previous is not None and combo not in (("return",), ("escape",), ("tab",)):
+                # Keep combobox/dropdown context active across consecutive arrow-key steps.
+                self.last_field = previous
             if clip_before is not None:
                 for _ in range(5):
                     time.sleep(.05)
@@ -808,10 +896,15 @@ class Runner:
             target_win = view.target
             if allow_cross_window and point is not None:
                 owner = win.window_at(point)
-                if owner:
-                    self._contact = owner
-                    target_win = command_desktop.Target(owner[0], owner[1], 0, owner[2])
-            max_ticks = 24 if self.autonomous else 8
+                if not owner or str(owner[2] or "").casefold() in _DESKTOP_WALLPAPER_APPS:
+                    surface = owner[2] if owner and owner[2] else "Desktop wallpaper"
+                    return (
+                        f"Scroll landed on {surface} outside the target window — page did not move; "
+                        "scroll inside the target window bounds or press ctrl+f"
+                    )
+                self._contact = owner
+                target_win = command_desktop.Target(owner[0], owner[1], 0, owner[2])
+            max_ticks = 36 if self.autonomous else 8
             if dy:
                 direction, ticks = ("scroll down" if dy < 0 else "scroll up"), min(abs(dy), max_ticks)
             else:
@@ -836,13 +929,26 @@ class Runner:
             if allow_cross_window and cmd.verb in ("click", "double"):
                 def arrived(dest):
                     owner = win.window_at(dest)
-                    if (not owner or not self._contact or owner[:2] != self._contact[:2]
+                    same_owner = bool(owner and self._contact and owner[:2] == self._contact[:2])
+                    same_pid_popup = False
+                    if not same_owner and owner and self._contact and owner[1] == self._contact[1]:
+                        try:
+                            from utils.windows_input import get_class_name
+                            cls = get_class_name(owner[0])
+                        except Exception:
+                            cls = ""
+                        if cls in _POPUP_WINDOW_CLASSES or bool(getattr(view.target, "menu_open", False)):
+                            same_pid_popup = True
+                    if (not owner or (not same_owner and not same_pid_popup)
                             or desk.BLOCKED.search(owner[2]) or desk.BLOCKED.search(owner[3])):
                         raise win.StaleTarget("The target window changed before the click.")
-                    live_risk, live_field = _probe_control(view, dest, owner)
-                    if (live_risk, live_field) != (sampled_risk, sampled_field):
-                        raise win.StaleTarget("The control changed under the pointer.")
-                    self.last_field = live_field
+                    if not same_pid_popup and not popup_target:
+                        live_risk, live_field = _probe_control(view, dest, owner)
+                        if (live_risk, live_field) != (sampled_risk, sampled_field):
+                            raise win.StaleTarget("The control changed under the pointer.")
+                        self.last_field = live_field
+                    else:
+                        self.last_field = None
                     self.arrived(dest)
                 return win.click_point(hit.center, self.valid, arrived, gesture)
             result = win.dispatch(hit, self.valid, self.arrived, gesture)
@@ -850,14 +956,18 @@ class Runner:
                 self.last_field = desk.InputField.selected(hit)
             return result
 
-    def _keyboard_guard(self, expected, field=None):
+    def _keyboard_guard(self, expected, field=None, *, allow_popup=False):
         """Re-check the destination even while the OS is waiting for keys to be released."""
         def valid():
             if not self.valid():
                 return False
-            if field is not None and (desk.focused(expected) != field or not self.valid()):
+            if field is not None and not allow_popup and (desk.focused(expected) != field or not self.valid()):
                 return False
             live = self.c.desktop.foreground()
+            if not live:
+                return False
+            if allow_popup:
+                return desk.same(live, expected) or live.pid == expected.pid
             return desk.same(live, expected) and (not expected.focus or expected.focus == live.focus)
         return valid
 
@@ -968,6 +1078,16 @@ class Runner:
             self.last_visual_delta = delta if delta is not None else 0.
         if structural and not changed:
             changed = True
+        if primary_verb == "scroll" and (not changed or (delta is not None and delta < 0.0005 and not structural)):
+            if "page did not move" not in observed_text.casefold():
+                target_app = (
+                    (self._contact[2] if self._contact and len(self._contact) > 2 and self._contact[2] else "")
+                    or (after.target.app if after.target else "active window")
+                )
+                observed_text = (
+                    f"{observed_text} on {target_app} — Scroll reached boundary or missed scrollable pane "
+                    "(page did not move); do not repeat same scroll; scroll inside the target window or use press ctrl+f"
+                )
         if primary_verb != "move":
             if changed or verified:
                 self.recent.clear()
@@ -1215,7 +1335,8 @@ class Runner:
         if marks:
             if marks[0].get("kind") == "step":
                 marks[0]["stepNumber"] = max(1, min(9, guide.cursor + 1))
-            marks[0]["text"] = f"{guide.cursor + 1}  ·  " + marks[0]["text"]
+            else:
+                marks[0]["text"] = f"{guide.cursor + 1}  ·  " + marks[0]["text"]
             self._apply_annotations(current, marks)
         with self.c.lock:
             if not self.valid():
@@ -1251,6 +1372,37 @@ class Runner:
             job.route += " · " + self.route
             self.c.task_detail = ""
         current = self.observe()
+        # Stage-B capability-aware vision promotion (strictly before any planning or mutation):
+        # if Turn 1 landed on a UIA-sparse browser/Electron/media canvas while on a non-vision route,
+        # promote to the highest-ranked eligible vision route (respecting pinned mode & Paid Opt-In).
+        if not self.full_desktop and not self.share_image and self.mutations == 0 and self.route_id:
+            sparse, _ = agent_routing.task_prefers_vision(
+                self.goal,
+                controls_count=len(current.prompt.get("controls") or ()),
+                app=str(current.prompt.get("app") or ""),
+            )
+            if sparse and hasattr(self.c, "route_availability") and hasattr(self.c, "route_health_map"):
+                avail = self.c.route_availability(force=False)
+                health_map = self.c.route_health_map(avail)
+                cfg = getattr(self.c, "agent_routing", agent_routing.default_agent_routing())
+                promoted, v_notice = agent_routing.select_preferred_route(cfg, avail, health_map, prefer_vision=True)
+                promoted_has_vision = bool(
+                    promoted
+                    and agent_routing.route_supports_vision(promoted)
+                    and (promoted != "gemini_free" or not hasattr(self.c, "_route_uses_full_desktop") or self.c._route_uses_full_desktop("gemini_free"))
+                )
+                if promoted and promoted != self.route_id and promoted_has_vision:
+                    self.vision_preferred = True
+                    self.trace.set_vision_preferred(True)
+                    self._apply_route(promoted)
+                    self.trace.set_route(self.route_id, self.model)
+                    if hasattr(self.c, "set_vision_notice"):
+                        self.c.set_vision_notice("")
+                    current = self.observe()
+                elif v_notice and hasattr(self.c, "set_vision_notice"):
+                    self.vision_preferred = True
+                    self.trace.set_vision_preferred(True)
+                    self.c.set_vision_notice(v_notice)
         if self.ask_only:
             return self._ask_turn(current)
         if self.guide:
@@ -1283,19 +1435,24 @@ class Runner:
                 raise
             except Unavailable as exc:
                 msg = str(exc).casefold()
-                if (not self.autonomous or self.recoveries >= 3 or not self.valid()
+                can_recover_batch = len(raw_lines) > 1
+                if ((not self.autonomous and not can_recover_batch) or self.recoveries >= 3 or not self.valid()
                         or (len(raw_lines) == 1 and not any(token in msg for token in RECOVERABLE_ERRORS))):
                     raise
                 self.recoveries += 1
+                if len(raw_lines) > 1 and not self.autonomous:
+                    obs_msg = f"Invalid batch (no input sent): {exc} Return one valid single-line action with steps=[]."
+                elif len(raw_lines) > 1:
+                    obs_msg = (
+                        f"Invalid batch (no input sent): {exc} Return either a safe batch "
+                        "(no pre-batch coordinates after layout changes) or one single-line action."
+                    )
+                else:
+                    obs_msg = f"Invalid action (no input sent): {exc} Return one valid single-line action."
                 self.history.append(dict(
                     action=" ; ".join(str(x) for x in raw_lines if str(x or "").strip()),
                     expected=answer.get("expect", ""),
-                    observed=(
-                        f"Invalid batch (no input sent): {exc} Return either a safe batch "
-                        "(no pre-batch coordinates after layout changes) or one single-line action."
-                        if len(raw_lines) > 1
-                        else f"Invalid action (no input sent): {exc} Return one valid single-line action."
-                    ),
+                    observed=obs_msg,
                     screen_changed=False,
                 ))
                 continue

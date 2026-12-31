@@ -105,7 +105,7 @@ def test_freefall_real_parser_and_screen_ids():
 
 
 @pytest.mark.parametrize("line", ["click #3", "type #4 test", "press #11", "click #1\nclick #2",
-                                   "hold control", "type \"blind input\"", "clipboard read"])
+                                   "hold control", "click 100 200", 'type ""', "clipboard read"])
 def test_unknown_actions_never_execute(line):
     with pytest.raises(Unavailable):
         tasks.parse_action(answer(line), screen(1, "Search", "Help"))
@@ -1246,7 +1246,7 @@ def test_note_scratchpad_24_tick_scroll_and_auto_openai_resolution(monkeypatch, 
     live.cmd.task_provider = ""
     live.run("Task: reconcile rows 12 and 108")
     assert "OpenAI (gpt-6.1-terra) reports completion · 1 action" in live.cmd.message
-    assert scroll_calls == [("scroll down", 24, False)]  # Clamped to 24 ticks, verify=False!
+    assert scroll_calls == [("scroll down", 36, False)]  # Clamped to 36 ticks, verify=False!
     assert live.contexts[1]["notes"] == ["Row 12 = $40.00"]
     assert live.contexts[3]["notes"] == ["Row 12 = $40.00", "Row 108 = $60.00"]
     assert "Row 12 = $40.00" not in repr(live.cmd.snapshot())  # Privacy: notes stay out of snapshot()
@@ -1564,7 +1564,7 @@ def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema
     assert "steps" in task_openai.RESPONSE_SCHEMA["required"]
     assert task_openai.RESPONSE_SCHEMA["additionalProperties"] is False
     assert task_openai.ANNOTATION_ITEM_SCHEMA["additionalProperties"] is False
-    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v7"
+    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v8"
     assert {"circle", "step", "erase"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["properties"]["kind"]["enum"])
     assert {"stepNumber", "spotlight", "pin"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["required"])
 
@@ -2085,7 +2085,8 @@ def test_guide_uses_fresh_observations_and_user_owned_clicks(monkeypatch, tmp_pa
     assert live.contexts[0]["guide"]["original_goal"] == "changing my display layout"
     assert c.conversation_card()["reply"] == "Select Settings"
     assert c.annotations[0]["rect"] == [100, 100, 80, 28]
-    assert c.annotations[0]["text"].startswith("1  ·")
+    assert c.annotations[0]["kind"] == "step" and c.annotations[0]["stepNumber"] == 1
+    assert c.annotations[0]["text"] == "Select Settings"
     button = SimpleNamespace(name="left")
     controller._click(124, 114, button, True, injected=True)
     assert c.annotations and not c.guide.touched
@@ -3062,3 +3063,287 @@ def test_v0161_openai_pace_effort_fallback_test_connection_and_pinned_marks_acro
     ])
     live.run("Check status")
     assert [m["id"] for m in c.annotations] == ["p1"]
+
+
+def test_v0162_dropdown_navigation_menu_open_target_and_scroll_boundary_feedback(monkeypatch, tmp_path):
+    # 1. Target.menu_open preserves equality with plain Target(...)
+    t_plain = desktop.Target(123, 45, 67, "Chrome")
+    t_menu = desktop.Target(123, 45, 67, "Chrome", menu_open=True)
+    assert t_plain == t_menu and t_menu.menu_open is True and t_plain.menu_open is False
+
+    # 2. HTML <select> combobox -> popup listitem focus allows press down + press enter without crashing!
+    v1 = _desktop_view(1, color="white", label="Country")
+    combo_hit = Hit(v1.target, "combobox", "Country", (100, 100, 180, 30), "combo-1")
+    v1.hits[1] = combo_hit
+    sent_keys = []
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: sent_keys.append(keys))
+    monkeypatch.setattr(desk, "focused", lambda target: ("popup-item-2", "listitem"))
+
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1, _desktop_view(2, color="gray", label="Country popup"), _desktop_view(3, color="black", label="Canada")],
+        replies=[
+            answer("press down"),
+            answer("press enter"),
+            answer('done "Canada"'),
+        ],
+    )
+    # Seed runner with active combobox last_field as if Turn 1 clicked the <select>
+    orig_init = tasks.Runner.__init__
+
+    def seeded_init(self, commands, job, goal):
+        orig_init(self, commands, job, goal)
+        self.last_field = desk.InputField.selected(combo_hit)
+
+    monkeypatch.setattr(tasks.Runner, "__init__", seeded_init)
+    live.run("Choose Canada from the dropdown")
+    assert len(sent_keys) == 2  # Both down and enter delivered cleanly without "input field changed"!
+    assert "reports completion" in live.cmd.message
+
+    # 3. Scroll on desktop wallpaper returns explicit window-miss + ctrl+f guidance
+    monkeypatch.setattr(tasks.Runner, "__init__", orig_init)
+    v_same = _desktop_view(1, color="white", label="Tall Page")
+    live2 = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v_same, v_same, v_same],
+        replies=[
+            answer("scroll 300 300 0 -12"),
+            answer('reply "Stopped after boundary hint"'),
+        ],
+    )
+    monkeypatch.setattr(win, "window_at", lambda pt: (555, 12, "explorer", "Program Manager"))
+    live2.run("Scroll down the page")
+    assert len(live2.contexts) >= 2
+    prev_obs = live2.contexts[-1]["previous_steps"][0]["observed"]
+    assert "page did not move" in prev_obs.casefold() and "ctrl+f" in prev_obs.casefold()
+
+
+def test_v0162_antigravity_steps_batching_spatial_ocr_and_stage_b_vision_promotion(monkeypatch, tmp_path):
+    from utils import agent_routing, config_paths, route_health, screen_vision, task_batch, voice_commands as voice
+
+    # 1. Antigravity non-image batching: open "Calculator" + steps: ['type "142.5*3.2-18.4"', "press enter"]
+    no_img_view = screen(1, "Start")
+    cmds = task_batch.validate_batch(
+        ['open "Calculator"', 'type "142.5*3.2-18.4"', "press enter"],
+        no_img_view,
+        "Calculate 142.5*3.2-18.4 in Calculator",
+        tasks.parse_action,
+        tasks.review_needed,
+        autonomous=False,
+        key_resolver=desk.resolve_keys,
+        valid_text_fn=desk._valid_type_text,
+    )
+    assert [c.verb for c in cmds] == ["open", "type", "press"]
+
+    # 2. Spatial ocr_elements populated cleanly in desk.observe(full_desktop=False) deduplicating UIA controls
+    fake_img = Image.new("RGB", (1000, 500), "white")
+    fake_row = SimpleNamespace(
+        target=TARGET, title="Canvas Demo - Chrome", display=SimpleNamespace(number=1), minimized=False
+    )
+    monkeypatch.setattr(win, "_default_input_desktop", lambda: True)
+    monkeypatch.setattr(win, "bounds", lambda t: (0, 0, 1000, 500))
+    monkeypatch.setattr(win, "elements", lambda t: [Hit(TARGET, "button", "Export", (10, 10, 80, 30), "b1")])
+    monkeypatch.setattr(win, "visible", lambda t, p: True)
+    monkeypatch.setattr(win, "display_rects", lambda: [{"number": 1, "primary": True, "rect": [0, 0, 2560, 1440]}])
+    monkeypatch.setattr(desk, "_inventory_for_observe", lambda t: ([fake_row], [], []))
+    monkeypatch.setattr(desktop, "foreground", lambda: TARGET)
+    monkeypatch.setattr(screen_vision, "capture_masked", lambda box, rows: fake_img)
+    monkeypatch.setattr(
+        screen_vision,
+        "read_text",
+        lambda img: [
+            [{"text": "Export", "rect": [10, 10, 80, 30]}],  # Duplicate of UIA -> deduplicated!
+            [{"text": "Canvas", "rect": [200, 200, 70, 24]}, {"text": "Mute", "rect": [275, 200, 50, 24]}],
+        ],
+    )
+    obs = desk.observe(1, TARGET, "Click Canvas Mute", False, lambda: True, full_desktop=False)
+    assert obs.prompt["open_windows"][0]["title"] == "Canvas Demo - Chrome"
+    assert obs.prompt["active_window_state"] in ("normal", "maximized", "fullscreen")
+    assert obs.prompt["monitors"] == [{"number": 1, "primary": True}]
+    assert len(obs.prompt["ocr_elements"]) == 1
+    assert obs.prompt["ocr_elements"][0]["text"] == "Canvas Mute"
+    assert obs.prompt["ocr_elements"][0]["center_percent"] == [26, 42]
+
+    # 3. Stage-B UIA-sparse promotion promotes antigravity_sub -> gemini_free (and respects Paid Opt-In!)
+    host = SimpleNamespace(
+        settings=dict(config_paths.DEFAULT_SETTINGS),
+        client_enabled=True,
+        _transcription_state_lock=threading.RLock(),
+        is_transcription_busy=lambda: False,
+    )
+    c = voice.Commands(host, SimpleNamespace(foreground=lambda: TARGET))
+    c.route_health = route_health.RouteHealthTracker(ledger=route_health.SpendLedger(tmp_path / "stageb.sqlite3"))
+    c.configure(True, True, True, "f8")
+    c.assistant.enabled = c.assistant.tasks = True
+    c.planner = "agy.exe"
+    c.agent_keys = {"gemini_free": "AIza-free-vision"}
+    cfg = agent_routing.default_agent_routing()
+    cfg["route_order"] = ["antigravity_sub", "gemini_free", "openai_sub", "gemini_paid", "openai_paid"]
+    c.set_agent_routing(cfg)
+    monkeypatch.setattr(voice.credential_store, "has_agent_api_key", lambda rid: rid == "gemini_free")
+
+    # Stage-B triggers because Chrome has <= 4 controls -> promotes to gemini_free and re-observes full desktop!
+    scopes = []
+    def fake_obs(seq, target, goal, share_image, valid, *, full_desktop=False, **kw):
+        scopes.append(full_desktop)
+        return _desktop_view(seq, color="white", label="Canvas") if full_desktop else screen(seq, "One")
+
+    monkeypatch.setattr(desk, "observe", fake_obs)
+    called_routes = []
+    def fake_route(commands, route_id, model, goal, history, view, valid, *, notes=(), pace="balanced"):
+        called_routes.append(route_id)
+        return answer('reply "Promoted to vision cleanly"'), {"input_tokens": 0, "output_tokens": 0}
+
+    monkeypatch.setattr(task_model, "next_turn_for_route", fake_route)
+    assert c.run_text("Task: toggle mute on this page")
+    c.worker.join(8)
+    assert scopes == [False, True]
+    assert called_routes == ["gemini_free"]
+    assert c.snapshot()["visionNotice"] == ""
+    assert c.snapshot()["recentRuns"][0]["visionPreferred"] is True
+
+    # 4. Active Decision 2 session key gives gemini_free full-desktop vision (when _generate is unpatched)
+    c2 = voice.Commands(host, SimpleNamespace(foreground=lambda: TARGET))
+    c2.configure(True, True, True, "f8")
+    c2.assistant.enabled = c2.assistant.tasks = True
+    c2.set_decision("AIza-legacy-d2-test-key", 5, False)
+    c2.set_task_provider("gemini")
+    monkeypatch.setattr(voice.credential_store, "has_agent_api_key", lambda rid: False)
+    job2 = voice.Request(1, 0.0, TARGET)
+    runner2 = tasks.Runner(c2, job2, "Check the dashboard")
+    assert runner2.route_id == "gemini_free" and runner2.full_desktop is True and runner2.autonomous is True
+
+
+def test_v0162_try_sendinput_paste_preserves_concurrent_clipboard_change(monkeypatch):
+    from utils import windows_input as wi
+
+    if not wi.sys.platform.startswith("win"):
+        pytest.skip("Win32 paste helper")
+    restored = []
+    seqs = iter([100, 101])  # Sequence changed during paste (user/app copied something else!)
+    monkeypatch.setattr(wi, "get_focused_control", lambda: 1234)
+    monkeypatch.setattr(wi, "_check_insertion_target", lambda hwnd: None)
+    monkeypatch.setattr(wi, "clipboard_contains_non_text_data", lambda: False)
+    monkeypatch.setattr(wi, "get_clipboard_text", lambda: "old-clip")
+    monkeypatch.setattr(wi, "set_clipboard_text", lambda text: True)
+    monkeypatch.setattr(wi, "get_clipboard_sequence_number", lambda: next(seqs))
+    monkeypatch.setattr(wi, "_send_input", lambda n, p, s: 4)
+    monkeypatch.setattr(wi.time, "sleep", lambda s: None)
+    monkeypatch.setattr(wi, "restore_clipboard_text", lambda prev: restored.append(prev))
+
+    assert wi.try_sendinput_paste("pasted payload", target_hwnd=1234) is True
+    assert restored == []  # Did NOT clobber concurrent clipboard copy!
+
+    # When sequence is unchanged, previous clipboard IS restored
+    seqs2 = iter([200, 200])
+    monkeypatch.setattr(wi, "get_clipboard_sequence_number", lambda: next(seqs2))
+    assert wi.try_sendinput_paste("pasted payload", target_hwnd=1234) is True
+    assert restored == ["old-clip"]
+
+
+def test_v0162_live_bench_fixes_non_vision_type_batch_scroll_36_and_steps_truncation(monkeypatch):
+    from utils import task_batch
+
+    # 1. Non-vision antigravity_sub accepts type "142.5*3.2-18.4" + steps=["press enter"] without an image
+    no_img_view = screen(1, "Start")
+    parsed_type = tasks.parse_action(answer('type "142.5*3.2-18.4"'), no_img_view)
+    assert parsed_type.verb == "type" and parsed_type.args["text"] == "142.5*3.2-18.4"
+    cmds = task_batch.validate_batch(
+        ['type "142.5*3.2-18.4"', "press enter"],
+        no_img_view,
+        "Calculate 142.5*3.2-18.4 in Calculator",
+        tasks.parse_action,
+        tasks.review_needed,
+        autonomous=False,
+        key_resolver=desk.resolve_keys,
+        valid_text_fn=desk._valid_type_text,
+    )
+    assert [c.verb for c in cmds] == ["type", "press"]
+
+    # 2. screen_windows.scroll() accepts ticks up to 36 (matching desktop_tasks.py) and rejects 0 / 37
+    monkeypatch.setattr(win, "bounds", lambda w: (0, 0, 1000, 800))
+    monkeypatch.setattr(win, "visible", lambda w, pt: True)
+    monkeypatch.setattr(win, "glide", lambda dest, valid: None)
+    monkeypatch.setattr(win, "protect", lambda w: None)
+    monkeypatch.setattr(win, "_wait_free", lambda valid: True)
+    monkeypatch.setattr(win, "_near", lambda a, b, tol=2: True)
+    monkeypatch.setattr(win, "cursor", lambda: (500, 400))
+    monkeypatch.setattr(win.time, "sleep", lambda s: None)
+    sent_wheels = []
+    from utils import windows_input as wi
+    monkeypatch.setattr(wi, "_send_input", lambda n, p, s: sent_wheels.append(n) or n)
+    res_36 = win.scroll(TARGET, "scroll down", lambda: True, lambda pt: None, point=(500, 400), ticks=36, verify=False)
+    assert "Scroll" in res_36 and len(sent_wheels) >= 1
+    with pytest.raises(Unavailable):
+        win.scroll(TARGET, "scroll down", lambda: True, lambda pt: None, point=(500, 400), ticks=37, verify=False)
+
+    # 3. task_model._validate_answer() safely truncates 6-12 valid printable steps to [:5] instead of crashing
+    long_ans = {
+        "action": "click #1",
+        "steps": [f'type #{i} "val"' for i in range(2, 9)],  # 7 valid steps
+        "expect": "Fill fields",
+        "review": False,
+    }
+    validated = task_model._validate_answer(long_ans)
+    assert len(validated["steps"]) == 5
+    assert validated["steps"] == long_ans["steps"][:5]
+
+    # Still rejects invalid types, non-printable chars, or >12 spam steps
+    with pytest.raises(Unavailable):
+        task_model._validate_answer({**long_ans, "steps": ["wait 100"] * 13})
+    with pytest.raises(Unavailable):
+        task_model._validate_answer({**long_ans, "steps": ["bad\x00step"]})
+
+    # 4. press enter after type when was_focused != focus (e.g. Chrome ctrl+f Find bar) never raises TypeError!
+    v_find = _desktop_view(1, color="white", label="Find")
+    v_find.hits[1] = Hit(v_find.target, "document", "Page", (0, 0, 800, 600), "doc-1", focused=True)
+    sent_enter = []
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: sent_enter.append(keys))
+    monkeypatch.setattr(desktop, "foreground", lambda: v_find.target)
+    monkeypatch.setattr(desk, "focused", lambda target: ("find-edit-2", "edit"))
+    monkeypatch.setattr(win, "protect", lambda target: None)
+    runner = object.__new__(tasks.Runner)
+    runner.c = SimpleNamespace(
+        desktop=SimpleNamespace(foreground=lambda: v_find.target),
+        annotations=[],
+        lock=threading.RLock(),
+        phase="checking",
+        title="",
+        message="",
+        rect=None,
+    )
+    runner.job = SimpleNamespace(changing_window=False, delivered=None)
+    runner.valid = lambda: True
+    runner.stage = lambda *a, **kw: None
+    runner.begin = lambda: True
+    runner.autonomous = True
+    runner.goal = "Find Target Reference Block"
+    runner.last_field = desk.InputField(v_find.target, ("find-edit-2", "edit"))
+    runner.glide_seconds = 0.0
+    runner._contact = None
+    assert runner.act(v_find, tasks.Command("press", {"keys": ["return"]}, "press enter"), answer("press enter")) == "Sent keyboard shortcut"
+    assert sent_enter == [(13,)]
+
+
+def test_v0162_non_autonomous_rejected_steps_batch_recovers_cleanly_without_sending_input(rig, monkeypatch):
+    # On non-autonomous antigravity_sub, a rejected multi-step batch (e.g. typing during a "Submit/Save" goal)
+    # must recover cleanly with zero input sent so the planner returns one single-line action instead of crashing!
+    rig.cmd.planner = "agy"
+    rig.screens = [screen(1, "Name", "Submit")]
+    seen_contexts = []
+    replies = [
+        {"action": 'type #1 "Ada"', "steps": ['click #2'], "expect": "Fill and submit", "review": False},
+        answer('reply "Recovered to single action cleanly"'),
+    ]
+
+    def cli_turn(binary, context, valid):
+        seen_contexts.append(json.loads(context))
+        return replies.pop(0)
+
+    monkeypatch.setattr(task_model, "_subscription", cli_turn)
+    rig.run("Fill Name with Ada and submit the form")
+    assert rig.actions == []  # Zero unreviewed input sent!
+    assert len(seen_contexts) == 2
+    assert "Invalid batch (no input sent)" in seen_contexts[1]["previous_steps"][0]["observed"]
+    assert "steps=[]" in seen_contexts[1]["previous_steps"][0]["observed"]
+    assert "Recovered to single action cleanly" in rig.cmd.task_detail

@@ -302,6 +302,7 @@ class AuroraBridge(QObject):
             "probingCli": False,
             "fallbackNotice": "",
             "lastFailoverReason": "",
+            "visionNotice": "",
             "sttHasOpenAIKey": False,
             "hasLegacyDecisionKey": False,
             "routes": routes,
@@ -760,6 +761,24 @@ class AuroraBridge(QObject):
             return False
 
     @Slot(result=bool)
+    def copyDiagnosticReport(self):
+        if self._offline:
+            return False
+        commands = getattr(self.system, "commands", None)
+        if commands is None or not hasattr(commands, "diagnostic_bundle"):
+            return False
+        from PySide6.QtGui import QGuiApplication
+        text = commands.diagnostic_bundle()
+        if not text:
+            return False
+        try:
+            clipboard = QGuiApplication.clipboard()
+            clipboard.setText(text)
+            return clipboard.text() == text
+        except (OSError, RuntimeError):
+            return False
+
+    @Slot(result=bool)
     def clearCommandActivity(self):
         if self._offline or not self.system.commands.clear_activity():
             return False
@@ -1140,6 +1159,16 @@ class AuroraBridge(QObject):
         commands = getattr(self.system, "commands", None)
         if commands is not None and hasattr(commands, "dismiss_fallback_notice"):
             commands.dismiss_fallback_notice()
+            self._publish(agentRouting=self._agent_routing_state())
+            self.poll()
+
+    @Slot()
+    def dismissVisionNotice(self):
+        if self._offline:
+            return
+        commands = getattr(self.system, "commands", None)
+        if commands is not None and hasattr(commands, "dismiss_vision_notice"):
+            commands.dismiss_vision_notice()
             self._publish(agentRouting=self._agent_routing_state())
             self.poll()
 

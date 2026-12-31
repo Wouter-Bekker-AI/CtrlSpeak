@@ -397,7 +397,7 @@ def test_agent_routing_settings_defaults_round_trip_and_billing_salvage(tmp_path
                 "route_order": ["antigravity_sub"],
                 "routes": {
                     "openai_paid": {"enabled": True, "paid_opt_in": False, "allow_paid_fallback": True},
-                    "gemini_free": {"model": "gemini-2.5-flash"},
+                    "gemini_free": {"model": "gemini-3.5-flash"},
                 },
             },
         }),
@@ -407,6 +407,6 @@ def test_agent_routing_settings_defaults_round_trip_and_billing_salvage(tmp_path
     assert salvaged["model_name"] == "large-v3"
     assert salvaged["agent_routing"]["route_order"][0] == "antigravity_sub"
     assert len(salvaged["agent_routing"]["route_order"]) == 5
-    assert salvaged["agent_routing"]["routes"]["gemini_free"]["model"] == "gemini-2.5-flash"
+    assert salvaged["agent_routing"]["routes"]["gemini_free"]["model"] == "gemini-3.5-flash"
     assert salvaged["agent_routing"]["routes"]["openai_paid"]["enabled"] is False
     assert salvaged["agent_routing"]["routes"]["openai_paid"]["allow_paid_fallback"] is False

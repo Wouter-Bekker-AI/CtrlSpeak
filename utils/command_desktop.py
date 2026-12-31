@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -31,6 +31,7 @@ class Target:
     pid: int
     focus: int
     app: str
+    menu_open: bool = field(default=False, compare=False, repr=False)
 
 
 def _ordinary_process(pid):
@@ -68,8 +69,9 @@ def foreground():
     thread = u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     gui = GUITHREADINFO()
     gui.cbSize = ctypes.sizeof(gui)
-    if not thread or not u.GetGUIThreadInfo(thread, ctypes.byref(gui)) or gui.flags & 0x02:
+    if not thread or not u.GetGUIThreadInfo(thread, ctypes.byref(gui)):
         return None
+    menu_open = bool(gui.flags & 0x02)
     process = get_window_process_name(hwnd)
     app = APPS.get(process, process.removesuffix(".exe"))
     if process == "applicationframehost.exe":
@@ -85,7 +87,7 @@ def foreground():
             app = clean_title
     if not app or u.GetForegroundWindow() != hwnd:
         return None
-    return Target(hwnd, pid.value, gui.hwndFocus or gui.hwndActive or hwnd, app)
+    return Target(hwnd, pid.value, gui.hwndFocus or gui.hwndActive or hwnd, app, menu_open=menu_open)
 
 
 # A fixed program. No transcript, selected label or page content is evaluated as code.

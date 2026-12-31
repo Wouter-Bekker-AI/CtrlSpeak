@@ -441,7 +441,18 @@ def main() -> int:
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-routing-fallback.png"))
                     screenshot_names.append("assistant-routing-fallback.png")
-                fixture.update(agentRouteId="", agentRouteLabel="", agentModelLabel="", fallbackNotice="", agentRoutes=[])
+                # Also verify v0.16.2 calm Vision Capability Hint in Agent Bar.
+                fixture.update(
+                    fallbackNotice="",
+                    visionNotice="Using Antigravity (controls + OCR only) — sign in to Codex or add a Gemini Free key for screen vision.",
+                )
+                dry.refresh()
+                QTest.qWait(110)
+                assert dry.dock.rootObject().findChild(QObject, "dockVisionNoticeCard").property("visible") is True
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-vision-notice-v0162.png"))
+                    screenshot_names.append("assistant-vision-notice-v0162.png")
+                fixture.update(agentRouteId="", agentRouteLabel="", agentModelLabel="", fallbackNotice="", visionNotice="", agentRoutes=[])
                 dry.dock.rootObject().setProperty("pickerOpen", False)
                 mock_commands.heard = "Open YouTube and search lofi hip hop"
                 fixture.update(

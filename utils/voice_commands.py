@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import json
+import sys
 import threading
 import time
 
@@ -21,6 +22,7 @@ from utils.command_ai import Decision, safe_goal
 from utils.command_intents import Intent, Unavailable, normalized, parse, recognize
 from utils.config_paths import get_logger
 from utils.command_workflows import Workflows, phrase, local_steps
+from utils.version import APP_VERSION
 
 log = get_logger()
 _ORIG_RESOLVE_OPENAI_KEY = task_openai.resolve_openai_key
@@ -151,6 +153,7 @@ class Commands:
         self.route_health = RouteHealthTracker(clock=clock)
         self.fallback_notice = ""
         self.last_failover_reason = ""
+        self.vision_notice = ""
         self._agent_keys_cache = {}
         self._agent_keys_checked = 0.0
         self.task_provider = ""
@@ -176,6 +179,7 @@ class Commands:
         self.phase, self.title, self.message = "idle", "Ready", ""
         self.until = 0
         self.history = deque(maxlen=8)
+        self._recent_runs = deque(maxlen=15)
         self._last_task_report = ""
 
     def task_report(self):
@@ -183,11 +187,47 @@ class Commands:
         with self.lock:
             return self._last_task_report if self.enabled and not self.busy() else ""
 
+    def diagnostic_bundle(self) -> str:
+        """Return strictly content-free redacted diagnostic JSON (zero prompts, titles, paths, or keys)."""
+        routing_snap = self.agent_routing_snapshot()
+        with self.lock:
+            last_run = json.loads(self._last_task_report) if self._last_task_report else {}
+            recent = [dict(r) for r in self._recent_runs]
+        payload = {
+            "appVersion": APP_VERSION,
+            "platform": sys.platform,
+            "routingSummary": {
+                "mode": routing_snap.get("mode", "auto"),
+                "activeRoute": routing_snap.get("activeRoute", ""),
+                "activeModel": routing_snap.get("activeModel", ""),
+                "routes": [
+                    {
+                        "id": r.get("id", ""),
+                        "tier": r.get("tier", ""),
+                        "enabled": bool(r.get("enabled", False)),
+                        "paidOptIn": bool(r.get("paidOptIn", False)),
+                        "model": r.get("model", ""),
+                        "hasCredential": bool(r.get("hasCredential", False)),
+                        "status": r.get("status", ""),
+                        "cooldownRemainingS": int(r.get("cooldownRemainingS", 0)),
+                        "quotaRemainingPct": int(r.get("quotaRemainingPct", -1)),
+                        "calls": int(r.get("calls", 0)),
+                        "estimatedSpendUsd": float(r.get("estimatedSpendUsd", 0.0)),
+                    }
+                    for r in (routing_snap.get("routes") or ())
+                ],
+            },
+            "lastRun": last_run,
+            "recentRuns": recent,
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+
     def clear_activity(self):
         with self.lock:
             if self.busy():
                 return False
             self.history.clear()
+            self._recent_runs.clear()
             self._last_task_report = ""
             return True
 
@@ -217,8 +257,10 @@ class Commands:
             if not self.enabled:
                 self.ask_only = False
                 self.ask_notice = ""
+                self.vision_notice = ""
                 self.assistant.off()
                 self.history.clear()
+                self._recent_runs.clear()
                 self._last_task_report = ""
                 self.decision.configure("", 1, False)
                 self.planner = ""
@@ -578,6 +620,35 @@ class Commands:
             self.fallback_notice = ""
             self.last_failover_reason = ""
 
+    def set_vision_notice(self, notice: str) -> None:
+        with self.lock:
+            self.vision_notice = " ".join(str(notice or "").split())[:220]
+
+    def dismiss_vision_notice(self) -> None:
+        with self.lock:
+            self.vision_notice = ""
+
+    def effective_agent_route_for_goal(self, goal: str, *, force: bool = False) -> tuple[str, str, bool]:
+        """Resolve route with capability-aware vision preference (never bypassing pin or Paid Opt-In)."""
+        prefer_vision, _reason = agent_routing.task_prefers_vision(goal)
+        avail = self.route_availability(force=force)
+        health = self.route_health_map(avail)
+        with self.lock:
+            cfg = self.agent_routing
+            chosen_legacy = self.task_provider or ""
+        has_explicit_openai = self._has_explicit_openai_override() and self.openai_tasks_ready(force=force)
+        if has_explicit_openai and chosen_legacy in ("", "openai"):
+            if cfg["mode"] == "auto" and not avail["openai_sub"]:
+                return "openai_paid", "", prefer_vision
+            if cfg["mode"] == "pinned" and cfg["pinned_route"] == "openai_paid":
+                return "openai_paid", "", prefer_vision
+        selected, notice = agent_routing.select_preferred_route(cfg, avail, health, prefer_vision=prefer_vision)
+        if selected:
+            return selected, notice, prefer_vision
+        if has_explicit_openai and chosen_legacy in ("", "openai"):
+            return "openai_paid", "", prefer_vision
+        return "", notice, prefer_vision
+
     def next_failover_route(self, current_route: str, *, tried=()) -> str:
         avail = self.route_availability(force=False)
         health = self.route_health_map(avail)
@@ -750,6 +821,7 @@ class Commands:
             test_states = {rid: dict(self._route_test_state.get(rid) or {}) for rid in agent_routing.ROUTE_IDS}
             fallback_notice = self.fallback_notice
             last_reason = self.last_failover_reason
+            vision_notice = self.vision_notice
             dec_enabled = bool(self.decision.enabled)
 
         routes_out = []
@@ -843,6 +915,7 @@ class Commands:
             "probingCli": probing_cli,
             "fallbackNotice": fallback_notice,
             "lastFailoverReason": last_reason,
+            "visionNotice": vision_notice,
             "sttHasOpenAIKey": stt_has_openai,
             "hasLegacyDecisionKey": has_legacy_decision,
             "routes": routes_out,
@@ -858,8 +931,18 @@ class Commands:
         cleaned = [dict(m) for m in (marks or ()) if isinstance(m, dict)]
         # WindowFromPoint and GetWindowText can need our own Qt thread. The
         # GUI must be free to poll or cancel while a worker is waiting on it.
+        kept = cleaned
+        anchor_ids: tuple[str, ...] = ()
         try:
-            anchors = ann.bind_anchors(observation, cleaned)
+            if ann.bind_anchors is not ann._ORIG_BIND_ANCHORS:
+                anchors = ann.bind_anchors(observation, cleaned)
+                anchor_ids = tuple(
+                    str(m.get("id") or "") for m in cleaned if m.get("targetRect") or m.get("rect")
+                )
+            else:
+                kept, anchors, anchor_ids = ann.bind_anchors_per_mark(observation, cleaned)
+                if cleaned and not kept:
+                    anchors = None
         except (OSError, Unavailable):
             anchors = None
         with self.lock:
@@ -870,13 +953,11 @@ class Commands:
             if anchors is None:
                 self.clear_annotations()
                 return False
-            self.annotations = cleaned
+            self.annotations = kept
             self._anchors = anchors
-            self._anchor_ids = tuple(
-                str(m.get("id") or "") for m in cleaned if m.get("targetRect") or m.get("rect")
-            )
+            self._anchor_ids = anchor_ids
             self._anchor_due = self.clock() + ann.ANCHOR_CHECK_SECONDS
-            has_unpinned = any(not m.get("pin") for m in cleaned)
+            has_unpinned = any(not m.get("pin") for m in kept)
             self.annotations_until = (self.clock() + max(1.0, float(ttl))) if has_unpinned else 0.0
             return True
 
@@ -908,17 +989,17 @@ class Commands:
         if not ann.anchors_current(anchors):
             with self.lock:
                 if anchors is self._anchors:
-                    self.clear_annotations()
+                    self.clear_annotations(keep_pinned=True)
                     if self.guide:
                         self.guide.notice = "Window changed · Check screen for a fresh highlight."
 
     def marks_after_input(self, point=None):
-        """A physical edit invalidates hints. Keep the conversation and never call a model."""
+        """A physical edit invalidates unpinned hints. Keep pinned notes and never call a model."""
         with self.lock:
             if self.guide:
                 self.guide_interaction(point)
             elif self.annotations:
-                self.clear_annotations()
+                self.clear_annotations(keep_pinned=True)
 
     def set_batch_progress(self, step: int, total: int, label: str = "") -> None:
         with self.lock:
@@ -939,7 +1020,11 @@ class Commands:
         if route_id in ("openai_sub", "openai_paid", "gemini_paid"):
             return True
         if route_id == "gemini_free":
-            return self._has_agent_key("gemini_free")
+            if self._has_agent_key("gemini_free"):
+                return True
+            if self.decision.enabled and str(getattr(self.decision, "_key", "") or "").strip():
+                from utils import screen_vision, task_model
+                return screen_vision._generate is task_model._ORIG_SCREEN_VISION_GENERATE
         return False
 
     def prepare_capture(self) -> bool:
@@ -1246,6 +1331,7 @@ class Commands:
                         agentModelLabel=agent_routing.model_label(active_route, active_model) if active_route else "",
                         agentRoutingMode=cfg["mode"],
                         fallbackNotice=self.fallback_notice,
+                        visionNotice=self.vision_notice,
                         agentRoutes=compact_routes,
                         taskModel=self.task_model,
                         taskModels=list(config_paths.SUPPORTED_TASK_MODELS),
@@ -1282,6 +1368,7 @@ class Commands:
                         choices=[h.caption for h in job.choices] if job else [],
                         number=self.serial, busy=self.busy(), history=list(self.history),
                         lastRun=json.loads(self._last_task_report) if self._last_task_report else {},
+                        recentRuns=[dict(r) for r in self._recent_runs],
                         steps=list(job.steps) if job else [], index=job.index if job else 0,
                         source=job.source if job else "",
                         rect=self.rect, visible=bool(job or now < self.until),
@@ -1329,6 +1416,12 @@ class Commands:
                 self._last_task_report = trace.report(
                     result=result_kind, total_ms=duration,
                     recoveries=job.task.recoveries, refreshes=job.task.refreshes,
+                )
+                self._recent_runs.appendleft(
+                    trace.recent_entry(
+                        result=result_kind, total_ms=duration,
+                        recoveries=job.task.recoveries, refreshes=job.task.refreshes,
+                    )
                 )
             if len(job.steps) > 1:
                 message = f"{job.sent}/{len(job.steps)} shortcuts sent · " + message

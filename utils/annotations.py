@@ -896,6 +896,75 @@ class Anchor:
     point: tuple
 
 
+_DESKTOP_SHELL_APPS = frozenset({
+    "explorer", "progman", "workerw", "shellexperiencehost", "desktop",
+})
+
+
+def bind_anchors_per_mark(view, marks):
+    """Anchor marks individually so one desktop/off-window mark never wipes valid sibling marks.
+
+    Returns ``(kept_marks, anchors_tuple, anchor_ids_tuple)``. Unobserved third-party
+    app windows still fail closed per mark, while pinned/callout desktop wallpaper notes
+    survive cleanly unanchored.
+    """
+    from utils import command_desktop, screen_windows as win
+    from utils.command_intents import Unavailable
+
+    owners = getattr(view, "window_bounds", None)
+    if owners is None:
+        return [dict(m) for m in marks], (), ()
+
+    kept: list[dict[str, Any]] = []
+    anchors: list[Anchor] = []
+    anchor_ids: list[str] = []
+    checked_bounds: dict[Any, tuple] = {}
+
+    for mark in marks:
+        rect = mark.get("targetRect") or mark.get("rect")
+        if not rect:
+            kept.append(dict(mark))
+            continue
+        x, y, width, height = rect
+        point = (x + width // 2, y + height // 2)
+        try:
+            owner = win.window_at(point)
+        except (OSError, Unavailable):
+            owner = None
+
+        if owner and owner[:2] in owners:
+            hwnd, pid, app, _ = owner
+            if mark.get("element"):
+                hit = (getattr(view, "hits", None) or {}).get(mark["element"])
+                if not hit or (hit.window.hwnd, hit.window.pid) != (hwnd, pid):
+                    continue
+            bounds = tuple(owners[hwnd, pid])
+            if not (bounds[0] <= point[0] < bounds[2] and bounds[1] <= point[1] < bounds[3]):
+                continue
+            target = command_desktop.Target(hwnd, pid, 0, app)
+            try:
+                if target not in checked_bounds:
+                    checked_bounds[target] = win.bounds(target)
+                if checked_bounds[target] != bounds or not win.visible(target, point):
+                    continue
+            except (OSError, Unavailable):
+                continue
+            kept.append(dict(mark))
+            anchors.append(Anchor(target, bounds, point))
+            anchor_ids.append(str(mark.get("id") or ""))
+            continue
+
+        # Desktop wallpaper / shell surface (not an unobserved third-party app):
+        # allow pinned marks and floating callouts without a window anchor.
+        owner_app = str(owner[2] or "").casefold() if owner else ""
+        is_desktop_surface = (owner is None) or (owner_app in _DESKTOP_SHELL_APPS)
+        if is_desktop_surface and not mark.get("element") and (mark.get("pin") or mark.get("kind") == "callout"):
+            kept.append(dict(mark))
+            continue
+
+    return kept, tuple(anchors), tuple(anchor_ids)
+
+
 def bind_anchors(view, marks):
     """Bind a layer to its original visible windows before showing any part of it."""
     from utils import command_desktop, screen_windows as win
@@ -930,6 +999,9 @@ def bind_anchors(view, marks):
     if result and not anchors_current(result):
         raise Unavailable("The highlighted window changed.")
     return result
+
+
+_ORIG_BIND_ANCHORS = bind_anchors
 
 
 def anchors_current(anchors):

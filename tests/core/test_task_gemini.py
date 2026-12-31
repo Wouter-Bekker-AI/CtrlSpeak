@@ -193,7 +193,7 @@ def test_gemini_keep_alive_pool_pace_thinking_auto_drop_and_zero_token_test_conn
     def thinking_poster(key, model, body, *, route_id="gemini_free"):
         parsed = json.loads(body.decode("utf-8"))
         payloads.append(parsed)
-        if "thinkingConfig" in parsed["generationConfig"] and model == "gemini-2.5-flash-lite":
+        if "thinkingConfig" in parsed["generationConfig"] and model == "gemini-3.8-flash":
             raise task_gemini._RejectedGeminiOptionError(
                 400, "Unknown name 'thinkingConfig' at generation_config", b"{}", {}
             )
@@ -205,28 +205,28 @@ def test_gemini_keep_alive_pool_pace_thinking_auto_drop_and_zero_token_test_conn
         }
 
     frame = Image.new("RGB", (200, 120), "white")
-    task_gemini.next_action("AIza-k", "gemini-2.5-flash", "{}", frame, lambda: True, pace="quick", poster=thinking_poster)
+    task_gemini.next_action("AIza-k", "gemini-3.5-flash", "{}", frame, lambda: True, pace="quick", poster=thinking_poster)
     assert payloads[-1]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
-    task_gemini.next_action("AIza-k", "gemini-2.5-flash", "{}", frame, lambda: True, pace="balanced", poster=thinking_poster)
+    task_gemini.next_action("AIza-k", "gemini-3.5-flash", "{}", frame, lambda: True, pace="balanced", poster=thinking_poster)
     assert payloads[-1]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 512}
-    task_gemini.next_action("AIza-k", "gemini-2.5-flash", "{}", frame, lambda: True, pace="precise", poster=thinking_poster)
+    task_gemini.next_action("AIza-k", "gemini-3.5-flash", "{}", frame, lambda: True, pace="precise", poster=thinking_poster)
     assert "thinkingConfig" not in payloads[-1]["generationConfig"]
 
     # Auto-drop on HTTP 400 + cached on subsequent turn
     payloads.clear()
-    task_gemini.next_action("AIza-k", "gemini-2.5-flash-lite", "{}", None, lambda: True, pace="quick", poster=thinking_poster)
+    task_gemini.next_action("AIza-k", "gemini-3.8-flash", "{}", None, lambda: True, pace="quick", poster=thinking_poster)
     assert len(payloads) == 2
     assert "thinkingConfig" in payloads[0]["generationConfig"]
     assert "thinkingConfig" not in payloads[1]["generationConfig"]
     payloads.clear()
-    task_gemini.next_action("AIza-k", "gemini-2.5-flash-lite", "{}", None, lambda: True, pace="quick", poster=thinking_poster)
+    task_gemini.next_action("AIza-k", "gemini-3.8-flash", "{}", None, lambda: True, pace="quick", poster=thinking_poster)
     assert len(payloads) == 1 and "thinkingConfig" not in payloads[0]["generationConfig"]
 
     # 3. _GeminiKeepAlivePool reuses one HTTPSConnection across sequential calls
     created = []
 
     class FakeReply:
-        def __init__(self, status=200, data=b'{"name":"models/gemini-2.5-flash"}', will_close=False):
+        def __init__(self, status=200, data=b'{"name":"models/gemini-3.5-flash"}', will_close=False):
             self.status = status
             self._data = data
             self.will_close = will_close
@@ -256,26 +256,41 @@ def test_gemini_keep_alive_pool_pace_thinking_auto_drop_and_zero_token_test_conn
 
     monkeypatch.setattr(task_gemini.http.client, "HTTPSConnection", FakeConn)
     pool = task_gemini._GeminiKeepAlivePool()
-    st1, _, _ = pool.get("AIza-secret", "/v1beta/models/gemini-2.5-flash")
-    st2, _, _ = pool.get("AIza-secret", "/v1beta/models/gemini-2.5-flash")
+    st1, _, _ = pool.get("AIza-secret", "/v1beta/models/gemini-3.5-flash")
+    st2, _, _ = pool.get("AIza-secret", "/v1beta/models/gemini-3.5-flash")
     assert st1 == 200 and st2 == 200
     assert len(created) == 1 and len(created[0].requests) == 2
     assert created[0].requests[0][2]["x-goog-api-key"] == "AIza-secret"
     assert "AIza-secret" not in created[0].requests[0][1]
     pool.close()
 
-    # 4. Zero-token test_connection() calls GET /v1beta/models/<model> and surfaces 401/404 cleanly
+    # 4. Zero-token test_connection() verifies supportedGenerationMethods includes generateContent
+    ok_meta = json.dumps({"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]}).encode()
     ok, label, ms = task_gemini.test_connection(
         "AIza-valid",
-        "gemini-2.5-flash",
+        "gemini-3.5-flash",
         route_id="gemini_free",
-        getter=lambda key, path, timeout=10.0: (200, b'{"name":"models/gemini-2.5-flash"}', {}) if path == "/v1beta/models/gemini-2.5-flash" else (404, b"{}", {}),
+        getter=lambda key, path, timeout=10.0: (200, ok_meta, {}) if path == "/v1beta/models/gemini-3.5-flash" else (404, b"{}", {}),
     )
     assert ok is True and label.startswith("Verified · ") and ms >= 1
 
+    # HTTP 200 metadata without generateContent or marked deprecated is rejected cleanly (no false Verified!)
+    no_gen_meta = json.dumps({"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["embedContent"]}).encode()
+    with pytest.raises(ProviderError, match="generateContent"):
+        task_gemini.test_connection(
+            "AIza-valid", "gemini-3.5-flash", route_id="gemini_free",
+            getter=lambda *a, **kw: (200, no_gen_meta, {}),
+        )
+    dep_meta = json.dumps({"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"], "deprecated": True}).encode()
+    with pytest.raises(ProviderError, match="deprecated"):
+        task_gemini.test_connection(
+            "AIza-valid", "gemini-3.5-flash", route_id="gemini_free",
+            getter=lambda *a, **kw: (200, dep_meta, {}),
+        )
+
     with pytest.raises(ProviderError) as exc_401:
         task_gemini.test_connection(
-            "AIza-bad", "gemini-2.5-flash", route_id="gemini_free",
+            "AIza-bad", "gemini-3.5-flash", route_id="gemini_free",
             getter=lambda *a, **kw: (401, b'{"error":{"message":"API key not valid."}}', {}),
         )
     assert exc_401.value.kind == "auth_failed"

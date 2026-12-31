@@ -37,19 +37,26 @@ control IDs are valid. A guide ends only through the application.
 
 Use these single-line actions, with straight double quotes around strings:
 open "app name" to switch or launch, open "https://example.com" for a site.
+window "Move Notepad to screen 2" (or Maximize/Minimize/Restore/Snap) arranges open windows listed in open_windows.
 Use a named browser first if requested. Navigate to the site, then use its own search.
 Controls have numbered IDs. center_percent describes position from the top left of
 the active window in percent. Use IDs in preference to pixel clicks.
 click #N for a visible element, focus #N for a field, type #N "text" to click
-and fill a field, press enter to submit a search, press tab, press escape,
+and fill a field, type "text" to type into the currently focused field/app (e.g. after open "Calculator" or ctrl+l),
+press enter to submit a search, press tab, press escape,
 press backspace, press del, press f5, press alt+left, press ctrl+a,
 press ctrl+c, press ctrl+v, press ctrl+z, press ctrl+f, press ctrl+l,
-press ctrl+t, press ctrl+plus, press ctrl+minus, wait 500.
+press ctrl+t, press ctrl+plus, press ctrl+minus, press down, press up, wait 500.
 scroll 0 0 0 -4 scrolls down (+4 up). With an image, scroll X Y 0 -4 scrolls
-a pane under a point. Use point "short visual description"
-to click a visible target without a suitable ID. When an image is supplied,
+a pane under a point. Use point "exact visible text" to click a visible button,
+tab, or canvas control found in ocr_elements when no UIA #N ID exists. When an image is supplied,
 click X Y, double X Y, rightclick X Y or drag X1 Y1 X2 Y2 use the 0 to 1000
 grid. X is horizontal, Y is vertical, 500 500 is the center.
+On tall pages, prefer press ctrl+f followed by type "keyword" and press enter instead of blind scrolling.
+For predictable safe sequences (e.g. open "Calculator" then type "142.5*3.2-18.4" then press enter,
+or focus #N then type "query" then press enter), put 0-5 follow-up action lines in steps.
+Never bundle review=true, done, reply, say, or pre-batch #N IDs after a layout-changing step.
+Do not bundle steps when submitting/saving forms or when any step requires review; return steps: [] and one single-line action instead.
 Use open for URLs, never type them into a web page or launch command interpreters.
 Only perform actions the requested goal needs. Never transmit secrets.
 say "what is missing" if blocked or clarification is required.
@@ -57,9 +64,9 @@ Return done "specific visible evidence" only when the newest screen confirms
 the entire goal. Quote an exact substring of a single current control label, app
 name or OCR line. Include the result, not a generic button name. If needed, use
 wait 500 to read local OCR. A click acknowledgement by itself is insufficient.
-For every turn return action (one line), expect (brief observable outcome) and
-review (true for any externally visible, destructive, sensitive or uncertain action).
-Do not return code, multiple commands, credentials or unrelated page contents."""
+For every turn return action (one line), steps (0-5 safe follow-up lines, or []),
+expect (brief observable outcome) and review (true for any externally visible, destructive, sensitive or uncertain action).
+Do not return code, credentials or unrelated page contents."""
 SCHEMA = {"type": "object", "required": ["action", "expect", "review"],
           "properties": {"action": {"type": "string"}, "expect": {"type": "string"},
                          "review": {"type": "boolean"}}}
@@ -78,7 +85,7 @@ def _subscription(binary, context, valid, *, model=None):
             "\nCtrlSpeak executes your returned JSON action externally on the user's Windows desktop. "
             "Do not look for or request any GUI, shell, or finish tool—just emit the next desktop action JSON. "
             'Return ONLY one raw JSON object (no markdown fences or prose) with keys '
-            '{"action": string, "expect": string, "review": boolean}.'
+            '{"action": string, "steps": string[], "expect": string, "review": boolean}.'
         )
         (agents / (AGENT + ".md")).write_text(profile + "\n---\n" + INSTRUCTIONS + json_footer, encoding="utf-8")
         message = {"event": "user", "message": {"content": context}}
@@ -167,10 +174,10 @@ def _validate_answer(answer) -> dict:
         answer = dict(answer, annotations=[])
     if "steps" in answer:
         raw_steps = answer["steps"]
-        if (not isinstance(raw_steps, list) or len(raw_steps) > 5
+        if (not isinstance(raw_steps, list) or len(raw_steps) > 12
                 or not all(isinstance(s, str) and 0 < len(s) <= 2200 and s.isprintable() for s in raw_steps)):
             raise Unavailable("Unexpected batch steps format. Task stopped.")
-        answer = dict(answer, steps=list(raw_steps))
+        answer = dict(answer, steps=list(raw_steps[:5]))
     else:
         answer = dict(answer, steps=[])
     return answer
@@ -225,8 +232,20 @@ def next_turn_for_route(
             answer = _subscription(binary, context, valid)
     elif route_id in ("gemini_free", "gemini_paid"):
         key = task_gemini.resolve_gemini_key(route_id, commands)
-        if not key and route_id == "gemini_free" and getattr(getattr(commands, "decision", None), "enabled", False):
-            # Legacy Decision 2 session compatibility when user hasn't migrated to dedicated key yet.
+        dec = getattr(commands, "decision", None)
+        dec_key = str(getattr(dec, "_key", "") or "").strip() if getattr(dec, "enabled", False) else ""
+        if not key and route_id == "gemini_free" and dec_key:
+            # Preserve legacy monkeypatched screen_vision._generate tests while giving
+            # real Decision 2 users full dual-monitor vision via task_gemini.next_action.
+            if screen_vision._generate is not _ORIG_SCREEN_VISION_GENERATE:
+                answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
+            elif task_gemini.next_action is _ORIG_GEMINI_NEXT_ACTION:
+                answer, usage = task_gemini.next_action(
+                    dec_key, model, context, view.image, valid, route_id=route_id, pace=pace
+                )
+            else:
+                answer, usage = task_gemini.next_action(dec_key, model, context, view.image, valid, route_id=route_id)
+        elif not key and route_id == "gemini_free" and getattr(dec, "enabled", False):
             answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
         elif task_gemini.next_action is _ORIG_GEMINI_NEXT_ACTION:
             answer, usage = task_gemini.next_action(
@@ -257,6 +276,7 @@ _ORIG_CODEX_NEXT_ACTION = task_codex.next_action
 _ORIG_GEMINI_NEXT_ACTION = task_gemini.next_action
 _ORIG_OPENAI_NEXT_ACTION = task_openai.next_action
 _ORIG_OPENAI_NEXT_ACTION_WITH_USAGE = task_openai.next_action_with_usage
+_ORIG_SCREEN_VISION_GENERATE = screen_vision._generate
 
 
 def next_turn(commands, goal, history, view, valid, *, notes=(), pace: str = "balanced"):

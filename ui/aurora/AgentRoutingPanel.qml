@@ -18,6 +18,10 @@ ColumnLayout {
     readonly property string activeModel: String(routing.activeModel || "")
     readonly property string activeModelLabel: String(routing.activeModelLabel || activeModel)
     readonly property string fallbackNotice: String(routing.fallbackNotice || "").trim()
+    readonly property string visionNotice: String(routing.visionNotice || "").trim()
+    property string dismissedVisionNotice: ""
+    readonly property bool showVisionNotice: visionNotice.length > 0 && visionNotice !== dismissedVisionNotice
+    onVisionNoticeChanged: if (visionNotice.length === 0) dismissedVisionNotice = ""
     readonly property bool sttHasOpenAIKey: !!routing.sttHasOpenAIKey
     readonly property bool hasLegacyDecisionKey: !!routing.hasLegacyDecisionKey
     readonly property bool probingCli: !!routing.probingCli
@@ -61,7 +65,7 @@ ColumnLayout {
                 id: "gemini_free", rank: 3, label: "Gemini Free API", shortLabel: "Gemini Free",
                 tier: "free_api", tierBadge: "FREE API", enabled: true, paid: false,
                 paidOptIn: false, allowPaidFallback: false, model: "gemini-3.5-flash-lite",
-                models: [{id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite"}, {id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite"}],
+                models: [{id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite"}, {id: "gemini-3.5-flash", label: "Gemini 3.5 Flash"}],
                 capabilities: "Vision, batching & annotations · Free-tier project key",
                 authKind: "api_key", hasCredential: false, authDetail: "Separate from Paid Gemini key",
                 quotaRemainingPct: -1, quotaResetIso: "", status: "unavailable", statusLabel: "Key needed",
@@ -73,7 +77,7 @@ ColumnLayout {
                 id: "gemini_paid", rank: 4, label: "Gemini Paid API", shortLabel: "Gemini Paid",
                 tier: "paid_api", tierBadge: "PAID · OPT-IN", enabled: false, paid: true,
                 paidOptIn: false, allowPaidFallback: false, model: "gemini-helium",
-                models: [{id: "gemini-helium", label: "Gemini Helium"}, {id: "gemini-2.5-pro", label: "Gemini 2.5 Pro"}],
+                models: [{id: "gemini-helium", label: "Gemini Helium"}, {id: "gemini-4-neon", label: "Gemini 4 Neon"}],
                 capabilities: "Vision, batching & annotations · Paid project key",
                 authKind: "api_key", hasCredential: false, authDetail: "Separate from Free Gemini key",
                 quotaRemainingPct: -1, quotaResetIso: "", status: "disabled", statusLabel: "Opt-in required",
@@ -309,6 +313,76 @@ ColumnLayout {
                         implicitWidth: 74
                         leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
                         onClicked: if (typeof panel.backend.dismissAgentFallbackNotice === "function") panel.backend.dismissAgentFallbackNotice()
+                    }
+                }
+            }
+
+            // Calm Vision Capability Hint Banner (when visual task fell back to text/OCR route)
+            Rectangle {
+                id: visionBanner
+                objectName: "agentRoutingVisionBanner"
+                visible: panel.showVisionNotice
+                Layout.fillWidth: true
+                implicitHeight: Math.ceil(visionBannerRow.implicitHeight) + 16
+                radius: 12
+                color: "#F2F1FF"
+                border.width: 1.2
+                border.color: "#C4BFF6"
+
+                RowLayout {
+                    id: visionBannerRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 11
+                    anchors.rightMargin: 9
+                    spacing: 8
+
+                    Rectangle {
+                        implicitHeight: 20
+                        implicitWidth: visionChipText.implicitWidth + 14
+                        radius: 10
+                        color: "#E6E2FF"
+                        border.width: 1
+                        border.color: "#C4BFF6"
+                        Text {
+                            id: visionChipText
+                            anchors.centerIn: parent
+                            text: "VISION"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 0.6
+                            color: "#4E3FA8"
+                        }
+                    }
+
+                    Label {
+                        objectName: "agentRoutingVisionText"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: "#2B2A5A"
+                        text: panel.visionNotice
+                    }
+
+                    GlassButton {
+                        objectName: "dismissAgentVisionButton"
+                        text: "Dismiss"
+                        implicitHeight: 28
+                        implicitWidth: 74
+                        leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
+                        onClicked: {
+                            panel.dismissedVisionNotice = panel.visionNotice
+                            if (panel.backend && typeof panel.backend.dismissVisionNotice === "function") {
+                                panel.backend.dismissVisionNotice()
+                            } else if (panel.backend && typeof panel.backend.dismissAgentVisionNotice === "function") {
+                                panel.backend.dismissAgentVisionNotice()
+                            }
+                        }
                     }
                 }
             }

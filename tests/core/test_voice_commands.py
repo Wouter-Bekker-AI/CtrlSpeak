@@ -1007,15 +1007,18 @@ def test_v01520_snapshot_batch_narration_uipi_notice_and_prepare_capture(rig, mo
     assert c.prepare_capture() is False  # assistant/tasks off
     c.assistant.enabled = True
     c.assistant.tasks = True
+    c.planner = "agy.exe"
+    c.set_task_provider("helium")
+    assert c.prepare_capture() is False  # controls-only Antigravity route does not prefetch desktop
     c.set_decision("synthetic-gemini", 1, False)
     c.set_task_provider("gemini")
-    assert c.prepare_capture() is False  # legacy window-only Decision 2 Gemini does not prefetch desktop
+    assert c.prepare_capture() is True  # v0.16.2: active Decision 2 Gemini Free gets full-desktop vision
 
     c.codex_binary = "codex.exe"
     c._codex_signed_in = True
     c.set_task_provider("")
     assert c.prepare_capture() is True
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 def _voice_answer(rig, kind="question", *, opted_in=True, voice_input=True):
@@ -1252,3 +1255,59 @@ def test_v0161_throttled_cli_probe_badges_and_zero_token_test_agent_route(rig, m
     assert res_agy["lastTestOk"] is False and "0%" in res_agy["lastTestLabel"]
     agy_row = next(r for r in c.agent_routing_snapshot()["routes"] if r["id"] == "antigravity_sub")
     assert agy_row["status"] == "quota_exhausted" and agy_row["quotaRemainingPct"] == 0
+
+
+def test_v0162_pinned_marks_survive_anchor_recheck_and_recent_runs_ring_buffer(rig, monkeypatch):
+    import json
+    from utils import annotations as ann, screen_windows as win
+    from utils.task_trace import RunTrace
+
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+
+    # 1. _check_anchors() drops stale unpinned mark while keeping pin=True mark alive!
+    view = SimpleNamespace(window_bounds={(101, 50): (0, 0, 1024, 768)})
+    monkeypatch.setattr(win, "window_at", lambda pt: (101, 50, "Chrome", "") if pt[0] < 500 else None)
+    monkeypatch.setattr(win, "bounds", lambda target: (0, 0, 1024, 768))
+    monkeypatch.setattr(win, "visible", lambda target, pt: True)
+    marks = [
+        {"id": "temp1", "kind": "box", "rect": [100, 100, 60, 30], "pin": False},
+        {"id": "pin1", "kind": "callout", "targetRect": [800, 100, 10, 10], "text": "Keep me", "pin": True},
+    ]
+    assert c.set_annotations(marks, observation=view) is True
+    assert [m["id"] for m in c.annotations] == ["temp1", "pin1"]
+
+    # Window moves -> _check_anchors clears temp1 ONLY, pin1 survives!
+    monkeypatch.setattr(ann, "anchors_current", lambda _a: False)
+    rig.now += 1.0
+    c.poll()
+    assert [m["id"] for m in c.annotations] == ["pin1"]
+    assert c.snapshot()["pinnedAnnotationCount"] == 1
+
+    # 2. recentRuns 15-run in-memory ring buffer + diagnostic_bundle() strictly content-free
+    c.assistant.enabled = c.assistant.tasks = True
+    for i in range(18):
+        job = c.request = voice.Request(i + 1, rig.now, rig.target)
+        tr = RunTrace("gemini_free", "run", model="gemini-3.5-flash-lite", vision_preferred=(i % 2 == 0))
+        with tr.track("plan"):
+            pass
+        job.task = SimpleNamespace(trace=tr, recoveries=0, refreshes=0, ask_only=False, guide=None)
+        job.answer_kind = "done"
+        c._finish(job, f"Completed #{i}")
+        rig.now += 1.0
+
+    snap = c.snapshot()
+    assert len(snap["recentRuns"]) == 15
+    assert snap["recentRuns"][0]["routeId"] == "gemini_free"
+    assert snap["recentRuns"][0]["model"] == "gemini-3.5-flash-lite"
+    assert snap["recentRuns"][0]["costTier"] == "free"
+    assert snap["recentRuns"][0]["mode"] == "task"
+
+    bundle = json.loads(c.diagnostic_bundle())
+    assert bundle["appVersion"] and bundle["platform"]
+    assert len(bundle["recentRuns"]) == 15
+    assert len(bundle["routingSummary"]["routes"]) == 5
+    assert "Completed #" not in json.dumps(bundle)
+
+    assert c.clear_activity() is True
+    assert c.snapshot()["recentRuns"] == []

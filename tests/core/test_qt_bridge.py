@@ -1117,7 +1117,7 @@ def test_v0160_agent_routing_bridge_slots_state_contract_and_isolation(google, m
     # 3. Reorder, model selection, Paid Opt-In, and Budget limits persist cleanly
     assert b.moveAgentRoute("gemini_free", "up") is True
     assert [r["id"] for r in b.state["agentRouting"]["routes"]][:3] == ["openai_sub", "gemini_free", "antigravity_sub"]
-    assert b.setAgentRouteModel("gemini_free", "gemini-2.5-flash") is True
+    assert b.setAgentRouteModel("gemini_free", "gemini-3.5-flash") is True
     assert b.setAgentPaidPolicy("openai_paid", True, True) is True
     assert b.setAgentRouteBudget("openai_paid", 20.0, "2027-06-30", 10.0) is True
     assert b.setAgentRouteBudget("openai_paid", 20.0, "invalid-date", 10.0) is False
@@ -1227,3 +1227,49 @@ def test_v0161_bridge_refresh_if_stale_and_test_agent_route_billing_lock(google,
     b.refreshAgentRoutesIfStale()
     time.sleep(0.05)
     assert len(probe_count) == 1  # Throttled by 60s TTL!
+
+
+def test_v0162_bridge_copy_diagnostic_report_and_dismiss_vision_notice(google, monkeypatch, tmp_path):
+    import json
+    from PySide6.QtGui import QGuiApplication
+    from utils import credential_store as store, route_health
+    from utils.task_trace import RunTrace
+
+    b, values, _ = google
+    values[store.AGENT_GEMINI_FREE_TARGET] = "AIza-super-secret-never-copy"
+    c = b.system.commands
+    c.route_health = route_health.RouteHealthTracker(
+        ledger=route_health.SpendLedger(tmp_path / "diag-spend.sqlite3"),
+    )
+    c.set_vision_notice("Using Antigravity (controls + OCR only) — no vision route is active.")
+    trace = RunTrace("antigravity_sub", "run", model="gemini-helium-medium", vision_preferred=True)
+    with trace.track("plan"):
+        pass
+    c._recent_runs.appendleft(trace.recent_entry(result="done", total_ms=1400))
+    b.poll()
+    assert "Antigravity" in b.state["agentRouting"]["visionNotice"]
+    assert len(b.state["commands"]["recentRuns"]) == 1
+
+    clipboard = []
+
+    class FakeClipboard:
+        def setText(self, text):
+            clipboard.append(text)
+
+        def text(self):
+            return clipboard[-1] if clipboard else ""
+
+    monkeypatch.setattr(QGuiApplication, "clipboard", staticmethod(FakeClipboard))
+    assert b.copyDiagnosticReport() is True
+    assert len(clipboard) == 1
+    assert "AIza-super-secret-never-copy" not in clipboard[0]
+    parsed = json.loads(clipboard[0])
+    assert parsed["appVersion"] and parsed["platform"]
+    assert len(parsed["routingSummary"]["routes"]) == 5
+    assert parsed["recentRuns"][0]["routeId"] == "antigravity_sub"
+    assert parsed["recentRuns"][0]["model"] == "gemini-helium-medium"
+    assert parsed["recentRuns"][0]["visionPreferred"] is True
+
+    b.dismissVisionNotice()
+    assert b.state["agentRouting"]["visionNotice"] == ""
+    assert b.state["commands"]["visionNotice"] == ""

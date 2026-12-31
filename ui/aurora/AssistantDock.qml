@@ -19,6 +19,7 @@ Item {
     signal selectEngine(string provider, string model)
     signal selectRoute(string routeId, string mode)
     signal dismissFallbackNotice()
+    signal dismissVisionNotice()
     signal requestFocus()
     signal dismissFocus()
     signal clearConversation()
@@ -119,6 +120,10 @@ Item {
     readonly property var agentRoutes: info.agentRoutes || []
     readonly property string fallbackNotice: String(info.fallbackNotice || "").trim()
     readonly property bool hasFallbackNotice: fallbackNotice.length > 0
+    readonly property string visionNotice: String(info.visionNotice || "").trim()
+    property string dismissedVisionNotice: ""
+    readonly property bool hasVisionNotice: visionNotice.length > 0 && visionNotice !== dismissedVisionNotice
+    onVisionNoticeChanged: if (visionNotice.length === 0) dismissedVisionNotice = ""
     readonly property bool engineReady: agentRouteId.length > 0 ? true
                                         : taskProvider === "openai" ? openaiReady
                                         : taskProvider === "gemini" ? geminiReady
@@ -1195,6 +1200,90 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                         }
                         onClicked: dock.dismissFallbackNotice()
+                    }
+                }
+            }
+
+            Rectangle {
+                id: visionNoticeCard
+                objectName: "dockVisionNoticeCard"
+                visible: dock.hasVisionNotice
+                Layout.fillWidth: true
+                implicitHeight: Math.ceil(visionNoticeRow.implicitHeight) + 12
+                radius: 12
+                color: "#F2F1FF"
+                border.width: 1.2
+                border.color: "#C4BFF6"
+
+                RowLayout {
+                    id: visionNoticeRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    Rectangle {
+                        implicitHeight: 19
+                        implicitWidth: dockVisionBadge.implicitWidth + 12
+                        radius: 9.5
+                        color: "#E6E2FF"
+                        border.width: 1
+                        border.color: "#C4BFF6"
+                        Text {
+                            id: dockVisionBadge
+                            anchors.centerIn: parent
+                            text: "VISION"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 9
+                            font.bold: true
+                            font.letterSpacing: 0.5
+                            color: "#4E3FA8"
+                        }
+                    }
+
+                    Label {
+                        objectName: "dockVisionNoticeText"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: "#2B2A5A"
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        text: dock.visionNotice
+                    }
+
+                    Button {
+                        id: dismissVisionBtn
+                        objectName: "dockDismissVisionButton"
+                        implicitWidth: 22
+                        implicitHeight: 22
+                        hoverEnabled: true
+                        text: "×"
+                        Accessible.name: "Dismiss vision capability hint"
+                        background: Rectangle {
+                            radius: 11
+                            color: dismissVisionBtn.hovered ? "#E6E2FF" : "#FFFFFF"
+                            border.width: 1
+                            border.color: "#C4BFF6"
+                        }
+                        contentItem: Text {
+                            text: "×"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 13
+                            color: Theme.muted
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: {
+                            dock.dismissedVisionNotice = dock.visionNotice
+                            dock.dismissVisionNotice()
+                        }
                     }
                 }
             }

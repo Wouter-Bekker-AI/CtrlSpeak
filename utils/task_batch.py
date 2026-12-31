@@ -107,9 +107,18 @@ def validate_batch(
         raise Unavailable(f"Too many batched steps ({len(lines)}; maximum {MAX_BATCH_STEPS}).")
 
     parsed: list[Any] = []
-    for line in lines:
-        cmd = parse_fn({"action": line, "expect": "", "review": answer_review}, view)
+    focus_established = last_field is not None
+    for idx, line in enumerate(lines):
+        if focus_established:
+            try:
+                cmd = parse_fn({"action": line, "expect": "", "review": answer_review}, view, allow_focused_type=True)
+            except TypeError:
+                cmd = parse_fn({"action": line, "expect": "", "review": answer_review}, view)
+        else:
+            cmd = parse_fn({"action": line, "expect": "", "review": answer_review}, view)
         parsed.append(cmd)
+        if cmd.verb in ("open", "el_focus", "el_press", "click", "double", "press"):
+            focus_established = True
 
     if len(parsed) == 1:
         return parsed
@@ -163,6 +172,8 @@ def validate_batch(
 
         if verb == "el_type" and hit is not None:
             previous_field = (hit.identity, hit.role)
+        elif verb == "type":
+            previous_field = ("focused", "edit")
         elif verb != "wait":
             previous_field = None
 

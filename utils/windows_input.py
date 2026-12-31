@@ -104,6 +104,8 @@ if sys.platform.startswith("win"):
     user32.SetClipboardData.restype = wintypes.HANDLE
     user32.EnumClipboardFormats.argtypes = (wintypes.UINT,)
     user32.EnumClipboardFormats.restype = wintypes.UINT
+    user32.GetClipboardSequenceNumber.argtypes = ()
+    user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
     user32.CreateWindowExW.argtypes = (
         wintypes.DWORD,
         wintypes.LPCWSTR,
@@ -313,12 +315,25 @@ def is_anydesk_window(hwnd: int) -> bool:
     return False
 
 
-def open_clipboard(owner_hwnd: int | None = None) -> bool:
+def get_clipboard_sequence_number() -> Optional[int]:
+    """Return the Windows clipboard change sequence number (or None outside Win32)."""
+    if not sys.platform.startswith("win") or user32 is None:
+        return None
+    try:
+        return int(user32.GetClipboardSequenceNumber())
+    except Exception:
+        return None
+
+
+def open_clipboard(owner_hwnd: int | None = None, *, timeout_s: float = 0.35) -> bool:
     if not sys.platform.startswith("win"):
         return False
+    deadline = time.monotonic() + max(0.05, float(timeout_s))
     for attempt in range(_CLIPBOARD_OPEN_ATTEMPTS):
         if user32.OpenClipboard(owner_hwnd):
             return True
+        if time.monotonic() >= deadline:
+            break
         if attempt + 1 < _CLIPBOARD_OPEN_ATTEMPTS:
             time.sleep(_CLIPBOARD_RETRY_SECONDS)
     return False
@@ -647,6 +662,7 @@ def try_sendinput_paste(text: str, *, cancel_check: CancelCheck = None,
     previous = get_clipboard_text()
     if not set_clipboard_text(text):
         return False
+    seq_after_set = get_clipboard_sequence_number()
     try:
         check_insertion_cancelled(cancel_check)
         _check_insertion_target(hwnd)
@@ -674,7 +690,10 @@ def try_sendinput_paste(text: str, *, cancel_check: CancelCheck = None,
         time.sleep(0.15)
         return True
     finally:
-        restore_clipboard_text(previous)
+        # Preserve any concurrent copy made by the user or another app (OpenSky paste.js pattern).
+        seq_now = get_clipboard_sequence_number()
+        if seq_after_set is None or seq_now is None or seq_now == seq_after_set:
+            restore_clipboard_text(previous)
 
 
 def try_clipboard_paste(text: str, *, cancel_check: CancelCheck = None,
@@ -689,6 +708,7 @@ def try_clipboard_paste(text: str, *, cancel_check: CancelCheck = None,
     previous = get_clipboard_text()
     if not set_clipboard_text(text):
         return False
+    seq_after_set = get_clipboard_sequence_number()
     try:
         check_insertion_cancelled(cancel_check)
         _check_insertion_target(hwnd)
@@ -700,7 +720,9 @@ def try_clipboard_paste(text: str, *, cancel_check: CancelCheck = None,
         time.sleep(0.05)
         return True
     finally:
-        restore_clipboard_text(previous)
+        seq_now = get_clipboard_sequence_number()
+        if seq_after_set is None or seq_now is None or seq_now == seq_after_set:
+            restore_clipboard_text(previous)
 
 
 def try_direct_text_insert(text: str, hwnd: Optional[int] = None, *,

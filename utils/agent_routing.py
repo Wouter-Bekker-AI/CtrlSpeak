@@ -89,8 +89,8 @@ ROUTE_META: dict[str, dict[str, Any]] = {
         "defaultEnabled": True,
         "models": (
             ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
-            ("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite"),
-            ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+            ("gemini-3.5-flash", "Gemini 3.5 Flash"),
+            ("gemini-3.8-flash", "Gemini 3.8 Flash"),
             ("gemini-4-neon", "Gemini 4 Neon"),
         ),
     },
@@ -111,8 +111,8 @@ ROUTE_META: dict[str, dict[str, Any]] = {
             ("gemini-helium", "Gemini Helium"),
             ("gemini-4-neon", "Gemini 4 Neon"),
             ("gemini-4-carbon", "Gemini 4 Carbon"),
-            ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-            ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+            ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+            ("gemini-3.5-flash", "Gemini 3.5 Flash"),
             ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
         ),
     },
@@ -152,7 +152,9 @@ MODEL_PRICING_USD_PER_M: dict[str, tuple[float, float]] = {
     "gemini-2.5-pro": (1.25, 10.0),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-3.5-flash": (0.30, 2.50),
     "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-3.8-flash": (0.30, 2.50),
 }
 
 _LEGACY_TO_ROUTE = {
@@ -522,3 +524,68 @@ def next_failover_route(
         require_vision=require_vision,
     )
     return candidates[0] if candidates else ""
+
+
+_VISION_PROMPT_RE = re.compile(
+    r"\b(?:"
+    r"highlight|point\s+to|circle|spotlight|annotate|callout|draw|pin\s+(?:a\s+)?(?:note|mark)|show\s+me\s+where|"
+    r"colou?r|red|green|blue|yellow|orange|purple|icon|logo|image|picture|photo|chart|graph|diagram|screenshot|"
+    r"thumbnail|video|player|fullscreen|full\s+screen|play\s+button|canvas|look(?:s|ing)?\s+like|"
+    r"what(?:'s|\s+is|\s+does)\s+(?:on\s+)?(?:my\s+|the\s+)?screen|"
+    r"monitor\s*[12]|display\s*[12]|screen\s*[12]|(?:second|other|left|right)\s+(?:monitor|display|screen)"
+    r")\b",
+    re.I,
+)
+_UIA_SPARSE_APPS = frozenset({
+    "chrome", "edge", "firefox", "brave", "vivaldi", "opera",
+    "electron", "spotify", "discord", "vlc", "mpv", "code", "vscode", "obs", "figma",
+})
+VISION_UNAVAILABLE_NOTICE = (
+    "Using Antigravity (controls + OCR only) — no vision route is active. "
+    "Sign in to Codex or add a Gemini Free key for screen vision."
+)
+VISION_PINNED_NOTICE = (
+    "Pinned to Antigravity (controls + OCR only) — switch to Auto or a vision route for screen vision."
+)
+
+
+def task_prefers_vision(
+    goal: str,
+    *,
+    controls_count: int | None = None,
+    app: str = "",
+) -> tuple[bool, str]:
+    """Detect whether a task or observed surface benefits from full-desktop vision."""
+    text = " ".join(str(goal or "").split())
+    if text and _VISION_PROMPT_RE.search(text):
+        return True, "visual_prompt"
+    if controls_count is not None and int(controls_count) <= 4:
+        app_low = str(app or "").strip().casefold()
+        if app_low in _UIA_SPARSE_APPS:
+            return True, "uia_sparse"
+    return False, ""
+
+
+def select_preferred_route(
+    config: Mapping[str, Any],
+    availability: Mapping[str, bool],
+    health: Mapping[str, str],
+    *,
+    prefer_vision: bool = False,
+) -> tuple[str, str]:
+    """Select the best eligible route, preferring vision when requested without bypassing pin or Paid Opt-In."""
+    norm = normalize_agent_routing(config)
+    if norm["mode"] == "pinned":
+        selected = select_initial_route(norm, availability, health, require_vision=False)
+        if prefer_vision and selected and not route_supports_vision(selected):
+            return selected, VISION_PINNED_NOTICE
+        return selected, ""
+
+    if prefer_vision:
+        vision_route = select_initial_route(norm, availability, health, require_vision=True)
+        if vision_route:
+            return vision_route, ""
+    selected = select_initial_route(norm, availability, health, require_vision=False)
+    if prefer_vision and selected and not route_supports_vision(selected):
+        return selected, VISION_UNAVAILABLE_NOTICE
+    return selected, ""

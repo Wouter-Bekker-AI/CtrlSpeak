@@ -138,3 +138,53 @@ def test_openai_sub_excludes_unsupported_gpt54_models_while_openai_paid_keeps_th
     migrated = routing.normalize_agent_routing(stale)
     assert migrated["routes"]["openai_sub"]["model"] == "gpt-6.1-terra"
     assert routing.is_valid_agent_routing_setting(migrated) is True
+
+
+def test_v0162_gemini_catalog_excludes_deprecated_25_models_and_capability_aware_vision_routing():
+    # 1. Deprecated 404 Gemini 2.5 models removed; live 3.5/3.8 models present with 3.5-flash-lite default
+    free_models = routing.supported_model_ids("gemini_free")
+    paid_models = routing.supported_model_ids("gemini_paid")
+    assert free_models[0] == "gemini-3.5-flash-lite"
+    assert "gemini-2.5-flash" not in free_models and "gemini-2.5-flash-lite" not in free_models
+    assert "gemini-2.5-flash" not in paid_models and "gemini-2.5-pro" not in paid_models
+    assert "gemini-3.5-flash" in free_models and "gemini-3.8-flash" in free_models
+
+    stale = routing.default_agent_routing()
+    stale["routes"]["gemini_free"]["model"] = "gemini-2.5-flash"
+    assert routing.normalize_agent_routing(stale)["routes"]["gemini_free"]["model"] == "gemini-3.5-flash-lite"
+
+    # 2. task_prefers_vision detects visual prompts & UIA-sparse browser/canvas surfaces
+    assert routing.task_prefers_vision("Highlight the red play button on monitor 2") == (True, "visual_prompt")
+    assert routing.task_prefers_vision("Circle the chart and pin a note") == (True, "visual_prompt")
+    assert routing.task_prefers_vision("Click mute", controls_count=2, app="Chrome") == (True, "uia_sparse")
+    assert routing.task_prefers_vision("Open Notepad and type hello", controls_count=12, app="Notepad") == (False, "")
+
+    # 3. select_preferred_route prefers vision in Auto without EVER bypassing Paid Opt-In or Pinned mode
+    cfg = routing.default_agent_routing()
+    cfg["route_order"] = ["antigravity_sub", "gemini_free", "openai_sub", "gemini_paid", "openai_paid"]
+    avail = {
+        "antigravity_sub": True,
+        "gemini_free": True,
+        "openai_sub": False,
+        "gemini_paid": True,   # NOT opted in
+        "openai_paid": True,   # NOT opted in
+    }
+    health = {rid: "ready" for rid in routing.ROUTE_IDS}
+
+    # Non-visual task follows ranked order (antigravity_sub first)
+    assert routing.select_preferred_route(cfg, avail, health, prefer_vision=False) == ("antigravity_sub", "")
+    # Visual task promotes gemini_free ahead of antigravity_sub
+    assert routing.select_preferred_route(cfg, avail, health, prefer_vision=True) == ("gemini_free", "")
+
+    # When no free/sub vision route is available, NEVER bypasses un-opted paid routes; falls back with calm visionNotice
+    avail["gemini_free"] = False
+    rid, notice = routing.select_preferred_route(cfg, avail, health, prefer_vision=True)
+    assert rid == "antigravity_sub"
+    assert "Antigravity" in notice and "screen vision" in notice
+
+    # Pinned mode strictly honors user pin even when vision route is available
+    avail["gemini_free"] = True
+    cfg["mode"] = "pinned"
+    cfg["pinned_route"] = "antigravity_sub"
+    rid_pin, pin_notice = routing.select_preferred_route(cfg, avail, health, prefer_vision=True)
+    assert rid_pin == "antigravity_sub" and "Pinned to Antigravity" in pin_notice

@@ -531,6 +531,7 @@ class CommandPanel:
         dock_root.selectEngine.connect(self._select_engine)
         dock_root.selectRoute.connect(self._select_route)
         dock_root.dismissFallbackNotice.connect(self._dismiss_fallback_notice)
+        dock_root.dismissVisionNotice.connect(self._dismiss_vision_notice)
         dock_root.requestFocus.connect(self._activate_dock_input)
         dock_root.dismissFocus.connect(self._dismiss_dock_input)
         dock_root.clearConversation.connect(self._clear_conversation)
@@ -901,6 +902,15 @@ class CommandPanel:
                 pass
         self.refresh()
 
+    def _dismiss_vision_notice(self):
+        dismisser = getattr(self.commands, "dismiss_vision_notice", None)
+        if callable(dismisser):
+            try:
+                dismisser()
+            except Exception:
+                pass
+        self.refresh()
+
     def toggle_agent_bar(self):
         """Summon and focus the Agent Bar on the active cursor screen, or release focus if already focused."""
         if not self.last or not self.last.get("assistant"):
@@ -1079,8 +1089,11 @@ class CommandPanel:
             info["agentModelLabel"] = str(info.get("agentModelLabel") or "")
             info["agentRoutingMode"] = str(info.get("agentRoutingMode") or "auto")
             info["fallbackNotice"] = str(info.get("fallbackNotice") or "")
+            info["visionNotice"] = str(info.get("visionNotice") or "")
             raw_routes = info.get("agentRoutes")
             info["agentRoutes"] = list(raw_routes) if isinstance(raw_routes, (list, tuple)) else []
+            raw_recent = info.get("recentRuns")
+            info["recentRuns"] = list(raw_recent) if isinstance(raw_recent, (list, tuple)) else []
             anns = info.get("annotations") or []
             pin_count = int(info.get("pinnedAnnotationCount") or sum(1 for a in anns if isinstance(a, dict) and a.get("pin")))
             info["pinnedAnnotationCount"] = pin_count

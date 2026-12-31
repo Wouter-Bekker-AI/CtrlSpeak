@@ -1288,3 +1288,68 @@ def test_v0161_spotlight_circle_step_and_pinned_annotations_overlay(qt_app):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
         qInstallMessageHandler(prev_handler)
+
+
+def test_v0162_dock_vision_notice_and_recent_runs_forwarding(qt_app):
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, qInstallMessageHandler
+    from PySide6.QtQuick import QQuickItem
+
+    dismissed = []
+    fixture = dict(
+        number=80, assistant=True, enabled=True, key="f8", rect=None, visible=False,
+        phase="idle", title="Ready", message="", steps=[], seconds=0,
+        taskProvider="", taskModel="gemini-helium-medium",
+        taskModels=["gemini-helium-high", "gemini-helium-medium"],
+        openaiTasksReady=False, tasks=True, runningTask=False, step=0, maxSteps=24,
+        handsFree=False, numbers=[], choices=[], annotations=[],
+        agentRouteId="antigravity_sub", agentRouteLabel="Antigravity", agentModelLabel="Helium Medium",
+        agentRoutingMode="auto", fallbackNotice="",
+        visionNotice="Using Antigravity (controls + OCR only) — sign in to Codex or add a Gemini Free key for screen vision.",
+        recentRuns=[
+            {
+                "timestampUtc": "2026-12-31T08:15:42Z", "mode": "ask",
+                "routeId": "antigravity_sub", "routeLabel": "Antigravity", "model": "gemini-helium-medium",
+                "turns": 1, "wallMs": 3200, "failovers": 0, "fallbackReason": "",
+                "estimatedCostUsd": 0.0, "costTier": "sub", "outcome": "reply", "visionPreferred": True,
+            }
+        ],
+    )
+
+    def _dismiss_vision():
+        dismissed.append(True)
+        fixture["visionNotice"] = ""
+
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture), approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None,
+        dismiss_vision_notice=_dismiss_vision,
+        key="f8", task_detail="", heard="",
+    )
+    qml_errors = []
+    prev_handler = qInstallMessageHandler(
+        lambda _kind, _ctx, msg: qml_errors.append(str(msg))
+        if (".qml:" in str(msg) or "Binding loop" in str(msg)) else None
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(50)
+        assert panel.last["visionNotice"].startswith("Using Antigravity")
+        assert len(panel.last["recentRuns"]) == 1
+
+        dock_root = panel.dock.rootObject()
+        v_card = dock_root.findChild(QQuickItem, "dockVisionNoticeCard")
+        v_text = dock_root.findChild(QQuickItem, "dockVisionNoticeText")
+        v_dismiss = dock_root.findChild(QQuickItem, "dockDismissVisionButton")
+        assert v_card is not None and v_card.isVisible()
+        assert "controls + OCR only" in v_text.property("text")
+        assert QMetaObject.invokeMethod(v_dismiss, "click")
+        QTest.qWait(40)
+        assert dismissed == [True]
+        assert not v_card.isVisible()
+        assert not qml_errors, qml_errors
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+        qInstallMessageHandler(prev_handler)

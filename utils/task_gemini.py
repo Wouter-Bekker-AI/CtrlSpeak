@@ -229,6 +229,25 @@ def test_connection(
         raise ProviderError(route_id, "unavailable", "Could not reach Gemini API. Check network access.") from exc
     elapsed_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
     if status == 200:
+        try:
+            meta = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
+        except ValueError:
+            meta = {}
+        if isinstance(meta, dict):
+            methods = meta.get("supportedGenerationMethods")
+            if isinstance(methods, list) and "generateContent" not in methods:
+                raise ProviderError(
+                    route_id,
+                    "unavailable",
+                    f"Model {chosen_model} does not support generateContent. Choose a current Gemini model.",
+                )
+            desc = str(meta.get("description") or "").casefold()
+            if meta.get("deprecated") is True or "deprecated" in desc or "discontinued" in desc:
+                raise ProviderError(
+                    route_id,
+                    "unavailable",
+                    f"Model {chosen_model} is deprecated. Choose a current Gemini model.",
+                )
         return True, f"Verified · {elapsed_ms} ms", elapsed_ms
     if status == 404:
         raise ProviderError(route_id, "unavailable", f"Model {chosen_model} not accessible on this Gemini key.")
