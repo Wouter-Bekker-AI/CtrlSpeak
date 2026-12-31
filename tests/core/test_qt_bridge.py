@@ -1166,3 +1166,64 @@ def test_v0160_agent_routing_bridge_slots_state_contract_and_isolation(google, m
     assert b.clearAgentRouteKey("openai_paid") is True
     assert store.AGENT_OPENAI_PAID_TARGET not in values
     assert values[store.OPENAI_CREDENTIAL_TARGET] == "sk-stt-secret-key"
+
+
+def test_v0161_bridge_refresh_if_stale_and_test_agent_route_billing_lock(google, monkeypatch, tmp_path):
+    from utils import command_planner, credential_store as store, route_health, task_codex, task_gemini, task_openai
+
+    b, values, _ = google
+    values[store.AGENT_GEMINI_FREE_TARGET] = "AIza-free-secret"
+    monkeypatch.setattr(task_codex, "executable", lambda: "")
+    monkeypatch.setattr(command_planner, "executable", lambda: "")
+
+    c = b.system.commands
+    c.route_health = route_health.RouteHealthTracker(
+        ledger=route_health.SpendLedger(tmp_path / "v0161-spend.sqlite3"),
+    )
+    c.invalidate_route_key_cache()
+
+    # 1. Paid route without Paid Opt-In refuses testAgentRoute locally with ZERO network call
+    monkeypatch.setattr(task_openai, "test_connection", lambda *a, **kw: pytest.fail("must not call OpenAI API"))
+    assert b.testAgentRoute("openai_paid") is False
+    assert "Paid Opt-In" in b.state["commandError"]
+    paid_row = next(r for r in b.state["agentRouting"]["routes"] if r["id"] == "openai_paid")
+    assert paid_row["lastTestOk"] is False and "Paid Opt-In" in paid_row["lastTestLabel"]
+
+    # 2. Zero-token testAgentRoute on gemini_free succeeds asynchronously & never exposes key
+    probed = []
+    b._agentProbed.connect(lambda: probed.append(True))
+    monkeypatch.setattr(
+        task_gemini, "test_connection",
+        lambda key, model, route_id="gemini_free": (True, "Verified · 95 ms", 95),
+    )
+    assert b.testAgentRoute("gemini_free") is True
+    deadline = time.monotonic() + 4.0
+    while not probed and time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    b._on_agent_probed()
+    gem_row = next(r for r in b.state["agentRouting"]["routes"] if r["id"] == "gemini_free")
+    assert gem_row["testing"] is False
+    assert gem_row["lastTestOk"] is True
+    assert gem_row["lastTestLabel"] == "Verified · 95 ms"
+    assert gem_row["lastTestMs"] == 95
+    assert "AIza-free-secret" not in repr(b.state)
+
+    # 3. refreshAgentRoutesIfStale probes once and throttles duplicate calls inside 60s
+    probe_count = []
+    orig_refresh = c.refresh_route_probes
+
+    def counted_refresh():
+        probe_count.append(1)
+        orig_refresh()
+
+    monkeypatch.setattr(c, "refresh_route_probes", counted_refresh)
+    b.refreshAgentRoutesIfStale()
+    deadline = time.monotonic() + 4.0
+    while c._cli_probe_in_flight and time.monotonic() < deadline:
+        time.sleep(0.02)
+    QCoreApplication.processEvents()
+    assert len(probe_count) == 1
+    b.refreshAgentRoutesIfStale()
+    time.sleep(0.05)
+    assert len(probe_count) == 1  # Throttled by 60s TTL!

@@ -695,6 +695,43 @@ def main() -> int:
                     screenshot_names.append("assistant-annotations.png")
                     assert dry.dock.grabWindow().save(str(output / "assistant-dock-marks.png"))
                     screenshot_names.append("assistant-dock-marks.png")
+                # Verify v0.16.1 spotlight scrim + circle ring + numbered step + pinned badge.
+                fixture.update(
+                    pinnedAnnotationCount=1, hasPinnedAnnotations=True,
+                    annotations=[
+                        {
+                            "id": "v_step1", "kind": "step", "screen": 1, "stepNumber": 1,
+                            "rect": [px0 + round(84 * pdpr), py0 + round(112 * pdpr), round(220 * pdpr), round(80 * pdpr)],
+                            "targetRect": [px0 + round(84 * pdpr), py0 + round(112 * pdpr), round(220 * pdpr), round(80 * pdpr)],
+                            "start": [px0 + round(194 * pdpr), py0 + round(238 * pdpr)],
+                            "end": [px0 + round(194 * pdpr), py0 + round(196 * pdpr)],
+                            "labelRect": [px0 + round(84 * pdpr), py0 + round(238 * pdpr), round(240 * pdpr), round(56 * pdpr)],
+                            "text": "Click Export to save report", "color": "aurora",
+                            "placement": "below", "arrow": True, "curved": False,
+                            "spotlight": True, "pin": False,
+                        },
+                        {
+                            "id": "v_circle", "kind": "circle", "screen": 1, "stepNumber": 0,
+                            "rect": [px0 + round(450 * pdpr), py0 + round(130 * pdpr), round(84 * pdpr), round(84 * pdpr)],
+                            "targetRect": [px0 + round(450 * pdpr), py0 + round(130 * pdpr), round(84 * pdpr), round(84 * pdpr)],
+                            "start": None, "end": None,
+                            "labelRect": [px0 + round(392 * pdpr), py0 + round(58 * pdpr), round(210 * pdpr), round(54 * pdpr)],
+                            "text": "Toggle live sync here", "color": "cyan",
+                            "placement": "above", "arrow": False, "curved": False,
+                            "spotlight": True, "pin": True,
+                        },
+                    ],
+                )
+                dry.refresh()
+                QTest.qWait(220)
+                spot_frames = dry.grab_annotations()
+                assert spot_frames, "Spotlight/circle/step overlay did not render"
+                spot_img = next(iter(spot_frames.values()))
+                assert not spot_img.isNull() and any(b != 0 for b in bytes(spot_img.constBits()))
+                if output:
+                    assert spot_img.save(str(output / "assistant-spotlight-v0161.png"))
+                    screenshot_names.append("assistant-spotlight-v0161.png")
+                fixture.update(annotations=[], pinnedAnnotationCount=0, hasPinnedAnnotations=False)
                 # Five simultaneous steps on a dense toolbar. Render the real
                 # overlay at the current screen scale, including reduced motion.
                 marks = []

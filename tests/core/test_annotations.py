@@ -246,3 +246,68 @@ def test_dense_lane_placement_keeps_eight_labels_separate():
         assert not ann._rects_overlap(mark["labelRect"], mark["targetRect"], pad=0)
         assert not any(ann._rects_overlap(mark["labelRect"], prev["labelRect"], pad=0)
                        for prev in result[:index])
+
+
+def test_v0161_circle_step_spotlight_pin_erase_and_freefall_draw_parity():
+    view = _dual_monitor_view()
+
+    # 1. Circle (element, box, and point), step (1..9), spotlight, and pin resolve cleanly
+    circle_el = ann.resolve_annotation(
+        {"kind": "circle", "id": "cir1", "element": 1, "text": "Play button", "spotlight": True, "pin": True},
+        view,
+    )
+    assert circle_el["kind"] == "circle" and circle_el["screen"] == 2
+    assert circle_el["rect"] == [3200, 500, 64, 48] and circle_el["targetRect"] == [3200, 500, 64, 48]
+    assert circle_el["spotlight"] is True and circle_el["pin"] is True and circle_el["stepNumber"] == 0
+
+    circle_pt = ann.resolve_annotation({"kind": "circle", "x": 150, "y": 250, "color": "cyan"}, view)
+    assert circle_pt["kind"] == "circle" and circle_pt["screen"] == 1 and circle_pt["rect"][2] == 72
+
+    step_mark = ann.resolve_annotation(
+        {"kind": "step", "id": "s2", "stepNumber": 2, "element": 1, "text": "Click Play", "spotlight": True},
+        view,
+    )
+    assert step_mark["kind"] == "step" and step_mark["stepNumber"] == 2
+    assert step_mark["rect"] == [3200, 500, 64, 48] and step_mark["targetRect"] == [3200, 500, 64, 48]
+    assert step_mark["spotlight"] is True and step_mark["arrow"] is True
+
+    # 2. Erase removes a single mark by id without clearing pinned siblings
+    marks, _ = ann.apply_annotations(
+        [],
+        [
+            {"kind": "circle", "id": "keep1", "element": 1, "pin": True, "text": "Pinned"},
+            {"kind": "step", "id": "drop1", "stepNumber": 1, "x": 200, "y": 300, "text": "Temporary"},
+        ],
+        view,
+    )
+    assert [m["id"] for m in marks] == ["keep1", "drop1"]
+    marks, summary = ann.apply_annotations(marks, [{"kind": "erase", "id": "drop1"}], view)
+    assert [m["id"] for m in marks] == ["keep1"] and "Removed" in summary
+
+    # 3. Freefall draw commands: circle, ellipse, step, keep, erase
+    cmd_cir = parse_all('circle 200 300 40 "Focus here" keep color=orange', width=2048, height=658, space=NORM1000)[0]
+    spec_cir = ann.from_freefall_command(cmd_cir, view)
+    res_cir = ann.resolve_annotation(spec_cir, view)
+    assert res_cir["kind"] == "circle" and res_cir["pin"] is True and res_cir["color"] == "amber"
+
+    cmd_ell = parse_all('ellipse 100 100 120 80 "Area"', width=2048, height=658, space=NORM1000)[0]
+    res_ell = ann.resolve_annotation(ann.from_freefall_command(cmd_ell, view), view)
+    assert res_ell["kind"] == "circle" and res_ell["text"] == "Area"
+
+    cmd_step = parse_all('step 3 250 300 "Click Save" keep', width=2048, height=658, space=NORM1000)[0]
+    res_step = ann.resolve_annotation(ann.from_freefall_command(cmd_step, view), view)
+    assert res_step["kind"] == "step" and res_step["stepNumber"] == 3 and res_step["pin"] is True
+
+    cmd_erase = parse_all('erase @keep1', width=2048, height=658, space=NORM1000)[0]
+    assert ann.from_freefall_command(cmd_erase, view) == {"kind": "erase", "id": "keep1"}
+
+    # 4. Eviction at MAX_ACTIVE_ANNOTATIONS preserves pinned marks ahead of non-pinned marks
+    existing = [{"id": "pin0", "kind": "box", "pin": True, "labelRect": None}] + [
+        {"id": f"m{i}", "kind": "box", "pin": False, "labelRect": None}
+        for i in range(1, ann.MAX_ACTIVE_ANNOTATIONS)
+    ]
+    after_evict, _ = ann.apply_annotations(
+        existing, [{"kind": "box", "id": "new1", "x": 100, "y": 100, "w": 40, "h": 40}], view
+    )
+    ids = [m["id"] for m in after_evict]
+    assert "pin0" in ids and "new1" in ids and "m1" not in ids

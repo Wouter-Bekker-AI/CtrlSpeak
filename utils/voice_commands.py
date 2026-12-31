@@ -10,8 +10,8 @@ import json
 import threading
 import time
 
-from utils import agent_routing, command_planner, config_paths, credential_store, task_codex, task_openai
-from utils.route_health import RouteHealthTracker, status_display_label
+from utils import agent_routing, command_planner, config_paths, credential_store, task_codex, task_gemini, task_openai
+from utils.route_health import ProviderError, RouteHealthTracker, status_display_label
 from utils.screen_assistant import ScreenAssistant
 from utils.screen_privacy import scrub
 from utils.spoken_reply import LocalReader
@@ -135,10 +135,18 @@ class Commands:
         self.ask_notice = ""
         self.planner = ""
         self.codex_binary = ""
+        self._agy_binary = ""
         self._codex_signed_in = False
         self._codex_detail = "Not checked"
         self._agy_signed_in = False
         self._agy_detail = "Not checked"
+        self._cli_probe_in_flight = False
+        self._cli_probed_once = False
+        self._cli_last_probed_at = 0.0
+        self._route_test_state = {
+            rid: {"testing": False, "lastTestOk": False, "lastTestLabel": "", "lastTestMs": 0}
+            for rid in agent_routing.ROUTE_IDS
+        }
         self.agent_routing = agent_routing.default_agent_routing()
         self.route_health = RouteHealthTracker(clock=clock)
         self.fallback_notice = ""
@@ -159,6 +167,7 @@ class Commands:
         self.annotations = []
         self.annotations_until = 0.0
         self._anchors = ()
+        self._anchor_ids = ()
         self._anchor_due = 0.
         self.batch_step = 0
         self.batch_total = 0
@@ -266,10 +275,13 @@ class Commands:
         agy_usage = command_planner.usage_status(agy_bin) if (agy_bin and agy_ok) else {"ok": False, "remainingPct": -1, "resetIso": "", "summary": ""}
         with self.lock:
             self.codex_binary = codex_bin
+            self._agy_binary = agy_bin
             self._codex_signed_in = codex_ok
             self._codex_detail = codex_detail
             self._agy_signed_in = agy_ok
             self._agy_detail = agy_detail
+            self._cli_probed_once = True
+            self._cli_last_probed_at = self.clock()
             if agy_ok and agy_bin and not self.planner:
                 self.planner = agy_bin
             self._agent_keys_cache.clear()
@@ -281,6 +293,189 @@ class Commands:
                 int(agy_usage["remainingPct"]),
                 str(agy_usage.get("resetIso") or ""),
             )
+
+    def probe_cli_routes_async(
+        self,
+        *,
+        force: bool = False,
+        min_interval_s: float = 60.0,
+        on_done=None,
+    ) -> bool:
+        """Start a non-blocking throttled CLI status probe; returns True if launched."""
+        with self.lock:
+            if self._cli_probe_in_flight:
+                return False
+            now = self.clock()
+            if not force and self._cli_probed_once and (now - self._cli_last_probed_at) < max(0.0, float(min_interval_s)):
+                return False
+            self._cli_probe_in_flight = True
+
+        def _worker():
+            try:
+                self.refresh_route_probes()
+            except Exception:
+                pass
+            finally:
+                with self.lock:
+                    self._cli_probe_in_flight = False
+                    self._cli_probed_once = True
+                    self._cli_last_probed_at = self.clock()
+                if callable(on_done):
+                    try:
+                        on_done()
+                    except Exception:
+                        pass
+
+        try:
+            threading.Thread(target=_worker, daemon=True, name="CtrlSpeakAgentProbe").start()
+            return True
+        except RuntimeError:
+            with self.lock:
+                self._cli_probe_in_flight = False
+            return False
+
+    def _clear_recoverable_auth_health(self, route_id: str) -> None:
+        with self.lock:
+            rcfg = (self.agent_routing.get("routes") or {}).get(route_id) or agent_routing.default_route_config(route_id)
+        st = self.route_health.effective_status(route_id, rcfg, has_credential=True)["status"]
+        if st in ("auth_failed", "unavailable"):
+            self.route_health.reset_cooldown(route_id)
+
+    def begin_route_test(self, route_id: str) -> bool:
+        rid = str(route_id or "").strip().lower()
+        if rid not in agent_routing.ROUTE_META:
+            return False
+        with self.lock:
+            entry = self._route_test_state.setdefault(
+                rid, {"testing": False, "lastTestOk": False, "lastTestLabel": "", "lastTestMs": 0}
+            )
+            if entry["testing"]:
+                return False
+            entry["testing"] = True
+            return True
+
+    def set_route_test_result(self, route_id: str, ok: bool, label: str, elapsed_ms: int = 0) -> dict:
+        rid = str(route_id or "").strip().lower()
+        clean_label = scrub(" ".join(str(label or "").split()))[:160]
+        ms = max(0, int(elapsed_ms or 0))
+        result = {
+            "testing": False,
+            "lastTestOk": bool(ok),
+            "lastTestLabel": clean_label,
+            "lastTestMs": ms,
+        }
+        if rid in agent_routing.ROUTE_META:
+            with self.lock:
+                self._route_test_state[rid] = dict(result)
+        return dict(result, routeId=rid)
+
+    def test_agent_route(self, route_id: str) -> dict:
+        """Run a zero-token read-only connectivity/auth probe for one route (respects Paid Opt-In lock)."""
+        rid = str(route_id or "").strip().lower()
+        if rid not in agent_routing.ROUTE_META:
+            return {"routeId": rid, "testing": False, "lastTestOk": False, "lastTestLabel": "Unknown route.", "lastTestMs": 0}
+        with self.lock:
+            rcfg = dict((self.agent_routing.get("routes") or {}).get(rid) or agent_routing.default_route_config(rid))
+            entry = self._route_test_state.setdefault(
+                rid, {"testing": False, "lastTestOk": False, "lastTestLabel": "", "lastTestMs": 0}
+            )
+            entry["testing"] = True
+
+        # Strict billing lock BEFORE any network or subprocess probe.
+        if agent_routing.is_paid_route(rid) and not rcfg.get("paid_opt_in"):
+            return self.set_route_test_result(rid, False, "Enable Paid Opt-In before testing.", 0)
+        if agent_routing.is_paid_route(rid):
+            ok_budget, _ = self.route_health.ledger.check_budget(rid, rcfg)
+            if not ok_budget:
+                return self.set_route_test_result(rid, False, "Local spending limit reached.", 0)
+
+        t0 = time.perf_counter()
+        try:
+            if rid == "openai_sub":
+                codex_bin = task_codex.executable()
+                if not codex_bin:
+                    with self.lock:
+                        self.codex_binary = ""
+                        self._codex_signed_in = False
+                        self._codex_detail = "Codex CLI not found."
+                        self._cli_probed_once = True
+                    return self.set_route_test_result(rid, False, "CLI not installed", 0)
+                ok, detail = task_codex.login_status(codex_bin)
+                ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+                with self.lock:
+                    self.codex_binary = codex_bin
+                    self._codex_signed_in = ok
+                    self._codex_detail = detail
+                    self._cli_probed_once = True
+                    self._cli_last_probed_at = self.clock()
+                if ok:
+                    self._clear_recoverable_auth_health(rid)
+                    return self.set_route_test_result(rid, True, f"Verified · ChatGPT CLI · {ms} ms", ms)
+                return self.set_route_test_result(rid, False, detail or "Not signed in to Codex CLI.", ms)
+
+            if rid == "antigravity_sub":
+                agy_bin = command_planner.executable()
+                if not agy_bin:
+                    with self.lock:
+                        self._agy_binary = ""
+                        self._agy_signed_in = False
+                        self._agy_detail = "Antigravity CLI not found."
+                        self._cli_probed_once = True
+                    return self.set_route_test_result(rid, False, "CLI not installed", 0)
+                ok, detail = command_planner.login_status(agy_bin)
+                usage = command_planner.usage_status(agy_bin) if ok else {"ok": False, "remainingPct": -1, "resetIso": ""}
+                ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+                with self.lock:
+                    self._agy_binary = agy_bin
+                    self._agy_signed_in = ok
+                    self._agy_detail = detail
+                    self._cli_probed_once = True
+                    self._cli_last_probed_at = self.clock()
+                    if ok and not self.planner:
+                        self.planner = agy_bin
+                if usage.get("ok"):
+                    self.route_health.set_quota_info(
+                        "antigravity_sub",
+                        int(usage["remainingPct"]),
+                        str(usage.get("resetIso") or ""),
+                    )
+                if ok:
+                    self._clear_recoverable_auth_health(rid)
+                    if usage.get("ok") and int(usage["remainingPct"]) == 0:
+                        return self.set_route_test_result(rid, False, f"Quota exhausted (0%) · {ms} ms", ms)
+                    if usage.get("ok"):
+                        return self.set_route_test_result(
+                            rid, True, f"Verified · {int(usage['remainingPct'])}% quota · {ms} ms", ms
+                        )
+                    return self.set_route_test_result(rid, True, f"Verified · Antigravity CLI · {ms} ms", ms)
+                return self.set_route_test_result(rid, False, detail or "Not signed in to Antigravity CLI.", ms)
+
+            if rid == "openai_paid":
+                key = task_openai.resolve_openai_key(self)
+                if not key:
+                    return self.set_route_test_result(rid, False, "Key needed", 0)
+                ok, label, ms = task_openai.test_connection(key, rcfg["model"])
+                if ok:
+                    self._clear_recoverable_auth_health(rid)
+                return self.set_route_test_result(rid, ok, label, ms)
+
+            # gemini_free / gemini_paid
+            key = task_gemini.resolve_gemini_key(rid, self)
+            if not key and rid == "gemini_free" and self.decision.enabled and getattr(self.decision, "_key", ""):
+                key = str(self.decision._key or "").strip()
+            if not key:
+                return self.set_route_test_result(rid, False, "Key needed", 0)
+            ok, label, ms = task_gemini.test_connection(key, rcfg["model"], route_id=rid)
+            if ok:
+                self._clear_recoverable_auth_health(rid)
+            return self.set_route_test_result(rid, ok, label, ms)
+        except ProviderError as err:
+            ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+            self.route_health.record_error(rid, err)
+            return self.set_route_test_result(rid, False, err.safe_message, ms)
+        except Exception:
+            ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+            return self.set_route_test_result(rid, False, "Route test failed. Check credentials or network.", ms)
 
     def route_model(self, route_id: str) -> str:
         with self.lock:
@@ -548,6 +743,11 @@ class Commands:
             cfg = agent_routing.normalize_agent_routing(self.agent_routing)
             codex_detail = self._codex_detail
             agy_detail = self._agy_detail
+            probing_cli = bool(self._cli_probe_in_flight)
+            probed_once = bool(self._cli_probed_once)
+            codex_installed = bool(self.codex_binary) if probed_once else True
+            agy_installed = bool(self.planner or self._agy_binary) if probed_once else True
+            test_states = {rid: dict(self._route_test_state.get(rid) or {}) for rid in agent_routing.ROUTE_IDS}
             fallback_notice = self.fallback_notice
             last_reason = self.last_failover_reason
             dec_enabled = bool(self.decision.enabled)
@@ -563,10 +763,12 @@ class Commands:
             eligible, _elig_reason = agent_routing.is_route_eligible(
                 rid, cfg, has_credential=has_cred, health_status=st
             )
+            cli_installed = codex_installed if rid == "openai_sub" else (agy_installed if rid == "antigravity_sub" else True)
+            tstate = test_states.get(rid) or {}
             if rid == "openai_sub":
-                auth_detail = codex_detail
+                auth_detail = "Checking Codex CLI..." if probing_cli else codex_detail
             elif rid == "antigravity_sub":
-                auth_detail = "Signed in to Antigravity CLI" if has_cred else agy_detail
+                auth_detail = "Checking Antigravity CLI..." if probing_cli else ("Signed in to Antigravity CLI" if has_cred else agy_detail)
             elif rid == "gemini_free":
                 if self._has_agent_key("gemini_free"):
                     auth_detail = "Dedicated Gemini Free API key saved"
@@ -607,10 +809,17 @@ class Commands:
                     paid_opt_in=bool(rcfg["paid_opt_in"]),
                     has_credential=has_cred,
                     cooldown_s=int(hinfo["cooldownRemainingS"]),
+                    auth_kind=str(meta["authKind"]),
+                    probing=probing_cli,
+                    cli_installed=cli_installed,
                 ),
                 "cooldownRemainingS": int(hinfo["cooldownRemainingS"]),
                 "lastError": str(hinfo["lastError"] or ""),
                 "eligible": eligible,
+                "testing": bool(tstate.get("testing", False)),
+                "lastTestOk": bool(tstate.get("lastTestOk", False)),
+                "lastTestLabel": str(tstate.get("lastTestLabel") or ""),
+                "lastTestMs": int(tstate.get("lastTestMs") or 0),
                 "promoCreditUsd": float(rcfg["promo_credit_usd"]),
                 "promoExpiry": str(rcfg["promo_expiry"]),
                 "promoRemainingUsd": float(spend["promoRemainingUsd"]),
@@ -631,6 +840,7 @@ class Commands:
             "activeRouteLabel": agent_routing.route_label(active, short=True) if active else "No engine ready",
             "activeModel": active_model,
             "activeModelLabel": agent_routing.model_label(active, active_model) if active else "",
+            "probingCli": probing_cli,
             "fallbackNotice": fallback_notice,
             "lastFailoverReason": last_reason,
             "sttHasOpenAIKey": stt_has_openai,
@@ -662,14 +872,30 @@ class Commands:
                 return False
             self.annotations = cleaned
             self._anchors = anchors
+            self._anchor_ids = tuple(
+                str(m.get("id") or "") for m in cleaned if m.get("targetRect") or m.get("rect")
+            )
             self._anchor_due = self.clock() + ann.ANCHOR_CHECK_SECONDS
-            self.annotations_until = (self.clock() + max(1.0, float(ttl))) if cleaned else 0.0
+            has_unpinned = any(not m.get("pin") for m in cleaned)
+            self.annotations_until = (self.clock() + max(1.0, float(ttl))) if has_unpinned else 0.0
             return True
 
-    def clear_annotations(self):
+    def clear_annotations(self, *, keep_pinned: bool = False):
         with self.lock:
+            if keep_pinned:
+                kept = [dict(m) for m in self.annotations if m.get("pin")]
+                if kept:
+                    kept_ids = {str(m.get("id") or "") for m in kept}
+                    self.annotations = kept
+                    if len(self._anchor_ids) == len(self._anchors):
+                        paired = [(mid, a) for mid, a in zip(self._anchor_ids, self._anchors) if mid in kept_ids]
+                        self._anchor_ids = tuple(mid for mid, _ in paired)
+                        self._anchors = tuple(a for _, a in paired)
+                    self.annotations_until = 0.0
+                    return
             self.annotations = []
             self._anchors = ()
+            self._anchor_ids = ()
             self._anchor_due = self.annotations_until = 0.
 
     def _check_anchors(self):
@@ -973,12 +1199,17 @@ class Commands:
             avail = self.route_availability()
             cfg = self.agent_routing
             compact_routes = []
+            probing_cli = bool(self._cli_probe_in_flight)
+            probed_once = bool(self._cli_probed_once)
+            codex_installed = bool(self.codex_binary) if probed_once else True
+            agy_installed = bool(self.planner or self._agy_binary) if probed_once else True
             for rid in cfg["route_order"]:
                 meta = agent_routing.ROUTE_META[rid]
                 rcfg = cfg["routes"][rid]
                 has_cred = bool(avail.get(rid))
                 hinfo = self.route_health.effective_status(rid, rcfg, has_credential=has_cred)
                 ok, _ = agent_routing.is_route_eligible(rid, cfg, has_credential=has_cred, health_status=hinfo["status"])
+                cli_installed = codex_installed if rid == "openai_sub" else (agy_installed if rid == "antigravity_sub" else True)
                 compact_routes.append({
                     "id": rid,
                     "label": meta["label"],
@@ -998,9 +1229,13 @@ class Commands:
                         paid_opt_in=bool(rcfg["paid_opt_in"]),
                         has_credential=has_cred,
                         cooldown_s=int(hinfo["cooldownRemainingS"]),
+                        auth_kind=str(meta["authKind"]),
+                        probing=probing_cli,
+                        cli_installed=cli_installed,
                     ),
                     "eligible": ok,
                 })
+            pinned_count = sum(1 for m in self.annotations if m.get("pin"))
             return dict(enabled=self.enabled, actions=self.actions, read=self.read, key=self.key,
                         phase=self.phase, title=self.title, message=self.message,
                         ai=self.decision.public(), helium=bool(self.planner),
@@ -1042,6 +1277,8 @@ class Commands:
                         numberPage=self.assistant.page+1, numberPages=len(self.assistant.pages),
                         numbers=self.assistant.points(),
                         annotations=[dict(m) for m in self.annotations],
+                        pinnedAnnotationCount=pinned_count,
+                        hasPinnedAnnotations=pinned_count > 0,
                         choices=[h.caption for h in job.choices] if job else [],
                         number=self.serial, busy=self.busy(), history=list(self.history),
                         lastRun=json.loads(self._last_task_report) if self._last_task_report else {},
@@ -1607,7 +1844,7 @@ class Commands:
             if self.guide and not self.request and self.clock() - self.guide.updated >= GUIDE_TTL:
                 self.clear_conversation()
             if self.annotations and self.annotations_until and self.clock() >= self.annotations_until:
-                self.clear_annotations()
+                self.clear_annotations(keep_pinned=True)
             if self.assistant.badges and (not healthy or self.clock() >= self.assistant.expires or
                                           not self._same_window(self.assistant.badge_window)):
                 self.assistant.clear_numbers()

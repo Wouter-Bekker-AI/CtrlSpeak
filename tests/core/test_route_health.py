@@ -148,3 +148,69 @@ def test_promotional_credit_expiry_and_spending_limit_preflight_guard(tmp_path):
     tracker.reset_spend("openai_paid")
     tracker.preflight_budget("openai_paid", paid_cfg, today=today_before)
     assert ledger.snapshot("openai_paid", paid_cfg, today=today_before)["calls"] == 0
+
+
+def test_codex_human_readable_reset_date_and_unsupported_model_classification(tmp_path):
+    from datetime import timezone as _tz
+
+    # 1. Human-readable Codex usage-limit date parses to UTC ISO and drives cooldown auto-recovery
+    live_msg = (
+        "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage "
+        "to purchase more credits or try again at Jan 6th, 2027 3:48 AM."
+    )
+    iso_utc = rh._parse_human_reset_iso(live_msg, local_tz=_tz.utc)
+    assert iso_utc == "2027-01-06T03:48:00Z"
+
+    err = rh.classify_codex_error(1, live_msg)
+    assert err.kind == "quota_exhausted"
+    assert err.reset_iso.endswith("Z") and err.reset_iso.startswith("2027-01-0")
+
+    now = [5000.0]
+    tracker = rh.RouteHealthTracker(ledger=rh.SpendLedger(tmp_path / "codex-reset.sqlite3"), clock=lambda: now[0])
+    cfg = routing.default_route_config("openai_sub")
+    cooldown_s = tracker.record_error("openai_sub", err)
+    assert cooldown_s > 0
+    st = tracker.effective_status("openai_sub", cfg)
+    assert st["status"] == "quota_exhausted" and st["quotaResetIso"] == err.reset_iso and st["cooldownRemainingS"] > 0
+    # Once clock advances past reset time, route auto-recovers back to ready!
+    now[0] += cooldown_s + 2.0
+    assert tracker.effective_status("openai_sub", cfg)["status"] == "ready"
+
+    # 2. Unsupported Codex model error gets a clean actionable message with failover allowed
+    unsup = rh.classify_codex_error(
+        1,
+        "The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account.",
+    )
+    assert unsup.kind == "unavailable"
+    assert unsup.failover_allowed is True
+    assert "not supported" in unsup.safe_message.casefold()
+    assert "GPT-6.1 Terra" in unsup.safe_message
+
+
+def test_status_display_label_distinguishes_key_needed_cli_not_installed_and_checking():
+    assert rh.status_display_label(
+        "ready", enabled=False, paid=True, paid_opt_in=False, has_credential=False, auth_kind="api_key"
+    ) == "Opt-in required"
+    assert rh.status_display_label(
+        "ready", enabled=False, paid=False, paid_opt_in=False, has_credential=True, auth_kind="api_key"
+    ) == "Disabled"
+    # Gemini Free without a saved key MUST say "Key needed", NEVER "Not signed in"!
+    assert rh.status_display_label(
+        "ready", enabled=True, paid=False, paid_opt_in=False, has_credential=False, auth_kind="api_key"
+    ) == "Key needed"
+    assert rh.status_display_label(
+        "ready", enabled=True, paid=True, paid_opt_in=True, has_credential=False, auth_kind="api_key"
+    ) == "Key needed"
+    # CLI routes distinguish Checking..., CLI not installed, and Not signed in
+    assert rh.status_display_label(
+        "ready", enabled=True, paid=False, paid_opt_in=False, has_credential=False,
+        auth_kind="cli_codex", probing=True, cli_installed=False,
+    ) == "Checking..."
+    assert rh.status_display_label(
+        "ready", enabled=True, paid=False, paid_opt_in=False, has_credential=False,
+        auth_kind="cli_codex", probing=False, cli_installed=False,
+    ) == "CLI not installed"
+    assert rh.status_display_label(
+        "ready", enabled=True, paid=False, paid_opt_in=False, has_credential=False,
+        auth_kind="cli_agy", probing=False, cli_installed=True,
+    ) == "Not signed in"

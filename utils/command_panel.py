@@ -165,7 +165,7 @@ def project_annotations_to_screens(annotations, screens, *, physical_monitors=No
         if not isinstance(raw, dict):
             continue
         kind = str(raw.get("kind") or "")
-        if kind not in ("box", "arrow", "callout"):
+        if kind not in ("box", "arrow", "callout", "circle", "step"):
             continue
         anchor = _mark_anchor_point(raw)
         target_screen = None
@@ -203,6 +203,7 @@ def project_annotations_to_screens(annotations, screens, *, physical_monitors=No
                 ]
             return None
 
+        has_vec = isinstance(raw.get("start"), (list, tuple)) and isinstance(raw.get("end"), (list, tuple))
         projected = {
             "id": str(raw.get("id") or ""),
             "kind": kind,
@@ -214,8 +215,11 @@ def project_annotations_to_screens(annotations, screens, *, physical_monitors=No
             "text": str(raw.get("text") or ""),
             "color": str(raw.get("color") or "aurora"),
             "placement": str(raw.get("placement") or "auto"),
-            "arrow": bool(raw.get("arrow", kind in ("arrow", "callout"))),
+            "arrow": bool(raw.get("arrow", kind in ("arrow", "callout") or (kind == "step" and has_vec))),
             "curved": bool(raw.get("curved", False)),
+            "stepNumber": int(raw.get("stepNumber") or 0),
+            "spotlight": bool(raw.get("spotlight", False)),
+            "pin": bool(raw.get("pin", False)),
         }
         grouped.setdefault(target_screen, []).append(projected)
     return grouped
@@ -241,7 +245,9 @@ def layout_annotation_labels(group, width, height):
         w = min(300, max(40, width - 24), max(88, math.ceil(metrics.horizontalAdvance(text)) + 34))
         wrap = int(Qt.TextFlag.TextWordWrap) | int(Qt.TextFlag.TextWrapAnywhere)
         area = metrics.boundingRect(QRect(0, 0, max(12, w - 31), 1000), wrap, text)
-        h = min(math.ceil(6 * metrics.lineSpacing()) + 20, max(36, math.ceil(area.height()) + 20))
+        has_meta = bool(mark.get("pin")) or (mark.get("kind") == "step" and int(mark.get("stepNumber") or 0) > 0)
+        meta_extra = 19 if has_meta else 0
+        h = min(math.ceil(6 * metrics.lineSpacing()) + 20 + meta_extra, max(36 + meta_extra, math.ceil(area.height()) + 20 + meta_extra))
         target = mark.get("targetRect") or mark.get("rect")
         if mark["kind"] == "arrow" and mark.get("start"):
             x, y = mark["start"]
@@ -1075,6 +1081,10 @@ class CommandPanel:
             info["fallbackNotice"] = str(info.get("fallbackNotice") or "")
             raw_routes = info.get("agentRoutes")
             info["agentRoutes"] = list(raw_routes) if isinstance(raw_routes, (list, tuple)) else []
+            anns = info.get("annotations") or []
+            pin_count = int(info.get("pinnedAnnotationCount") or sum(1 for a in anns if isinstance(a, dict) and a.get("pin")))
+            info["pinnedAnnotationCount"] = pin_count
+            info["hasPinnedAnnotations"] = bool(info.get("hasPinnedAnnotations", False)) or pin_count > 0
             if info["phase"] == "listening" and info["heard"] and info.get("history"):
                 info["message"] = info["history"][0]["result"]
         if info.get("assistant") and info["phase"] == "listening":

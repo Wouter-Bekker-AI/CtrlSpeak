@@ -344,8 +344,48 @@ def track_feedback_injection(result) -> None:
     )
 
 
+def _dispatch_key_phrase_prompt_fallback(prompt_text: str) -> bool:
+    """Headless/non-GUI fallback for voice key-phrase Assistant Prompt macros."""
+    if not client_enabled or commands.busy() or is_transcription_busy():
+        return False
+    if not commands.assistant.enabled:
+        if not commands.enabled:
+            try:
+                commands.configure(True, True, True, commands.key)
+            except Exception:
+                return False
+        with commands.lock:
+            commands.assistant.enabled = bool(commands.enabled)
+            if commands.effective_agent_route(force=True):
+                commands.assistant.tasks = True
+    if not commands.assistant.enabled:
+        return False
+    return bool(commands.run_text(prompt_text))
+
+
 def _handle_key_phrase_internal_action(action_id: str) -> bool:
-    """Dispatch a built-in CtrlSpeak action triggered by a key phrase."""
+    """Dispatch a built-in CtrlSpeak action or custom Assistant prompt triggered by a key phrase."""
+    raw = str(action_id or "").strip()
+    if raw.casefold().startswith("prompt:"):
+        from utils.key_phrases import validate_target
+
+        parsed = validate_target(raw)
+        if not parsed.valid or parsed.target_type != "prompt":
+            return False
+        if not client_enabled or commands.busy():
+            return False
+        prompt_text = parsed.canonical[len("prompt:"):].strip()
+        try:
+            from utils import gui
+
+            handler = getattr(gui, "_handle_key_phrase_action", None)
+            if callable(handler):
+                enqueue_management_task(handler, parsed.canonical)
+                return True
+        except Exception:
+            logger.debug("GUI key-phrase prompt handler unavailable; using runtime fallback", exc_info=True)
+        return _dispatch_key_phrase_prompt_fallback(prompt_text)
+
     if action_id not in {"action:agent_bar", "action:agent_listen", "action:stop_agent", "action:toggle_hands_free"}:
         return False
     try:

@@ -20,8 +20,15 @@ ColumnLayout {
     readonly property string fallbackNotice: String(routing.fallbackNotice || "").trim()
     readonly property bool sttHasOpenAIKey: !!routing.sttHasOpenAIKey
     readonly property bool hasLegacyDecisionKey: !!routing.hasLegacyDecisionKey
+    readonly property bool probingCli: !!routing.probingCli
     readonly property bool canEdit: s.commandsSupported === true && !c.busy
     readonly property bool compact: width < 760
+
+    onVisibleChanged: {
+        if (visible && backend && typeof backend.refreshAgentRoutesIfStale === "function") {
+            backend.refreshAgentRoutesIfStale()
+        }
+    }
 
     readonly property var routes: (routing.routes && routing.routes.length)
         ? routing.routes
@@ -109,6 +116,9 @@ ColumnLayout {
         if (!item) return { bg: "#ECEFF7", border: "#CFD7EA", fg: "#516080" }
         var key = String(item.status || "").toLowerCase()
         var lbl = String(item.statusLabel || "").toLowerCase()
+        if (lbl.indexOf("checking") >= 0 || (panel.probingCli && String(item.authKind || "").indexOf("cli") === 0 && !item.hasCredential)) {
+            return { bg: "#E6EEFF", border: "#B7CCFA", fg: "#1A4BB8" }
+        }
         if (key === "rate_limited" || key === "cooldown" || Number(item.cooldownRemainingS || 0) > 0) {
             return { bg: "#FFF1D4", border: "#E8BC6E", fg: "#8A4F04" }
         }
@@ -119,10 +129,14 @@ ColumnLayout {
                          && (!item.paid || !!item.paidOptIn)
                          && lbl.indexOf("not signed") < 0 && lbl.indexOf("opt-in") < 0
                          && lbl.indexOf("key needed") < 0 && lbl.indexOf("disabled") < 0
+                         && lbl.indexOf("not installed") < 0 && lbl.indexOf("not checked") < 0
         if (trulyReady) {
             return { bg: "#D2F4E8", border: "#9ADAC4", fg: "#0B664F" }
         }
-        return { bg: "#ECEFF7", border: "#CFD7EA", fg: "#516080" }
+        if (lbl.indexOf("key needed") >= 0 || lbl.indexOf("no key") >= 0) {
+            return { bg: "#EBF0FA", border: "#C4D1EB", fg: "#3F547D" }
+        }
+        return { bg: "#F1F3F8", border: "#D5DCEB", fg: "#5D6982" }
     }
 
     function tierStyle(tier) {
@@ -429,10 +443,23 @@ ColumnLayout {
                             color: routeCard.st.fg
                             text: {
                                 var base = String(modelData.statusLabel || modelData.status || "Unknown")
+                                if (panel.probingCli && routeCard.isCli && !modelData.hasCredential && base.toLowerCase().indexOf("checking") < 0) {
+                                    return "Checking…"
+                                }
                                 var cd = Number(modelData.cooldownRemainingS || 0)
                                 return cd > 0 && base.indexOf("s") < 0 ? (base + " · " + cd + "s") : base
                             }
                         }
+                    }
+
+                    GlassButton {
+                        objectName: "testRouteButton-" + modelData.id
+                        text: modelData.testing ? "Testing…" : "Test"
+                        implicitHeight: 28
+                        implicitWidth: modelData.testing ? 78 : 56
+                        leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
+                        enabled: panel.canEdit && !modelData.testing && (!routeCard.isPaid || !!modelData.paidOptIn)
+                        onClicked: if (typeof panel.backend.testAgentRoute === "function") panel.backend.testAgentRoute(modelData.id)
                     }
 
                     GlassButton {
@@ -524,6 +551,28 @@ ColumnLayout {
                               ? (modelData.authDetail || (modelData.hasCredential ? "Signed in" : "CLI sign-in required"))
                               : ((modelData.hasCredential ? "● Key saved in Credential Manager" : "○ No dedicated key saved")
                                  + (modelData.authDetail ? " · " + modelData.authDetail : ""))
+                    }
+
+                    Rectangle {
+                        objectName: "routeTestResult-" + modelData.id
+                        visible: !!(modelData.lastTestLabel && String(modelData.lastTestLabel).trim().length > 0)
+                        implicitHeight: 22
+                        implicitWidth: Math.min(260, routeTestResultLabel.implicitWidth + 16)
+                        radius: 11
+                        color: modelData.lastTestOk ? "#D2F4E8" : "#FFE5EA"
+                        border.width: 1
+                        border.color: modelData.lastTestOk ? "#9ADAC4" : "#F0A5B4"
+                        Text {
+                            id: routeTestResultLabel
+                            anchors.centerIn: parent
+                            width: Math.min(implicitWidth, parent.width - 12)
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: modelData.lastTestOk ? "#0B664F" : "#A91E37"
+                            elide: Text.ElideRight
+                            text: (modelData.lastTestOk ? "✓ " : "✕ ") + String(modelData.lastTestLabel || "")
+                        }
                     }
                 }
 

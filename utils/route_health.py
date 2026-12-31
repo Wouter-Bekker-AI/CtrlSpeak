@@ -30,6 +30,54 @@ PREFLIGHT_RESERVE_USD = 0.02
 
 _RETRY_IN_RE = re.compile(r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds|m|min|minutes)?", re.I)
 _ISO_TS_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\b")
+_MONTH_MAP = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+_HUMAN_RESET_RE = re.compile(
+    r"\b(?:try again at|resets?(?:\s+at|\s+on)?)\s+"
+    r"(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,\s*|\s+)(\d{4})\s+"
+    r"(\d{1,2}):(\d{2})(?:\s*(AM|PM))?(?:\s*(UTC|GMT|Z))?\b",
+    re.I,
+)
+
+
+def _parse_human_reset_iso(text: str, *, local_tz=None) -> str:
+    """Parse Codex human-readable reset timestamp (e.g. 'try again at Jan 6th, 2027 3:48 AM') to UTC ISO."""
+    match = _HUMAN_RESET_RE.search(text or "")
+    if not match:
+        return ""
+    month = _MONTH_MAP.get(match.group(1).lower())
+    if not month:
+        return ""
+    try:
+        day = int(match.group(2))
+        year = int(match.group(3))
+        hour = int(match.group(4))
+        minute = int(match.group(5))
+        ampm = (match.group(6) or "").upper()
+        tz_tok = (match.group(7) or "").upper()
+        if ampm == "PM" and hour < 12:
+            hour += 12
+        elif ampm == "AM" and hour == 12:
+            hour = 0
+        tz = timezone.utc if tz_tok in ("UTC", "GMT", "Z") else (local_tz or datetime.now().astimezone().tzinfo or timezone.utc)
+        dt = datetime(year, month, day, hour, minute, tzinfo=tz)
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OverflowError):
+        return ""
 
 
 class ProviderError(Unavailable):
@@ -259,11 +307,20 @@ def classify_gemini_error(
 def classify_codex_error(returncode: int, detail: str = "") -> ProviderError:
     low = str(detail or "").casefold()
     iso_match = _ISO_TS_RE.search(detail or "")
-    reset_iso = iso_match.group(1) if iso_match else ""
+    reset_iso = iso_match.group(1) if iso_match else _parse_human_reset_iso(detail or "")
     retry_after = _parse_retry_after(None, detail)
 
     if any(tok in low for tok in ("not logged in", "login required", "unauthorized", "401", "sign in")):
         return ProviderError("openai_sub", "auth_failed", "Sign in to Codex CLI to use OpenAI Subscription.")
+    if (
+        "not supported when using codex" in low
+        or ("model" in low and "not supported" in low and ("codex" in low or "chatgpt" in low))
+    ):
+        return ProviderError(
+            "openai_sub",
+            "unavailable",
+            "Selected model is not supported on Codex subscription. Choose GPT-6.1 Terra, GPT-6.2 Sol, or GPT-6.3 Astra.",
+        )
     if any(tok in low for tok in ("usage limit", "limit reached", "quota exceeded", "quota exhausted", "weekly limit", "5-hour limit")):
         return ProviderError(
             "openai_sub",
@@ -660,13 +717,22 @@ def status_display_label(
     paid_opt_in: bool,
     has_credential: bool,
     cooldown_s: int = 0,
+    auth_kind: str = "",
+    probing: bool = False,
+    cli_installed: bool = True,
 ) -> str:
     if paid and not paid_opt_in:
         return "Opt-in required"
     if not enabled:
         return "Disabled"
+    if probing and auth_kind in ("cli_codex", "cli_agy"):
+        return "Checking..."
     if not has_credential:
-        return "Not signed in" if not paid else "No key saved"
+        if auth_kind == "api_key":
+            return "Key needed"
+        if auth_kind in ("cli_codex", "cli_agy"):
+            return "CLI not installed" if not cli_installed else "Not signed in"
+        return "Not signed in" if not paid else "Key needed"
     if status == "cooldown":
         return f"Rate limited · {cooldown_s}s" if cooldown_s > 0 else "Rate limited"
     if status == "credit_exhausted":

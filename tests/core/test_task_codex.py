@@ -135,3 +135,51 @@ def test_codex_error_classification_for_quota_and_rate_limit():
         task_codex.next_action("codex.exe", "gpt-6.1-terra", '{"goal":"hi"}', None, lambda: True, runner=rate_runner)
     assert exc_r.value.kind == "rate_limited"
     assert exc_r.value.retry_after_s == 35.0
+
+
+def test_codex_passes_approval_policy_never_pace_effort_and_cached_minimal_fallback(monkeypatch):
+    monkeypatch.setattr(task_codex, "_UNSUPPORTED_EFFORTS", {})
+    seen_calls = []
+
+    def ok_runner(binary, args, cwd, valid, timeout, stdin_bytes):
+        seen_calls.append(list(args))
+        out_path = Path(args[args.index("-o") + 1])
+        out_path.write_text(json.dumps({
+            "action": 'reply "ok"', "steps": [], "expect": "ok", "review": False, "annotations": [],
+        }), encoding="utf-8")
+        return 0, b"", b""
+
+    frame = Image.new("RGB", (320, 180), "white")
+    for pace, expected_effort in (("quick", "minimal"), ("balanced", "low"), ("precise", "medium")):
+        task_codex.next_action("codex.exe", "gpt-6.1-terra", '{"goal":"hi"}', frame, lambda: True, pace=pace, runner=ok_runner)
+        args = seen_calls[-1]
+        assert args[args.index("--effort") + 1] == expected_effort
+        assert 'approval_policy="never"' in args
+        assert args[args.index("--sandbox") + 1] == "read-only"
+
+    # When Codex rejects --effort minimal, retry once with low AND cache so subsequent quick turns skip minimal!
+    fallback_efforts = []
+
+    def reject_minimal_runner(binary, args, cwd, valid, timeout, stdin_bytes):
+        eff = args[args.index("--effort") + 1]
+        fallback_efforts.append(eff)
+        if eff == "minimal":
+            return 2, b"", b"error: invalid value 'minimal' for '--effort <EFFORT>': possible values: low, medium, high"
+        out_path = Path(args[args.index("-o") + 1])
+        out_path.write_text(json.dumps({
+            "action": 'reply "fallback ok"', "steps": [], "expect": "ok", "review": False, "annotations": [],
+        }), encoding="utf-8")
+        return 0, b"", b""
+
+    ans1, _ = task_codex.next_action(
+        "codex.exe", "gpt-6.2-sol", '{"goal":"hi"}', None, lambda: True, pace="quick", runner=reject_minimal_runner
+    )
+    assert ans1["action"] == 'reply "fallback ok"'
+    assert fallback_efforts == ["minimal", "low"]
+
+    # Second quick call on the same model goes straight to "low" (no wasted retry!)
+    ans2, _ = task_codex.next_action(
+        "codex.exe", "gpt-6.2-sol", '{"goal":"hi"}', None, lambda: True, pace="quick", runner=reject_minimal_runner
+    )
+    assert ans2["action"] == 'reply "fallback ok"'
+    assert fallback_efforts == ["minimal", "low", "low"]

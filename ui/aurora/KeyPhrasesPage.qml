@@ -127,11 +127,18 @@ ScrollView {
     function validateTarget(target) {
         var raw = String(target || "").trim()
         if (!raw.length) {
-            targetValidation = {valid: false, canonical: "", label: "", warning: "", error: "Enter a hotkey combo or select a CtrlSpeak action."}
+            targetValidation = {valid: false, canonical: "", label: "", warning: "", error: "Enter a hotkey combo, select a CtrlSpeak action, or write an Assistant prompt."}
             return
         }
         if (backend && typeof backend.validateKeyPhraseTarget === "function") {
             targetValidation = backend.validateKeyPhraseTarget(raw)
+        } else if (raw.toLowerCase().indexOf("prompt:") === 0) {
+            var body = raw.slice(7).trim()
+            if (!body.length || body.length > 300) {
+                targetValidation = {valid: false, canonical: "", label: "", warning: "", error: "Enter a prompt between 1 and 300 characters."}
+            } else {
+                targetValidation = {valid: true, canonical: "prompt:" + body, label: "Ask: " + body, warning: "", error: ""}
+            }
         } else {
             targetValidation = {valid: true, canonical: raw.toLowerCase(), label: raw, warning: "", error: ""}
         }
@@ -156,7 +163,13 @@ ScrollView {
         editPhrase = String(entry.phrase || "")
         editAliases = String(entry.aliasesText !== undefined ? entry.aliasesText : ((entry.aliases || []).join(", ")))
         editTarget = String(entry.target || "")
-        editTargetType = (entry.targetType === "action" || editTarget.indexOf("action:") === 0) ? "action" : "hotkey"
+        if (entry.targetType === "prompt" || editTarget.toLowerCase().indexOf("prompt:") === 0) {
+            editTargetType = "prompt"
+        } else if (entry.targetType === "action" || editTarget.indexOf("action:") === 0) {
+            editTargetType = "action"
+        } else {
+            editTargetType = "hotkey"
+        }
         editEnabled = entry.enabled !== false
         editSingleWordFuzzy = !!entry.singleWordFuzzy
         recordingShortcut = false
@@ -168,6 +181,10 @@ ScrollView {
     function commitEdit() {
         var trimmedPhrase = editPhrase.trim()
         var trimmedTarget = editTarget.trim()
+        if (trimmedTarget.toLowerCase().indexOf("prompt:") === 0) {
+            var promptBody = trimmedTarget.slice(7).trim()
+            trimmedTarget = promptBody.length > 0 ? ("prompt:" + promptBody) : ""
+        }
         if (!trimmedPhrase.length || !trimmedTarget.length) return
         validateTarget(trimmedTarget)
         if (!targetValidation.valid) return
@@ -653,7 +670,7 @@ ScrollView {
                                 primary: page.editTargetType === "hotkey"
                                 onClicked: {
                                     page.editTargetType = "hotkey"
-                                    if (page.editTarget.indexOf("action:") === 0) page.editTarget = ""
+                                    if (page.editTarget.indexOf("action:") === 0 || page.editTarget.toLowerCase().indexOf("prompt:") === 0) page.editTarget = ""
                                     page.recordingShortcut = false
                                     page.validateTarget(page.editTarget)
                                 }
@@ -668,6 +685,20 @@ ScrollView {
                                     page.recordingShortcut = false
                                     if (page.editTarget.indexOf("action:") !== 0) {
                                         page.editTarget = page.actionChoices[0].id
+                                    }
+                                    page.validateTarget(page.editTarget)
+                                }
+                            }
+                            GlassButton {
+                                objectName: "targetTypePrompt"
+                                text: "Assistant Prompt"
+                                implicitHeight: 32
+                                primary: page.editTargetType === "prompt"
+                                onClicked: {
+                                    page.editTargetType = "prompt"
+                                    page.recordingShortcut = false
+                                    if (page.editTarget.toLowerCase().indexOf("prompt:") !== 0) {
+                                        page.editTarget = ""
                                     }
                                     page.validateTarget(page.editTarget)
                                 }
@@ -729,6 +760,54 @@ ScrollView {
                             onActivated: {
                                 page.editTarget = page.actionChoices[currentIndex].id
                                 page.validateTarget(page.editTarget)
+                            }
+                        }
+
+                        ColumnLayout {
+                            visible: page.editTargetType === "prompt"
+                            Layout.fillWidth: true
+                            spacing: 7
+
+                            TextField {
+                                id: promptMacroField
+                                objectName: "keyPhrasePromptInput"
+                                Layout.fillWidth: true
+                                implicitHeight: 38
+                                maximumLength: 300
+                                placeholderText: "e.g. Maximize the video that is playing"
+                                color: Theme.text
+                                leftPadding: 11
+                                text: page.editTarget.toLowerCase().indexOf("prompt:") === 0 ? page.editTarget.slice(7) : ""
+                                onTextEdited: {
+                                    page.editTarget = text.length > 0 ? ("prompt:" + text) : ""
+                                    var body = text.trim()
+                                    page.validateTarget(body.length > 0 ? ("prompt:" + body) : "")
+                                }
+                                background: Rectangle { color: "white"; radius: 10; border.color: promptMacroField.activeFocus ? Theme.accent : Theme.outline }
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Repeater {
+                                    model: [
+                                        "Maximize the video that is playing",
+                                        "Explain what is on my screen",
+                                        "Summarize this page"
+                                    ]
+                                    GlassButton {
+                                        required property string modelData
+                                        required property int index
+                                        objectName: "keyPhrasePromptExample-" + index
+                                        text: modelData
+                                        implicitHeight: 30
+                                        leftPadding: 10; rightPadding: 10; topPadding: 3; bottomPadding: 3
+                                        onClicked: {
+                                            page.editTarget = "prompt:" + modelData
+                                            page.validateTarget(page.editTarget)
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -840,20 +919,45 @@ ScrollView {
                             Label { text: "→"; color: Theme.accent; font.pixelSize: 15; font.bold: true }
 
                             Rectangle {
+                                readonly property bool isPromptTarget: modelData.targetType === "prompt" || String(modelData.target || "").toLowerCase().indexOf("prompt:") === 0
                                 implicitHeight: 26
-                                implicitWidth: targetChipText.implicitWidth + 18
+                                implicitWidth: Math.min(260, targetChipRow.implicitWidth + 18)
                                 radius: 10
-                                color: modelData.targetType === "action" ? "#E3EEFF" : "#F0F4FF"
+                                color: isPromptTarget ? "#EEE8FF" : modelData.targetType === "action" ? "#E3EEFF" : "#F0F4FF"
                                 border.width: 1
-                                border.color: modelData.targetType === "action" ? "#B9D1FA" : "#CFD9F2"
-                                Label {
-                                    id: targetChipText
+                                border.color: isPromptTarget ? "#C7B5FA" : modelData.targetType === "action" ? "#B9D1FA" : "#CFD9F2"
+                                Row {
+                                    id: targetChipRow
                                     anchors.centerIn: parent
-                                    text: modelData.targetLabel || modelData.target
-                                    textFormat: Text.PlainText
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                    color: modelData.targetType === "action" ? Theme.accent : Theme.text
+                                    spacing: 5
+                                    Rectangle {
+                                        visible: parent.parent.isPromptTarget
+                                        width: promptBadgeTxt.implicitWidth + 8
+                                        height: 16
+                                        radius: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: "#6748CD"
+                                        Text {
+                                            id: promptBadgeTxt
+                                            anchors.centerIn: parent
+                                            text: "PROMPT"
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: 9
+                                            font.bold: true
+                                            color: "white"
+                                        }
+                                    }
+                                    Label {
+                                        id: targetChipText
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: modelData.targetLabel || modelData.target
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        width: Math.min(implicitWidth, parent.parent.isPromptTarget ? 185 : 230)
+                                        color: parent.parent.isPromptTarget ? "#4B2DA8" : modelData.targetType === "action" ? Theme.accent : Theme.text
+                                    }
                                 }
                             }
 

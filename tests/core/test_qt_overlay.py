@@ -1206,3 +1206,85 @@ def test_agent_bar_routing_quick_switcher_and_fallback_chip(qt_app):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
         qInstallMessageHandler(prev_handler)
+
+
+def test_v0161_spotlight_circle_step_and_pinned_annotations_overlay(qt_app):
+    from PySide6.QtCore import qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+
+    screen = QGuiApplication.primaryScreen()
+    geom = screen.geometry()
+    dpr = float(screen.devicePixelRatio() or 1.0)
+    ox, oy = geom.x(), geom.y()
+
+    marks = [
+        {
+            "id": "st1", "kind": "step", "screen": 1, "stepNumber": 1,
+            "rect": [ox + round(84 * dpr), oy + round(110 * dpr), round(220 * dpr), round(76 * dpr)],
+            "targetRect": [ox + round(84 * dpr), oy + round(110 * dpr), round(220 * dpr), round(76 * dpr)],
+            "start": [ox + round(194 * dpr), oy + round(232 * dpr)],
+            "end": [ox + round(194 * dpr), oy + round(190 * dpr)],
+            "labelRect": [ox + round(84 * dpr), oy + round(232 * dpr), round(240 * dpr), round(56 * dpr)],
+            "text": "Click Export to save report",
+            "color": "aurora", "placement": "below", "arrow": True, "curved": False,
+            "spotlight": True, "pin": False,
+        },
+        {
+            "id": "cir1", "kind": "circle", "screen": 1, "stepNumber": 0,
+            "rect": [ox + round(430 * dpr), oy + round(130 * dpr), round(76 * dpr), round(76 * dpr)],
+            "targetRect": [ox + round(430 * dpr), oy + round(130 * dpr), round(76 * dpr), round(76 * dpr)],
+            "start": None, "end": None,
+            "labelRect": [ox + round(376 * dpr), oy + round(62 * dpr), round(210 * dpr), round(54 * dpr)],
+            "text": "Live sync toggle pinned",
+            "color": "cyan", "placement": "above", "arrow": False, "curved": False,
+            "spotlight": True, "pin": True,
+        },
+    ]
+
+    fixture = dict(
+        number=70, assistant=True, enabled=True, key="f8", rect=None, visible=False,
+        phase="idle", title="Ready", message="", steps=[], seconds=0,
+        taskProvider="", taskModel="gpt-6.1-terra",
+        taskModels=["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
+        openaiTasksReady=True, tasks=True, runningTask=False, step=0, maxSteps=24,
+        handsFree=False, numbers=[], choices=[],
+        annotations=marks, pinnedAnnotationCount=1, hasPinnedAnnotations=True,
+    )
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture), approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None,
+        clear_annotations=lambda: fixture.update(annotations=[], pinnedAnnotationCount=0, hasPinnedAnnotations=False),
+        key="f8", task_detail="", heard="",
+    )
+    qml_errors = []
+    prev_handler = qInstallMessageHandler(
+        lambda _kind, _ctx, msg: qml_errors.append(str(msg))
+        if (".qml:" in str(msg) or "Binding loop" in str(msg)) else None
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(220)
+        assert len(panel.annotations) == 1
+        overlay = next(iter(panel.annotations.values()))
+        ann_root = overlay.rootObject()
+        assert ann_root.property("hasSpotlight") is True
+        assert ann_root.findChild(QQuickItem, "annotationSpotlightCanvas").isVisible()
+        assert ann_root.findChild(QQuickItem, "annotationCircleCanvas") is not None
+
+        frames = panel.grab_annotations()
+        assert len(frames) == 1
+        img = next(iter(frames.values()))
+        assert not img.isNull() and any(b != 0 for b in bytes(img.constBits()))
+
+        dock_root = panel.dock.rootObject()
+        pinned_pill = dock_root.findChild(QQuickItem, "dockPinnedAnnotationsPill")
+        clear_btn = dock_root.findChild(QQuickItem, "dockClearAnnotationsButton")
+        assert pinned_pill is not None and pinned_pill.isVisible()
+        assert clear_btn is not None and clear_btn.isVisible()
+        assert not qml_errors, qml_errors
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+        qInstallMessageHandler(prev_handler)

@@ -11,7 +11,10 @@ import base64
 import http.client
 import json
 import ssl
+import threading
+import time
 from typing import Any
+from urllib.parse import quote
 
 from utils import credential_store, task_openai
 from utils.agent_routing import default_model_for, supported_model_ids
@@ -20,13 +23,106 @@ from utils.route_health import ProviderError, classify_gemini_error
 
 GEMINI_HOST = "generativelanguage.googleapis.com"
 _SSL_CONTEXT = ssl.create_default_context()
+_PACE_JPEG = {
+    "quick": (74, 2),
+    "balanced": (80, 2),
+    "precise": (86, 0),
+}
+_PACE_THINKING = {
+    "quick": {"thinkingBudget": 0},
+    "balanced": {"thinkingBudget": 512},
+    "precise": None,
+}
+_UNSUPPORTED_THINKING_MODELS: set[str] = set()
+_THINKING_LOCK = threading.Lock()
+
+
+class _RejectedGeminiOptionError(Exception):
+    def __init__(self, status: int, detail: str, raw: bytes, headers: dict[str, str]):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+        self.raw = raw
+        self.headers = headers
+
+
+class _GeminiKeepAlivePool:
+    """Thread-safe single reusable HTTPS/1.1 connection to generativelanguage.googleapis.com."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._conn: http.client.HTTPSConnection | None = None
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except OSError:
+                    pass
+                self._conn = None
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        key: str,
+        *,
+        body: bytes | None = None,
+        timeout: float = 35.0,
+    ) -> tuple[int, bytes, dict[str, str]]:
+        headers = {
+            "x-goog-api-key": key,
+            "Connection": "keep-alive",
+        }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        with self._lock:
+            for reuse_attempt in range(2):
+                reused = self._conn is not None
+                if self._conn is None:
+                    self._conn = http.client.HTTPSConnection(
+                        GEMINI_HOST, timeout=timeout, context=_SSL_CONTEXT
+                    )
+                else:
+                    self._conn.timeout = timeout
+                try:
+                    self._conn.request(method, path, body=body, headers=headers)
+                    reply = self._conn.getresponse()
+                    status = reply.status
+                    resp_headers = {k.lower(): v for k, v in reply.getheaders()}
+                    raw = reply.read(262_145)
+                    if reply.will_close:
+                        self._conn.close()
+                        self._conn = None
+                    return status, raw, resp_headers
+                except (OSError, http.client.HTTPException):
+                    try:
+                        if self._conn is not None:
+                            self._conn.close()
+                    except OSError:
+                        pass
+                    self._conn = None
+                    if reused and reuse_attempt == 0:
+                        continue
+                    raise
+        raise http.client.HTTPException("Connection failed")
+
+    def post(self, key: str, path: str, payload: bytes, *, timeout: float = 35.0) -> tuple[int, bytes, dict[str, str]]:
+        return self.request("POST", path, key, body=payload, timeout=timeout)
+
+    def get(self, key: str, path: str, *, timeout: float = 10.0) -> tuple[int, bytes, dict[str, str]]:
+        return self.request("GET", path, key, body=None, timeout=timeout)
+
+
+_POOL = _GeminiKeepAlivePool()
 
 # Gemini generateContent responseSchema uses OpenAPI 3.0 subset (`nullable: True`).
 GEMINI_ANNOTATION_ITEM_SCHEMA: dict[str, Any] = {
     "type": "object",
     "required": ["kind"],
     "properties": {
-        "kind": {"type": "string", "enum": ["box", "arrow", "callout", "clear"]},
+        "kind": {"type": "string", "enum": ["box", "arrow", "callout", "circle", "step", "erase", "clear"]},
         "id": {"type": "string", "nullable": True},
         "element": {"type": "integer", "nullable": True},
         "x": {"type": "number", "nullable": True},
@@ -48,6 +144,9 @@ GEMINI_ANNOTATION_ITEM_SCHEMA: dict[str, Any] = {
         },
         "arrow": {"type": "boolean", "nullable": True},
         "curved": {"type": "boolean", "nullable": True},
+        "stepNumber": {"type": "integer", "nullable": True},
+        "spotlight": {"type": "boolean", "nullable": True},
+        "pin": {"type": "boolean", "nullable": True},
     },
 }
 
@@ -88,36 +187,71 @@ def normalize_model(route_id: str, model: str | None) -> str:
 
 
 def _post_generate(key: str, model: str, payload: bytes, *, route_id: str = "gemini_free", timeout: float = 35.0) -> dict[str, Any]:
-    path = f"/v1beta/models/{model}:generateContent"
-    conn = http.client.HTTPSConnection(GEMINI_HOST, timeout=timeout, context=_SSL_CONTEXT)
+    path = f"/v1beta/models/{quote(model, safe='')}:generateContent"
     try:
-        conn.request(
-            "POST",
-            path,
-            body=payload,
-            headers={
-                "Content-Type": "application/json",
-                "x-goog-api-key": key,
-            },
-        )
-        reply = conn.getresponse()
-        status = reply.status
-        headers = {k.lower(): v for k, v in reply.getheaders()}
-        raw = reply.read(262_145)
+        status, raw, headers = _POOL.post(key, path, payload, timeout=timeout)
+        if status == 400:
+            detail = raw.decode("utf-8", errors="replace")[:512]
+            if "thinking" in detail.casefold():
+                raise _RejectedGeminiOptionError(status, detail, raw, headers)
+            raise classify_gemini_error(status, raw, headers, route_id=route_id)
         if status != 200:
             raise classify_gemini_error(status, raw, headers, route_id=route_id)
         if len(raw) > 262_144:
             raise ValueError("Response too large")
         return json.loads(raw.decode("utf-8"))
-    except (ProviderError, Unavailable):
+    except (ProviderError, Unavailable, _RejectedGeminiOptionError):
         raise
     except (OSError, http.client.HTTPException) as exc:
         raise ProviderError(route_id, "unavailable", "Could not reach Gemini API. Check network access.") from exc
-    finally:
-        try:
-            conn.close()
-        except OSError:
-            pass
+
+
+def test_connection(
+    key: str,
+    model: str,
+    *,
+    route_id: str = "gemini_free",
+    timeout: float = 10.0,
+    getter=None,
+) -> tuple[bool, str, int]:
+    """Zero-token read-only Gemini model metadata probe via GET /v1beta/models/<model>."""
+    if not key:
+        raise ProviderError(route_id, "auth_failed", "Key needed.")
+    chosen_model = normalize_model(route_id, model)
+    path = f"/v1beta/models/{quote(chosen_model, safe='')}"
+    t0 = time.perf_counter()
+    try:
+        if getter is not None:
+            status, raw, headers = getter(key, path, timeout=timeout)
+        else:
+            status, raw, headers = _POOL.get(key, path, timeout=timeout)
+    except (OSError, http.client.HTTPException) as exc:
+        raise ProviderError(route_id, "unavailable", "Could not reach Gemini API. Check network access.") from exc
+    elapsed_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+    if status == 200:
+        return True, f"Verified · {elapsed_ms} ms", elapsed_ms
+    if status == 404:
+        raise ProviderError(route_id, "unavailable", f"Model {chosen_model} not accessible on this Gemini key.")
+    raise classify_gemini_error(status, raw, headers, route_id=route_id)
+
+
+def _build_body(parts: list[dict[str, Any]], *, thinking_config: dict[str, Any] | None) -> bytes:
+    gen_cfg: dict[str, Any] = {
+        "responseMimeType": "application/json",
+        "responseSchema": GEMINI_RESPONSE_SCHEMA,
+        "maxOutputTokens": 1536,
+        "temperature": 0.1,
+    }
+    if thinking_config is not None:
+        gen_cfg["thinkingConfig"] = dict(thinking_config)
+    return json.dumps(
+        {
+            "systemInstruction": {"parts": [{"text": task_openai.OPENAI_INSTRUCTIONS}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": gen_cfg,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
 
 
 def next_action(
@@ -128,6 +262,7 @@ def next_action(
     valid,
     *,
     route_id: str = "gemini_free",
+    pace: str = "balanced",
     poster=_post_generate,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """Request one structured Freefall desktop action from Gemini API with usage metadata."""
@@ -136,10 +271,12 @@ def next_action(
     if not valid():
         raise Unavailable("Task interrupted.")
     chosen_model = normalize_model(route_id, model)
+    pace_key = str(pace or "balanced").strip().lower()
+    quality, subsampling = _PACE_JPEG.get(pace_key, _PACE_JPEG["balanced"])
     parts: list[dict[str, Any]] = [{"text": context}]
     if frame is not None:
         from utils.freefall.gate import encode_jpeg
-        jpeg = encode_jpeg(frame, quality=84, subsampling=0)
+        jpeg = encode_jpeg(frame, quality=quality, subsampling=subsampling)
         parts.append({
             "inlineData": {
                 "mimeType": "image/jpeg",
@@ -147,22 +284,27 @@ def next_action(
             }
         })
 
-    body = json.dumps(
-        {
-            "systemInstruction": {"parts": [{"text": task_openai.OPENAI_INSTRUCTIONS}]},
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseSchema": GEMINI_RESPONSE_SCHEMA,
-                "maxOutputTokens": 1536,
-                "temperature": 0.1,
-            },
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
+    desired_thinking = _PACE_THINKING.get(pace_key, _PACE_THINKING["balanced"])
+    with _THINKING_LOCK:
+        if chosen_model in _UNSUPPORTED_THINKING_MODELS:
+            desired_thinking = None
 
     try:
-        result = poster(key, chosen_model, body, route_id=route_id)
+        thinking_cfg = desired_thinking
+        for attempt in range(2):
+            body = _build_body(parts, thinking_config=thinking_cfg)
+            try:
+                result = poster(key, chosen_model, body, route_id=route_id)
+                break
+            except _RejectedGeminiOptionError as exc:
+                if attempt == 0 and thinking_cfg is not None:
+                    with _THINKING_LOCK:
+                        _UNSUPPORTED_THINKING_MODELS.add(chosen_model)
+                    thinking_cfg = None
+                    if not valid():
+                        raise Unavailable("Task interrupted.")
+                    continue
+                raise classify_gemini_error(exc.status, exc.raw, exc.headers, route_id=route_id) from None
         if not valid():
             raise Unavailable("Task interrupted.")
         usage_raw = result.get("usageMetadata") if isinstance(result, dict) else None

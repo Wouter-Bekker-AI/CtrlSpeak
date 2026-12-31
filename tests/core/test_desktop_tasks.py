@@ -186,15 +186,15 @@ def test_subscription_uses_the_signed_in_cli_and_never_falls_back_to_api(rig, mo
     rig.cmd.planner = "agy"
     monkeypatch.setattr(task_model.cli, "executable", lambda: "agy")
     def run(binary, args, cwd, cancel, timeout, data):
-        assert not cancel() and "--json-schema" in args
+        assert not cancel() and "--disable-slash-commands" in args and "--json-schema" not in args
         profile = Path(cwd, ".agents", "agents", task_model.AGENT+".md").read_text()
-        assert "tools: []" in profile and "click #N" in profile
+        assert "tools: []" in profile and "click #N" in profile and "externally" in profile
         assert GOAL in json.loads(data)["message"]["content"]
         return b"\n".join(json.dumps(item).encode() for item in [
             {"event": "init", "init": {"agent": task_model.AGENT, "model": task_model.cli.MODEL,
                                         "tools": [], "permission_mode": "request-review"}},
             {"event": "result", "result": {"status": "SUCCESS",
-                                            "structured_output": answer('say "Which city?"')}}])
+                                            "response": json.dumps(answer('say "Which city?"'))}}])
     monkeypatch.setattr(task_model.cli, "_run", run)
     monkeypatch.setattr(task_model.screen_vision, "_generate", lambda *_: pytest.fail("API fallback"))
     rig.run()
@@ -1564,7 +1564,9 @@ def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema
     assert "steps" in task_openai.RESPONSE_SCHEMA["required"]
     assert task_openai.RESPONSE_SCHEMA["additionalProperties"] is False
     assert task_openai.ANNOTATION_ITEM_SCHEMA["additionalProperties"] is False
-    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v6"
+    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v7"
+    assert {"circle", "step", "erase"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["properties"]["kind"]["enum"])
+    assert {"stepNumber", "spotlight", "pin"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["required"])
 
     # 1. Single-turn annotations + reply "..." (zero-mutation visual pointing)
     v1 = _desktop_view(1, color="white", label="Play")
@@ -2154,7 +2156,7 @@ def test_guide_refresh_replaces_current_hint_clears_on_expiry_and_provider_chang
     c, now = live.cmd, [10.]
     c.clock = lambda: now[0]
     live.run("Please show me where to click to change the layout")
-    assert c.guide and c.annotations[0]["kind"] == "callout"
+    assert c.guide and c.annotations[0]["kind"] == "step" and c.annotations[0]["stepNumber"] == 1
     assert c.guide_action("check")
     c.worker.join(4)
     assert len(c.guide.hints) == 1 and "right option" in c.guide.text
@@ -3004,3 +3006,59 @@ def test_v0160_ranked_failover_cross_modality_reobserve_paid_lock_and_zero_dupli
     assert guide_routes == ["openai_sub", "gemini_free"]
     assert c4.guide is not None and c4.guide.provider == "gemini"
     assert "File menu" in c4.guide.text
+
+
+def test_v0161_openai_pace_effort_fallback_test_connection_and_pinned_marks_across_tasks(monkeypatch, tmp_path):
+    from utils import task_openai
+
+    monkeypatch.setattr(task_openai, "_UNSUPPORTED_OPTIONS", {})
+
+    # 1. Pace-aware reasoning.effort + minimal -> low cached fallback
+    seen_efforts = []
+
+    def fake_poster(key, body):
+        payload = json.loads(body.decode("utf-8"))
+        eff = (payload.get("reasoning") or {}).get("effort")
+        seen_efforts.append(eff)
+        if eff == "minimal" and payload["model"] == "gpt-6.2-sol":
+            raise task_openai._RejectedOptionError(400, "Unsupported value: 'minimal' for reasoning.effort")
+        return {
+            "status": "completed",
+            "output_text": json.dumps({
+                "action": 'reply "ok"', "steps": [], "expect": "ok", "review": False, "annotations": []
+            }),
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+        }
+
+    frame = Image.new("RGB", (300, 180), "white")
+    task_openai.next_action_with_usage("sk-test", "gpt-6.1-terra", "{}", frame, lambda: True, pace="quick", poster=fake_poster)
+    task_openai.next_action_with_usage("sk-test", "gpt-6.1-terra", "{}", frame, lambda: True, pace="balanced", poster=fake_poster)
+    task_openai.next_action_with_usage("sk-test", "gpt-6.1-terra", "{}", frame, lambda: True, pace="precise", poster=fake_poster)
+    assert seen_efforts == ["minimal", "low", "medium"]
+
+    seen_efforts.clear()
+    task_openai.next_action_with_usage("sk-test", "gpt-6.2-sol", "{}", None, lambda: True, pace="quick", poster=fake_poster)
+    task_openai.next_action_with_usage("sk-test", "gpt-6.2-sol", "{}", None, lambda: True, pace="quick", poster=fake_poster)
+    assert seen_efforts == ["minimal", "low", "low"]
+
+    # 2. Zero-token OpenAI test_connection calls GET /v1/models/<model>
+    ok, label, ms = task_openai.test_connection(
+        "sk-test", "gpt-6.1-terra",
+        getter=lambda key, path, timeout=10.0: (200, b'{"id":"gpt-6.1-terra"}', {}) if path == "/v1/models/gpt-6.1-terra" else (404, b"{}", {}),
+    )
+    assert ok is True and label.startswith("Verified · ") and ms >= 1
+
+    # 3. Runner.run() preserves pinned annotations across a new task while clearing unpinned marks
+    v1 = _desktop_view(1, color="white", label="Play")
+    live = _openai_rig(
+        monkeypatch, tmp_path,
+        screens=[v1],
+        replies=[answer('reply "Still watching"')],
+    )
+    c = live.cmd
+    c.set_annotations([
+        {"id": "p1", "kind": "circle", "screen": 1, "rect": [100, 100, 80, 28], "pin": True, "spotlight": True},
+        {"id": "u1", "kind": "box", "screen": 1, "rect": [200, 100, 80, 28], "pin": False},
+    ])
+    live.run("Check status")
+    assert [m["id"] for m in c.annotations] == ["p1"]

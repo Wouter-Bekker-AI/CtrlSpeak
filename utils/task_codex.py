@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -19,6 +20,19 @@ from utils import task_openai
 from utils.agent_routing import default_model_for, supported_model_ids
 from utils.command_intents import Unavailable
 from utils.route_health import ProviderError, classify_codex_error
+
+_PACE_JPEG = {
+    "quick": (74, 2),
+    "balanced": (80, 2),
+    "precise": (86, 0),
+}
+_PACE_EFFORT = {
+    "quick": "minimal",
+    "balanced": "low",
+    "precise": "medium",
+}
+_UNSUPPORTED_EFFORTS: dict[str, set[str]] = {}
+_EFFORT_LOCK = threading.Lock()
 
 _FORBIDDEN_ITEM_TYPES = frozenset({
     "command_execution",
@@ -225,6 +239,27 @@ def _inspect_jsonl_events(stdout_bytes: bytes) -> tuple[dict[str, int], str]:
     return usage, last_error
 
 
+def _is_unsupported_effort_error(detail: str) -> bool:
+    low = str(detail or "").casefold()
+    return (
+        ("effort" in low or "minimal" in low)
+        and any(tok in low for tok in ("invalid", "unsupported", "unknown", "not supported", "expected", "possible values"))
+    )
+
+
+def _jpeg_params_for_pace(pace: str) -> tuple[int, int]:
+    return _PACE_JPEG.get(str(pace or "balanced").strip().lower(), _PACE_JPEG["balanced"])
+
+
+def _effort_for_pace(chosen_model: str, pace: str) -> str:
+    desired = _PACE_EFFORT.get(str(pace or "balanced").strip().lower(), "low")
+    if desired == "minimal":
+        with _EFFORT_LOCK:
+            if "minimal" in _UNSUPPORTED_EFFORTS.get(chosen_model, ()):
+                return "low"
+    return desired
+
+
 def next_action(
     binary: str,
     model: str,
@@ -232,6 +267,7 @@ def next_action(
     frame: Any,
     valid,
     *,
+    pace: str = "balanced",
     runner=None,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """Run one strictly read-only, no-tools vision planning turn via Codex CLI."""
@@ -241,6 +277,7 @@ def next_action(
         raise Unavailable("Task interrupted.")
     chosen_model = normalize_model(model)
     exec_fn = runner or _run_subprocess
+    quality, subsampling = _jpeg_params_for_pace(pace)
 
     with tempfile.TemporaryDirectory(prefix="ctrlspeak-codex-", ignore_cleanup_errors=True) as folder:
         tmp = Path(folder)
@@ -252,35 +289,7 @@ def next_action(
         if frame is not None:
             from utils.freefall.gate import encode_jpeg
             frame_path = tmp / "frame.jpg"
-            frame_path.write_bytes(encode_jpeg(frame, quality=84, subsampling=0))
-
-        args = [
-            "exec",
-            "-m", chosen_model,
-            "--effort", "low",
-        ]
-        if frame_path is not None:
-            args.extend(["-i", str(frame_path)])
-        args.extend([
-            "--sandbox", "read-only",
-            "--web-search", "disabled",
-            "--no-read-memories",
-            "--no-subagents",
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--disable", "shell_tool",
-            "--disable", "apps",
-            "--disable", "multi_agent",
-            "--disable", "sleep_tool",
-            "-c", 'model_provider="openai"',
-            "--output-schema", str(schema_path),
-            "-o", str(out_path),
-            "--json",
-            "--color", "never",
-            "-",
-        ])
+            frame_path.write_bytes(encode_jpeg(frame, quality=quality, subsampling=subsampling))
 
         prompt = (
             task_openai.OPENAI_INSTRUCTIONS
@@ -289,14 +298,56 @@ def next_action(
             + "\n"
         ).encode("utf-8")
 
-        rc, stdout_bytes, stderr_bytes = exec_fn(binary, args, str(tmp), valid, 45.0, prompt)
-        if not valid():
-            raise Unavailable("Task interrupted.")
+        effort = _effort_for_pace(chosen_model, pace)
+        for attempt in range(2):
+            if out_path.exists():
+                try:
+                    out_path.unlink()
+                except OSError:
+                    pass
+            args = [
+                "exec",
+                "-m", chosen_model,
+                "--effort", effort,
+            ]
+            if frame_path is not None:
+                args.extend(["-i", str(frame_path)])
+            args.extend([
+                "--sandbox", "read-only",
+                "-c", 'approval_policy="never"',
+                "--web-search", "disabled",
+                "--no-read-memories",
+                "--no-subagents",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--ignore-user-config",
+                "--ignore-rules",
+                "--disable", "shell_tool",
+                "--disable", "apps",
+                "--disable", "multi_agent",
+                "--disable", "sleep_tool",
+                "-c", 'model_provider="openai"',
+                "--output-schema", str(schema_path),
+                "-o", str(out_path),
+                "--json",
+                "--color", "never",
+                "-",
+            ])
 
-        usage, event_err = _inspect_jsonl_events(stdout_bytes)
-        if rc != 0:
-            err_text = event_err or stderr_bytes.decode("utf-8", errors="replace").strip()
-            raise classify_codex_error(rc, err_text)
+            rc, stdout_bytes, stderr_bytes = exec_fn(binary, args, str(tmp), valid, 45.0, prompt)
+            if not valid():
+                raise Unavailable("Task interrupted.")
+
+            usage, event_err = _inspect_jsonl_events(stdout_bytes)
+            if rc != 0:
+                err_text = event_err or stderr_bytes.decode("utf-8", errors="replace").strip()
+                if attempt == 0 and effort == "minimal" and _is_unsupported_effort_error(err_text):
+                    with _EFFORT_LOCK:
+                        _UNSUPPORTED_EFFORTS.setdefault(chosen_model, set()).add("minimal")
+                    effort = "low"
+                    continue
+                raise classify_codex_error(rc, err_text)
+            break
 
         if not out_path.is_file():
             err_text = event_err or stderr_bytes.decode("utf-8", errors="replace").strip()

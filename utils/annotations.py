@@ -16,7 +16,7 @@ from utils.screen_privacy import scrub
 from utils.freefall.draw import DrawBudget, asks_for_secret, strip_links
 
 
-ANNOTATION_KINDS = ("box", "arrow", "callout", "clear")
+ANNOTATION_KINDS = ("box", "arrow", "callout", "circle", "step", "erase", "clear")
 ANNOTATION_COLORS = ("aurora", "blue", "cyan", "green", "amber", "red", "purple")
 ANNOTATION_PLACEMENTS = ("auto", "above", "below", "left", "right")
 ANNOTATION_TTL_SECONDS = 45.0
@@ -45,8 +45,8 @@ _COLOR_ALIASES = {
 }
 
 FREEFALL_DRAW_VERBS = frozenset({
-    "box", "highlight", "arrow", "label", "card", "text", "clear",
-    "el_box", "el_highlight", "el_arrow", "el_label", "el_card", "step", "el_step",
+    "box", "highlight", "circle", "ellipse", "arrow", "label", "card", "text", "clear", "erase",
+    "el_box", "el_highlight", "el_circle", "el_ellipse", "el_arrow", "el_label", "el_card", "step", "el_step",
 })
 
 
@@ -367,10 +367,15 @@ def validate_raw_annotations(raw: object) -> list[dict[str, Any]]:
 
 
 def from_freefall_command(cmd: Any, view: Any) -> dict[str, Any]:
-    """Adapt a parsed Freefall draw Command (box/highlight/arrow/label/card/text/clear) to our schema."""
+    """Adapt a parsed Freefall draw Command (box/circle/ellipse/step/arrow/label/card/text/erase/clear) to our schema."""
     verb = str(getattr(cmd, "verb", "") or "").lower()
     args = dict(getattr(cmd, "args", None) or {})
     if verb == "clear":
+        return {"kind": "clear"}
+    if verb == "erase":
+        target_id = args.get("id")
+        if isinstance(target_id, str) and target_id.strip():
+            return {"kind": "erase", "id": target_id.strip()}
         return {"kind": "clear"}
 
     img_size = (getattr(view, "prompt", None) or {}).get("image_size") or ()
@@ -393,14 +398,63 @@ def from_freefall_command(cmd: Any, view: Any) -> dict[str, Any]:
         "text": args.get("label") or args.get("text") or "",
         "element": elem_id,
         "placement": "auto",
+        "pin": bool(args.get("keep")),
+        "spotlight": bool(args.get("spotlight")),
     }
 
     if base == "step":
-        number = int(args.get("n") or 1)
+        number = max(1, min(9, int(args.get("n") or 1)))
         label = str(common["text"] or "Here")
-        return {**common, "kind": "box" if elem_id else "callout",
-                "text": f"{number}  ·  {label}", "arrow": True,
-                "x": to_grid_x(args.get("x")), "y": to_grid_y(args.get("y"))}
+        return {
+            **common,
+            "kind": "step",
+            "stepNumber": number,
+            "text": label,
+            "arrow": True,
+            "curved": True,
+            "x": to_grid_x(args.get("x")),
+            "y": to_grid_y(args.get("y")),
+        }
+    if base == "circle":
+        if elem_id is not None:
+            return {
+                **common,
+                "kind": "circle",
+                "arrow": False,
+                "curved": False,
+            }
+        cx_g = to_grid_x(args.get("x"))
+        cy_g = to_grid_y(args.get("y"))
+        r_raw = _coerce_num(args.get("r"))
+        if cx_g is None or cy_g is None or r_raw is None or r_raw <= 0:
+            raise ValueError("circle requires X Y R or #N.")
+        rx_g = r_raw * 1000.0 / iw
+        ry_g = r_raw * 1000.0 / ih
+        gx = max(0.0, cx_g - rx_g)
+        gy = max(0.0, cy_g - ry_g)
+        gw = max(1.0, min(1000.0 - gx, rx_g * 2.0))
+        gh = max(1.0, min(1000.0 - gy, ry_g * 2.0))
+        return {
+            **common,
+            "kind": "circle",
+            "x": gx,
+            "y": gy,
+            "w": gw,
+            "h": gh,
+            "arrow": False,
+            "curved": False,
+        }
+    if base == "ellipse":
+        return {
+            **common,
+            "kind": "circle",
+            "x": to_grid_x(args.get("x")),
+            "y": to_grid_y(args.get("y")),
+            "w": to_grid_x(args.get("w")),
+            "h": to_grid_y(args.get("h")),
+            "arrow": False,
+            "curved": False,
+        }
     if base in ("box", "highlight"):
         return {
             **common,
@@ -444,9 +498,9 @@ def resolve_annotation(
 ) -> dict[str, Any] | None:
     """Resolve one model annotation dict into physical virtual-desktop pixel coordinates."""
     kind = str(raw.get("kind") or "").strip().lower()
-    if kind == "clear":
+    if kind in ("clear", "erase"):
         return None
-    if kind not in ("box", "arrow", "callout"):
+    if kind not in ("box", "arrow", "callout", "circle", "step"):
         raise ValueError(f"Unsupported annotation kind: {kind!r}")
 
     raw_id = raw.get("id")
@@ -460,6 +514,13 @@ def resolve_annotation(
     text = sanitize_text(raw.get("text"))
     color = normalize_color(raw.get("color"))
     placement = normalize_placement(raw.get("placement"))
+    spotlight = bool(raw.get("spotlight", False))
+    pin = bool(raw.get("pin", False))
+    raw_step = raw.get("stepNumber") if raw.get("stepNumber") is not None else raw.get("step_number")
+    if isinstance(raw_step, int) and not isinstance(raw_step, bool):
+        step_num = max(1, min(9, raw_step)) if kind == "step" else 0
+    else:
+        step_num = 1 if kind == "step" else 0
     monitors = _view_monitors(view)
 
     elem_raw = raw.get("element")
@@ -507,6 +568,108 @@ def resolve_annotation(
             "placement": placed_side,
             "arrow": bool(want_arrow and start is not None and end is not None),
             "curved": bool(raw.get("curved")) if raw.get("curved") is not None else False,
+            "stepNumber": 0,
+            "spotlight": spotlight,
+            "pin": pin,
+        }
+
+    if kind == "circle":
+        if elem_rect is not None:
+            rect = elem_rect
+        elif gx is not None and gy is not None and gw is not None and gh is not None and gw > 0 and gh > 0:
+            rect = _grid_rect_to_physical(view, gx, gy, gw, gh)
+        elif gx is not None and gy is not None:
+            px, py = _grid_point_to_physical(view, gx, gy)
+            matched_ctrl = _containing_compact_control(view, px, py)
+            rect = matched_ctrl if matched_ctrl is not None else [px - 36, py - 36, 72, 72]
+        else:
+            raise ValueError("Circle annotation needs element #N or x, y (with optional w, h).")
+        cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
+        screen_num, mon_rect = _monitor_for_point(cx, cy, monitors)
+        rect = _clip_target(rect, mon_rect)
+        label_rect = None
+        start = end = None
+        want_arrow = bool(raw.get("arrow")) if raw.get("arrow") is not None else False
+        placed_side = placement
+        if text:
+            pw, ph = _estimate_pill_size(text)
+            label_rect, placed_side = _place_pill_relative(
+                rect, pw, ph, mon_rect, placement, occupied_pills, gap=16
+            )
+            if want_arrow:
+                start, end = _connector_endpoints(label_rect, rect)
+        return {
+            "id": mark_id,
+            "kind": "circle",
+            "screen": screen_num,
+            "rect": rect,
+            "targetRect": rect,
+            "start": start,
+            "end": end,
+            "labelRect": label_rect,
+            "text": text,
+            "color": color,
+            "placement": placed_side,
+            "arrow": bool(want_arrow and start is not None and end is not None),
+            "curved": bool(raw.get("curved")) if raw.get("curved") is not None else False,
+            "stepNumber": 0,
+            "spotlight": spotlight,
+            "pin": pin,
+        }
+
+    if kind == "step":
+        box_rect: list[int] | None = None
+        if elem_rect is not None:
+            box_rect = elem_rect
+            target_rect = elem_rect
+            tcx, tcy = elem_rect[0] + elem_rect[2] // 2, elem_rect[1] + elem_rect[3] // 2
+        elif gx is not None and gy is not None and gw is not None and gh is not None and gw > 0 and gh > 0:
+            box_rect = _grid_rect_to_physical(view, gx, gy, gw, gh)
+            target_rect = box_rect
+            tcx, tcy = box_rect[0] + box_rect[2] // 2, box_rect[1] + box_rect[3] // 2
+        elif gx is not None and gy is not None:
+            tcx, tcy = _grid_point_to_physical(view, gx, gy)
+            matched_ctrl = _containing_compact_control(view, tcx, tcy)
+            if matched_ctrl is not None:
+                box_rect = matched_ctrl
+                target_rect = matched_ctrl
+            else:
+                target_rect = [tcx - 16, tcy - 16, 32, 32]
+        else:
+            raise ValueError("Step annotation needs element #N or (x, y).")
+        screen_num, mon_rect = _monitor_for_point(tcx, tcy, monitors)
+        target_rect = _clip_target(target_rect, mon_rect)
+        if box_rect is not None:
+            box_rect = _clip_target(box_rect, mon_rect)
+        want_arrow = True if raw.get("arrow") is None else bool(raw.get("arrow"))
+        curved = True if raw.get("curved") is None else bool(raw.get("curved"))
+        label_rect = None
+        start = end = None
+        placed_side = placement
+        if text:
+            pw, ph = _estimate_pill_size(text)
+            label_rect, placed_side = _place_pill_relative(
+                target_rect, pw, ph, mon_rect, placement, occupied_pills, gap=36 if want_arrow else 16
+            )
+            if want_arrow:
+                start, end = _connector_endpoints(label_rect, target_rect)
+        return {
+            "id": mark_id,
+            "kind": "step",
+            "screen": screen_num,
+            "rect": box_rect,
+            "targetRect": target_rect,
+            "start": start,
+            "end": end,
+            "labelRect": label_rect,
+            "text": text,
+            "color": color,
+            "placement": placed_side,
+            "arrow": bool(want_arrow and start is not None and end is not None),
+            "curved": curved if (want_arrow and start is not None and end is not None) else False,
+            "stepNumber": step_num,
+            "spotlight": spotlight,
+            "pin": pin,
         }
 
     if kind == "arrow":
@@ -565,6 +728,9 @@ def resolve_annotation(
             "placement": placed_side,
             "arrow": True,
             "curved": curved,
+            "stepNumber": 0,
+            "spotlight": spotlight,
+            "pin": pin,
         }
 
     # kind == "callout" (floating text or relative callout with optional arrow)
@@ -608,6 +774,9 @@ def resolve_annotation(
             "placement": placed_side,
             "arrow": False,
             "curved": False,
+            "stepNumber": 0,
+            "spotlight": spotlight,
+            "pin": pin,
         }
 
     label_rect, placed_side = _place_pill_relative(
@@ -634,6 +803,9 @@ def resolve_annotation(
         "placement": placed_side,
         "arrow": want_arrow,
         "curved": curved if want_arrow else False,
+        "stepNumber": 0,
+        "spotlight": spotlight,
+        "pin": pin,
     }
 
 
@@ -654,6 +826,7 @@ def apply_annotations(
         budget.new_turn()
 
     cleared = False
+    erased = False
     added = 0
     seq = len(marks)
     now = time.monotonic()
@@ -663,6 +836,19 @@ def apply_annotations(
             if budget is not None:
                 budget.cleared()
             cleared = True
+            continue
+        if item["kind"] == "erase":
+            target_id = str(item.get("id") or "").strip()
+            if target_id:
+                before_len = len(marks)
+                marks = [m for m in marks if str(m.get("id") or "") != target_id]
+                if len(marks) < before_len:
+                    erased = True
+            else:
+                marks.clear()
+                if budget is not None:
+                    budget.cleared()
+                cleared = True
             continue
         occupied = [m["labelRect"] for m in marks if m.get("labelRect") and m.get("id") != item.get("id")]
         seq += 1
@@ -687,13 +873,16 @@ def apply_annotations(
                 break
         if not replaced:
             if len(marks) >= MAX_ACTIVE_ANNOTATIONS:
-                marks.pop(0)
+                evict_idx = next((i for i, m in enumerate(marks) if not m.get("pin")), 0)
+                marks.pop(evict_idx)
             marks.append(resolved)
         added += 1
 
     if added:
         unit = "mark" if added == 1 else "marks"
         return marks, f"Verified · Placed {added} on-screen {unit}"
+    if erased:
+        return marks, "Verified · Removed on-screen mark"
     if cleared:
         return marks, "Verified · Cleared on-screen annotations"
     return marks, ""

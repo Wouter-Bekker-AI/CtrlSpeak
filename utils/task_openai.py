@@ -13,6 +13,7 @@ import json
 import ssl
 import threading
 import time
+from urllib.parse import quote
 
 from utils import credential_store
 from utils.command_intents import Unavailable
@@ -28,7 +29,17 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-5.4",
     "gpt-5.4-mini",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v6"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v7"
+_PACE_JPEG = {
+    "quick": (74, 2),
+    "balanced": (80, 2),
+    "precise": (86, 0),
+}
+_PACE_EFFORT = {
+    "quick": "minimal",
+    "balanced": "low",
+    "precise": "medium",
+}
 _TRANSIENT_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
 _SSL_CONTEXT = ssl.create_default_context()
 _UNSUPPORTED_OPTIONS: dict[str, set[str]] = {}
@@ -52,11 +63,26 @@ class _KeepAlivePool:
                 self._conn = None
 
     def post(self, key: str, payload: bytes, *, timeout: float = 35.0) -> tuple[int, bytes, dict[str, str]]:
+        return self.request("POST", OPENAI_RESPONSES_PATH, key, body=payload, timeout=timeout)
+
+    def get(self, key: str, path: str, *, timeout: float = 10.0) -> tuple[int, bytes, dict[str, str]]:
+        return self.request("GET", path, key, body=None, timeout=timeout)
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        key: str,
+        *,
+        body: bytes | None = None,
+        timeout: float = 35.0,
+    ) -> tuple[int, bytes, dict[str, str]]:
         headers = {
-            "Content-Type": "application/json",
             "Authorization": f"Bearer {key}",
             "Connection": "keep-alive",
         }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
         with self._lock:
             for reuse_attempt in range(2):
                 reused = self._conn is not None
@@ -67,7 +93,7 @@ class _KeepAlivePool:
                 else:
                     self._conn.timeout = timeout
                 try:
-                    self._conn.request("POST", OPENAI_RESPONSES_PATH, body=payload, headers=headers)
+                    self._conn.request(method, path, body=body, headers=headers)
                     reply = self._conn.getresponse()
                     status = reply.status
                     resp_headers = {k.lower(): v for k, v in reply.getheaders()}
@@ -214,7 +240,7 @@ ON-SCREEN VISUAL ANNOTATIONS (`annotations` array, 0 to 8 items per turn, defaul
 - Whenever the user asks you to point to, show, highlight, label, circle, call out, or explain
   something on screen (or when visual callouts make an answer clearer), populate `annotations`
   directly in the SAME turn alongside `reply "..."`, `done "..."`, or an action (no extra turn needed!).
-- Each item in `annotations` supports 4 kinds (set unused fields to `null`):
+- Each item in `annotations` supports 7 kinds (set unused fields to `null`):
   1. `kind: "box"` — Highlight the bounding box of a UI element (`element: #N` from
      `current_screen.controls`) OR visual region (`x, y, w, h` on the 0-1000 grid), with optional
      non-covering `text` caption placed outside the box.
@@ -224,7 +250,15 @@ ON-SCREEN VISUAL ANNOTATIONS (`annotations` array, 0 to 8 items per turn, defaul
      a pure floating text label without an arrow.
   3. `kind: "arrow"` — Explicit directional arrow from tail (`x, y`) to tip (`x2, y2` or `element: #N`)
      with optional `text` near the tail and `curved: true|false`.
-  4. `kind: "clear"` — Clear previous on-screen annotations.
+  4. `kind: "circle"` — Radial halo ring around a UI element (`element: #N`) or visual region
+     (`x, y, w, h` or point `x, y`) with optional outside `text` caption.
+  5. `kind: "step"` — Numbered walkthrough badge (`stepNumber: 1..9`) anchored to `element: #N`
+     or `(x, y)` (with optional `w, h`) and concise `text` instruction.
+  6. `kind: "erase"` — Remove one prior mark by `id`.
+  7. `kind: "clear"` — Clear all previous on-screen annotations.
+- Optional visual flags on any mark: `spotlight: true` softly dims the surrounding monitor while
+  keeping highlighted targets crisp; `pin: true` pins the mark so it stays visible past the 45s
+  auto-fade until cleared or Esc is pressed.
 - `color`: `"aurora" | "blue" | "cyan" | "green" | "amber" | "red" | "purple"` (default `"aurora"`).
 - Never put passwords, PINs, or verification-code requests inside annotation text.
 - For pure visual-pointing requests (e.g., "point to the play button", "highlight X and label it"),
@@ -261,9 +295,10 @@ ANNOTATION_ITEM_SCHEMA = {
     "required": [
         "kind", "id", "element", "x", "y", "w", "h", "x2", "y2",
         "text", "placement", "color", "arrow", "curved",
+        "stepNumber", "spotlight", "pin",
     ],
     "properties": {
-        "kind": {"type": "string", "enum": ["box", "arrow", "callout", "clear"]},
+        "kind": {"type": "string", "enum": ["box", "arrow", "callout", "circle", "step", "erase", "clear"]},
         "id": {"type": ["string", "null"]},
         "element": {"type": ["integer", "null"]},
         "x": {"type": ["number", "null"]},
@@ -287,6 +322,9 @@ ANNOTATION_ITEM_SCHEMA = {
         },
         "arrow": {"type": ["boolean", "null"]},
         "curved": {"type": ["boolean", "null"]},
+        "stepNumber": {"type": ["integer", "null"]},
+        "spotlight": {"type": ["boolean", "null"]},
+        "pin": {"type": ["boolean", "null"]},
     },
 }
 
@@ -396,7 +434,35 @@ def _extract_usage(response: dict) -> dict[str, int]:
     }
 
 
-def _build_body(chosen_model: str, content: list[dict], *, skip: set[str]) -> bytes:
+def test_connection(
+    key: str,
+    model: str,
+    *,
+    timeout: float = 10.0,
+    getter=None,
+) -> tuple[bool, str, int]:
+    """Zero-token read-only OpenAI model metadata probe via GET /v1/models/<model>."""
+    if not key:
+        raise ProviderError("openai_paid", "auth_failed", "Key needed.")
+    chosen_model = normalize_model(model)
+    path = f"/v1/models/{quote(chosen_model, safe='')}"
+    t0 = time.perf_counter()
+    try:
+        if getter is not None:
+            status, raw, headers = getter(key, path, timeout=timeout)
+        else:
+            status, raw, headers = _POOL.get(key, path, timeout=timeout)
+    except (OSError, http.client.HTTPException) as exc:
+        raise ProviderError("openai_paid", "unavailable", "Could not reach OpenAI API. Check network access.") from exc
+    elapsed_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+    if status == 200:
+        return True, f"Verified · {elapsed_ms} ms", elapsed_ms
+    if status == 404:
+        raise ProviderError("openai_paid", "unavailable", f"Model {chosen_model} not accessible on this OpenAI key.")
+    raise classify_openai_error(status, raw, headers, route_id="openai_paid")
+
+
+def _build_body(chosen_model: str, content: list[dict], *, skip: set[str], effort: str = "low") -> bytes:
     payload = {
         "model": chosen_model,
         "store": False,
@@ -415,7 +481,8 @@ def _build_body(chosen_model: str, content: list[dict], *, skip: set[str]) -> by
     if "prompt_cache_key" not in skip:
         payload["prompt_cache_key"] = PROMPT_CACHE_KEY
     if "reasoning" not in skip:
-        payload["reasoning"] = {"effort": "low"}
+        effective_effort = "low" if (effort == "minimal" and "effort:minimal" in skip) else effort
+        payload["reasoning"] = {"effort": effective_effort}
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
@@ -426,6 +493,7 @@ def next_action_with_usage(
     frame,
     valid,
     *,
+    pace: str = "balanced",
     poster=_post_responses,
 ) -> tuple[dict, dict[str, int]]:
     """Request one structured Freefall desktop action + usage counters from OpenAI Responses API."""
@@ -434,10 +502,13 @@ def next_action_with_usage(
     if not valid():
         raise Unavailable("Task interrupted.")
     chosen_model = normalize_model(model)
+    pace_key = str(pace or "balanced").strip().lower()
+    quality, subsampling = _PACE_JPEG.get(pace_key, _PACE_JPEG["balanced"])
+    desired_effort = _PACE_EFFORT.get(pace_key, "low")
     content = [{"type": "input_text", "text": context}]
     if frame is not None:
         from utils.freefall.gate import encode_jpeg
-        jpeg = encode_jpeg(frame, quality=84, subsampling=0)
+        jpeg = encode_jpeg(frame, quality=quality, subsampling=subsampling)
         data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
         content.append({"type": "input_image", "image_url": data_url, "detail": "high"})
 
@@ -445,15 +516,23 @@ def next_action_with_usage(
         skip = set(_UNSUPPORTED_OPTIONS.get(chosen_model, ()))
 
     try:
-        for _ in range(3):
-            body = _build_body(chosen_model, content, skip=skip)
+        for _ in range(4):
+            body = _build_body(chosen_model, content, skip=skip, effort=desired_effort)
             try:
                 response = poster(key, body)
                 break
             except _RejectedOptionError as exc:
                 low = exc.detail.casefold()
                 dropped = False
-                if "reasoning" in low and "reasoning" not in skip:
+                if (
+                    desired_effort == "minimal"
+                    and "effort:minimal" not in skip
+                    and "reasoning" not in skip
+                    and ("minimal" in low or "effort" in low)
+                ):
+                    skip.add("effort:minimal")
+                    dropped = True
+                elif "reasoning" in low and "reasoning" not in skip:
                     skip.add("reasoning")
                     dropped = True
                 if "prompt_cache_key" in low and "prompt_cache_key" not in skip:
@@ -495,8 +574,9 @@ def next_action(
     frame,
     valid,
     *,
+    pace: str = "balanced",
     poster=_post_responses,
 ) -> dict:
     """Backwards-compatible wrapper returning only the parsed action dict."""
-    answer, _usage = next_action_with_usage(key, model, context, frame, valid, poster=poster)
+    answer, _usage = next_action_with_usage(key, model, context, frame, valid, pace=pace, poster=poster)
     return answer

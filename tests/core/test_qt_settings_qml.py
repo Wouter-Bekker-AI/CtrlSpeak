@@ -369,6 +369,43 @@ def test_key_phrases_page_renders_9_presets_editor_shortcut_recorder_and_dry_run
             "action:toggle_hands_free", "action:scroll_up", "action:scroll_down",
         ]
 
+        # Switching to Assistant Prompt target reveals prompt input + 3 example chips and builds canonical "prompt:..." target.
+        prompt_btn = window.findChild(QQuickItem, "targetTypePrompt")
+        assert prompt_btn is not None and QMetaObject.invokeMethod(prompt_btn, "click")
+        QTest.qWait(20)
+        prompt_input = window.findChild(QQuickItem, "keyPhrasePromptInput")
+        assert prompt_input is not None and prompt_input.isVisible()
+        ex0 = visual_child(window.contentItem(), "keyPhrasePromptExample-0")
+        assert ex0 is not None and QMetaObject.invokeMethod(ex0, "click")
+        QTest.qWait(20)
+        assert view.property("editTarget") == "prompt:Maximize the video that is playing"
+
+        # Verify qt_gui._handle_key_phrase_prompt / _handle_key_phrase_action("prompt:...") safety dispatch.
+        from types import SimpleNamespace
+        from utils import qt_gui, system as sys_mod
+        ran = []
+        orig_cmd = getattr(sys_mod, "commands", None)
+        orig_enabled = getattr(sys_mod, "client_enabled", False)
+        orig_panel = qt_gui._command_panel
+        try:
+            busy_flag = {"busy": False}
+            sys_mod.client_enabled = True
+            sys_mod.commands = SimpleNamespace(
+                assistant=SimpleNamespace(enabled=True),
+                busy=lambda: busy_flag["busy"],
+                run_text=lambda txt: ran.append(txt) or True,
+            )
+            qt_gui._command_panel = SimpleNamespace(refresh=lambda: None)
+            assert qt_gui._handle_key_phrase_action("prompt:Maximize the video that is playing") is True
+            assert ran == ["Maximize the video that is playing"]
+            busy_flag["busy"] = True
+            assert qt_gui._handle_key_phrase_prompt("Should not interrupt busy task") is False
+            assert len(ran) == 1
+        finally:
+            sys_mod.commands = orig_cmd
+            sys_mod.client_enabled = orig_enabled
+            qt_gui._command_panel = orig_panel
+
         # Packaging invariants: new QML page & SVG icon exist under bundled PyInstaller folders.
         assert (ROOT / "ui/aurora/KeyPhrasesPage.qml").is_file()
         assert (ROOT / "assets/aurora/keyphrases.svg").is_file()
@@ -448,6 +485,14 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
             calls.append(("refresh",))
 
         @Slot()
+        def refreshAgentRoutesIfStale(self):
+            calls.append(("refresh_if_stale",))
+
+        @Slot(str)
+        def testAgentRoute(self, route_id):
+            calls.append(("test_route", route_id))
+
+        @Slot()
         def dismissAgentFallbackNotice(self):
             calls.append(("dismiss_fallback",))
 
@@ -473,6 +518,7 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
                 "authKind": "cli", "hasCredential": True, "authDetail": "Logged in using ChatGPT",
                 "quotaRemainingPct": -1, "quotaResetIso": "",
                 "status": "rate_limited", "statusLabel": "Rate limited", "cooldownRemainingS": 42, "lastError": "",
+                "testing": False, "lastTestOk": True, "lastTestLabel": "Verified · ChatGPT CLI · 180 ms", "lastTestMs": 180,
                 "promoCreditUsd": 0.0, "promoExpiry": "", "promoRemainingUsd": 0.0, "spendingLimitUsd": 0.0,
                 "estimatedSpendUsd": 0.0, "billedSpendUsd": 0.0, "promoUsedUsd": 0.0, "calls": 0, "inputTokens": 0, "outputTokens": 0,
             },
@@ -595,15 +641,31 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
                                   "agentRouteId": "antigravity_sub", "agentRouteLabel": "Antigravity Sub"})
         QTest.qWait(30)
 
-        # Open AI Routing tab (section 2) and verify all 5 ranked route cards + legacy GooglePanel coexist cleanly.
-        commands_view.setProperty("section", 2)
+        # Controls tab shows 5-route AI Providers summary & Configure link (replacing ambiguous 4-button Engine row).
+        assert visual_child(window.contentItem(), "agentRoutingOverviewRow").isVisible()
+        assert visual_child(window.contentItem(), "commandsActiveRoutingPill").isVisible()
+        cfg_btn = visual_child(window.contentItem(), "configureAiProvidersButton")
+        assert cfg_btn is not None and cfg_btn.isVisible()
+
+        # Open AI Providers tab via Configure button -> triggers refreshAgentRoutesIfStale & shows all 5 cards.
+        assert QMetaObject.invokeMethod(cfg_btn, "click")
         QTest.qWait(120)
+        assert commands_view.property("section") == 2
+        assert ("refresh_if_stale",) in calls
         root_item = window.contentItem()
         assert visual_child(root_item, "agentRoutingPanel") is not None
         assert visual_child(root_item, "agentRoutingSummaryCard") is not None
         assert visual_child(root_item, "agentRoutingFallbackBanner").isVisible()
         for rid in ("openai_sub", "antigravity_sub", "gemini_free", "gemini_paid", "openai_paid"):
             assert visual_child(root_item, f"agentRouteCard-{rid}") is not None, f"Missing card {rid}"
+
+        # Test route button respects Paid Opt-In lock and displays verified inline badge.
+        assert visual_child(root_item, "testRouteButton-openai_sub").isEnabled()
+        assert not visual_child(root_item, "testRouteButton-gemini_paid").isEnabled()
+        assert visual_child(root_item, "routeTestResult-openai_sub").isVisible()
+        assert QMetaObject.invokeMethod(visual_child(root_item, "testRouteButton-openai_sub"), "click")
+        QTest.qWait(20)
+        assert ("test_route", "openai_sub") in calls
 
         # Legacy GooglePanel controls remain visible in section 2 for verify_google_windows.py compatibility.
         assert window.findChild(QQuickItem, "setupGoogle") is not None

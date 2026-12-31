@@ -489,10 +489,50 @@ def _open_key_phrases_page(icon=None):
     _show_management_page(icon, "Key Phrases")
 
 
-def _handle_key_phrase_action(action_id):
-    """Execute a built-in CtrlSpeak internal key-phrase action on the Qt main thread."""
+def _handle_key_phrase_prompt(prompt_text):
+    """Run a voice key-phrase Assistant Prompt macro safely on the Qt main thread."""
+    global _command_panel
     from utils import system
-    action = str(action_id or "").strip().lower()
+    raw = str(prompt_text or "").strip()
+    if raw.lower().startswith("prompt:"):
+        raw = raw[7:].strip()
+    if not raw or len(raw) > 300:
+        return False
+    commands = getattr(system, "commands", None)
+    if not commands or commands.busy() or not bool(getattr(system, "client_enabled", False)):
+        return False
+    if not commands.assistant.enabled:
+        bridge = management_window.bridge if (management_window is not None and not management_window._disposed) else None
+        if bridge is not None and hasattr(bridge, "setAssistant"):
+            bridge.setAssistant(True)
+        else:
+            if not commands.enabled:
+                commands.configure(True, True, True, commands.key)
+            with commands.lock:
+                commands.assistant.enabled = bool(commands.enabled)
+                effective = getattr(commands, "effective_task_provider", None)
+                if callable(effective) and effective(force=True):
+                    commands.assistant.tasks = True
+    if not commands.assistant.enabled:
+        return False
+    if _command_panel is None:
+        from utils.command_panel import CommandPanel
+        _command_panel = CommandPanel(commands)
+    started = bool(commands.run_text(raw))
+    _command_panel.refresh()
+    return started
+
+
+run_agent_prompt = _handle_key_phrase_prompt
+
+
+def _handle_key_phrase_action(action_id):
+    """Execute a built-in CtrlSpeak internal key-phrase action or prompt macro on the Qt main thread."""
+    from utils import system
+    raw = str(action_id or "").strip()
+    if raw.lower().startswith("prompt:"):
+        return _handle_key_phrase_prompt(raw)
+    action = raw.lower()
     if action == "action:agent_bar":
         return bool(_open_agent_bar())
     if action == "action:agent_listen":

@@ -75,13 +75,15 @@ def _subscription(binary, context, valid, *, model=None):
         profile = cli._PROFILE.split("\n---\n", 1)[0].replace(cli.AGENT, AGENT).replace(
             "Review a browser navigation goal and propose a minimal sequence.", "Choose one desktop action.")
         json_footer = (
-            '\nReturn ONLY one raw JSON object (no markdown fences or prose) with keys '
+            "\nCtrlSpeak executes your returned JSON action externally on the user's Windows desktop. "
+            "Do not look for or request any GUI, shell, or finish tool—just emit the next desktop action JSON. "
+            'Return ONLY one raw JSON object (no markdown fences or prose) with keys '
             '{"action": string, "expect": string, "review": boolean}.'
         )
         (agents / (AGENT + ".md")).write_text(profile + "\n---\n" + INSTRUCTIONS + json_footer, encoding="utf-8")
         message = {"event": "user", "message": {"content": context}}
         args = ["--agent", AGENT, "--model", chosen_model, "--input-format", "stream-json",
-                "--output-format", "stream-json", "--json-schema", json.dumps(dict(SCHEMA, additionalProperties=False)),
+                "--output-format", "stream-json", "--disable-slash-commands",
                 "--print-timeout", "25s"]
         data = (json.dumps(message) + "\n").encode()
         try:
@@ -190,7 +192,18 @@ def _build_context(commands, goal, history, view, *, notes=()) -> str:
     return json.dumps(scrub(payload), ensure_ascii=False)
 
 
-def next_turn_for_route(commands, route_id, model, goal, history, view, valid, *, notes=()) -> tuple[dict, dict[str, int]]:
+def next_turn_for_route(
+    commands,
+    route_id,
+    model,
+    goal,
+    history,
+    view,
+    valid,
+    *,
+    notes=(),
+    pace: str = "balanced",
+) -> tuple[dict, dict[str, int]]:
     """Dispatch one turn to a specific route ID (5-route or legacy), returning (answer, usage)."""
     context = _build_context(commands, goal, history, view, notes=notes)
     if not valid():
@@ -199,7 +212,10 @@ def next_turn_for_route(commands, route_id, model, goal, history, view, valid, *
 
     if route_id == "openai_sub":
         binary = getattr(commands, "codex_binary", "") or task_codex.executable()
-        answer, usage = task_codex.next_action(binary, model, context, view.image, valid)
+        if task_codex.next_action is _ORIG_CODEX_NEXT_ACTION:
+            answer, usage = task_codex.next_action(binary, model, context, view.image, valid, pace=pace)
+        else:
+            answer, usage = task_codex.next_action(binary, model, context, view.image, valid)
     elif route_id in ("antigravity_sub", "helium"):
         binary = getattr(commands, "planner", "") or cli.executable()
         chosen = model or cli.MODEL
@@ -212,6 +228,10 @@ def next_turn_for_route(commands, route_id, model, goal, history, view, valid, *
         if not key and route_id == "gemini_free" and getattr(getattr(commands, "decision", None), "enabled", False):
             # Legacy Decision 2 session compatibility when user hasn't migrated to dedicated key yet.
             answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
+        elif task_gemini.next_action is _ORIG_GEMINI_NEXT_ACTION:
+            answer, usage = task_gemini.next_action(
+                key, model, context, view.image, valid, route_id=route_id, pace=pace
+            )
         else:
             answer, usage = task_gemini.next_action(key, model, context, view.image, valid, route_id=route_id)
     elif route_id in ("openai_paid", "openai"):
@@ -220,6 +240,8 @@ def next_turn_for_route(commands, route_id, model, goal, history, view, valid, *
         if task_openai.next_action is not _ORIG_OPENAI_NEXT_ACTION:
             answer = task_openai.next_action(key, chosen, context, view.image, valid)
             usage = {"input_tokens": 0, "output_tokens": 0}
+        elif task_openai.next_action_with_usage is _ORIG_OPENAI_NEXT_ACTION_WITH_USAGE:
+            answer, usage = task_openai.next_action_with_usage(key, chosen, context, view.image, valid, pace=pace)
         else:
             answer, usage = task_openai.next_action_with_usage(key, chosen, context, view.image, valid)
     else:
@@ -231,10 +253,13 @@ def next_turn_for_route(commands, route_id, model, goal, history, view, valid, *
 
 
 _ORIG_SUBSCRIPTION = _subscription
+_ORIG_CODEX_NEXT_ACTION = task_codex.next_action
+_ORIG_GEMINI_NEXT_ACTION = task_gemini.next_action
 _ORIG_OPENAI_NEXT_ACTION = task_openai.next_action
+_ORIG_OPENAI_NEXT_ACTION_WITH_USAGE = task_openai.next_action_with_usage
 
 
-def next_turn(commands, goal, history, view, valid, *, notes=()):
+def next_turn(commands, goal, history, view, valid, *, notes=(), pace: str = "balanced"):
     """Backwards-compatible single-turn planner entrypoint."""
     task = getattr(getattr(commands, "request", None), "task", None)
     route_id = getattr(task, "route_id", "") or ""
@@ -249,5 +274,7 @@ def next_turn(commands, goal, history, view, valid, *, notes=()):
             model = commands.route_model(route_id)
         else:
             model = agent_routing.default_model_for(route_id)
-    answer, _usage = next_turn_for_route(commands, route_id, model, goal, history, view, valid, notes=notes)
+    answer, _usage = next_turn_for_route(
+        commands, route_id, model, goal, history, view, valid, notes=notes, pace=pace
+    )
     return answer

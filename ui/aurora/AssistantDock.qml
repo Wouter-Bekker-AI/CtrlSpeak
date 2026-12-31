@@ -134,6 +134,8 @@ Item {
     }
     readonly property bool hasNumbers: !!(info.numbers && info.numbers.length > 0)
     readonly property bool hasAnnotations: !!(info.annotations && info.annotations.length > 0)
+    readonly property int pinnedAnnotationCount: Number(info.pinnedAnnotationCount || 0)
+    readonly property bool hasPinnedAnnotations: !!info.hasPinnedAnnotations || pinnedAnnotationCount > 0
     readonly property int batchStep: Number(info.batchStep || 0)
     readonly property int batchTotal: Number(info.batchTotal || 0)
     readonly property string batchLabel: String(info.batchLabel || "").trim()
@@ -690,6 +692,34 @@ Item {
                     onClicked: {
                         dock.requestFocus()
                         dock.seedPrompt("Guide me through ")
+                    }
+                }
+
+                Rectangle {
+                    objectName: "dockPinnedAnnotationsPill"
+                    visible: dock.hasPinnedAnnotations && dock.hasAnnotations && !dock.working && !dock.guiding
+                    implicitHeight: 28
+                    implicitWidth: dockPinnedRow.implicitWidth + 16
+                    radius: 14
+                    color: "#FFF4DC"
+                    border.width: 1
+                    border.color: "#E7BC6F"
+                    Row {
+                        id: dockPinnedRow
+                        anchors.centerIn: parent
+                        spacing: 5
+                        Rectangle {
+                            width: 6; height: 6; radius: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#B45309"
+                        }
+                        Text {
+                            text: dock.pinnedAnnotationCount > 1 ? ("Pinned · " + dock.pinnedAnnotationCount) : "Pinned"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: "#8A4F04"
+                        }
                     }
                 }
 

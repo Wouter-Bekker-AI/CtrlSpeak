@@ -139,31 +139,44 @@ _USAGE_PCT_RE = re.compile(r"(\d{1,3})\s*%")
 _USAGE_ISO_RE = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))")
 
 
+_NON_GEMINI_FAMILIES = ("claude", "anthropic", "openai", "gpt-", "codex")
+
+
 def parse_usage_output(text: str) -> dict:
-    """Parse read-only `agy usage` output into remaining % and reset timestamp."""
-    pct = -1
-    reset_iso = ""
+    """Parse read-only `agy usage` output across all Gemini buckets, picking the tighter limit."""
+    gemini_rows: list[tuple[int, str]] = []
+    fallback_rows: list[tuple[int, str]] = []
+    in_gemini_section = False
     for line in (text or "").splitlines():
         clean = line.strip()
         if not clean:
             continue
         low = clean.casefold()
-        if "gemini" in low or "five hour" in low or "remaining" in low or "%" in clean:
+        if "gemini" in low:
+            in_gemini_section = True
+        elif any(tok in low for tok in _NON_GEMINI_FAMILIES):
+            in_gemini_section = False
+        if "gemini" in low or in_gemini_section or "five hour" in low or "weekly" in low or "remaining" in low or "%" in clean:
             m_pct = _USAGE_PCT_RE.search(clean)
             if m_pct:
                 val = int(m_pct.group(1))
                 if 0 <= val <= 100:
-                    pct = val
                     m_iso = _USAGE_ISO_RE.search(clean)
-                    if m_iso:
-                        reset_iso = m_iso.group(1)
-                    if "gemini" in low:
-                        break
+                    iso = m_iso.group(1) if m_iso else ""
+                    if "gemini" in low or in_gemini_section:
+                        gemini_rows.append((val, iso))
+                    else:
+                        fallback_rows.append((val, iso))
+    pool = gemini_rows or fallback_rows
+    if not pool:
+        return {"ok": False, "remainingPct": -1, "resetIso": "", "summary": ""}
+    # Pick the tighter (minimum) remaining percentage; break ties by earliest non-empty reset ISO.
+    pct, reset_iso = min(pool, key=lambda item: (item[0], 0 if item[1] else 1, item[1]))
     return {
-        "ok": pct >= 0,
+        "ok": True,
         "remainingPct": pct,
         "resetIso": reset_iso,
-        "summary": f"{pct}% remaining" if pct >= 0 else "",
+        "summary": f"{pct}% remaining",
     }
 
 
@@ -223,6 +236,28 @@ def _extract_json_response(text: object):
                 return parsed
         except ValueError:
             continue
+    # Fallback: extract a fenced or embedded multiline JSON object cleanly.
+    fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.I | re.S)
+    for block in reversed(fenced):
+        try:
+            parsed = json.loads(block)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            continue
+    decoder = json.JSONDecoder()
+    pos = len(cleaned)
+    while True:
+        idx = cleaned.rfind("{", 0, pos)
+        if idx < 0:
+            break
+        try:
+            parsed, _end = decoder.raw_decode(cleaned, idx)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+        pos = idx
     raise ValueError("no JSON object in response")
 
 

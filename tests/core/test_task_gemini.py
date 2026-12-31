@@ -153,3 +153,129 @@ def test_antigravity_structured_accepts_selected_model_and_parses_usage_output()
         command_planner._structured(
             agy161_tool_call, "ctrlspeak-desktop", expected_model="gemini-helium-medium", allow_catalog_tools=True
         )
+
+
+def test_antigravity_usage_dual_bucket_picks_tighter_gemini_limit_ignoring_other_families():
+    # Live agy usage emits both Weekly and Five Hour Gemini buckets; 5-hour hitting 0% MUST win!
+    dual_zero = (
+        "Model Group\tLimit\tRemaining\tReset\n"
+        "Claude Models\tFive Hour Limit Remaining\t5%\t2026-12-31T01:00:00Z\n"
+        "Gemini 3 Pro (High/Low)\tWeekly Limit Remaining\t39%\t2026-12-31T11:05:34Z\n"
+        "Gemini 3 Pro (High/Low)\tFive Hour Limit Remaining\t0%\t2026-12-31T03:20:54Z\n"
+    )
+    parsed = command_planner.parse_usage_output(dual_zero)
+    assert parsed["ok"] is True
+    assert parsed["remainingPct"] == 0
+    assert parsed["resetIso"] == "2026-12-31T03:20:54Z"
+
+    # Indented continuation line under Gemini still associates with Gemini, and tighter weekly wins when lower
+    indented = (
+        "Gemini 3 Pro\tWeekly Limit Remaining\t12%\t2026-12-31T11:05:34Z\n"
+        "\tFive Hour Limit Remaining\t44%\t2026-12-31T03:20:54Z\n"
+    )
+    parsed2 = command_planner.parse_usage_output(indented)
+    assert parsed2["ok"] is True
+    assert parsed2["remainingPct"] == 12
+    assert parsed2["resetIso"] == "2026-12-31T11:05:34Z"
+
+
+def test_gemini_keep_alive_pool_pace_thinking_auto_drop_and_zero_token_test_connection(monkeypatch):
+    monkeypatch.setattr(task_gemini, "_UNSUPPORTED_THINKING_MODELS", set())
+
+    # 1. Schema exposes Skydive v0.16.1 circle/step/erase/stepNumber/spotlight/pin
+    item_props = task_gemini.GEMINI_ANNOTATION_ITEM_SCHEMA["properties"]
+    assert {"box", "arrow", "callout", "circle", "step", "erase", "clear"} <= set(item_props["kind"]["enum"])
+    assert {"stepNumber", "spotlight", "pin"} <= set(item_props)
+
+    # 2. Pace-aware thinkingConfig + HTTP 400 cached auto-drop
+    payloads = []
+
+    def thinking_poster(key, model, body, *, route_id="gemini_free"):
+        parsed = json.loads(body.decode("utf-8"))
+        payloads.append(parsed)
+        if "thinkingConfig" in parsed["generationConfig"] and model == "gemini-2.5-flash-lite":
+            raise task_gemini._RejectedGeminiOptionError(
+                400, "Unknown name 'thinkingConfig' at generation_config", b"{}", {}
+            )
+        return {
+            "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 10, "totalTokenCount": 60},
+            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps({
+                "action": 'reply "ok"', "steps": [], "expect": "ok", "review": False, "annotations": []
+            })}]}}],
+        }
+
+    frame = Image.new("RGB", (200, 120), "white")
+    task_gemini.next_action("AIza-k", "gemini-2.5-flash", "{}", frame, lambda: True, pace="quick", poster=thinking_poster)
+    assert payloads[-1]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    task_gemini.next_action("AIza-k", "gemini-2.5-flash", "{}", frame, lambda: True, pace="balanced", poster=thinking_poster)
+    assert payloads[-1]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 512}
+    task_gemini.next_action("AIza-k", "gemini-2.5-flash", "{}", frame, lambda: True, pace="precise", poster=thinking_poster)
+    assert "thinkingConfig" not in payloads[-1]["generationConfig"]
+
+    # Auto-drop on HTTP 400 + cached on subsequent turn
+    payloads.clear()
+    task_gemini.next_action("AIza-k", "gemini-2.5-flash-lite", "{}", None, lambda: True, pace="quick", poster=thinking_poster)
+    assert len(payloads) == 2
+    assert "thinkingConfig" in payloads[0]["generationConfig"]
+    assert "thinkingConfig" not in payloads[1]["generationConfig"]
+    payloads.clear()
+    task_gemini.next_action("AIza-k", "gemini-2.5-flash-lite", "{}", None, lambda: True, pace="quick", poster=thinking_poster)
+    assert len(payloads) == 1 and "thinkingConfig" not in payloads[0]["generationConfig"]
+
+    # 3. _GeminiKeepAlivePool reuses one HTTPSConnection across sequential calls
+    created = []
+
+    class FakeReply:
+        def __init__(self, status=200, data=b'{"name":"models/gemini-2.5-flash"}', will_close=False):
+            self.status = status
+            self._data = data
+            self.will_close = will_close
+
+        def getheaders(self):
+            return [("Content-Type", "application/json")]
+
+        def read(self, _n):
+            return self._data
+
+    class FakeConn:
+        def __init__(self, host, timeout=35.0, context=None):
+            self.host = host
+            self.timeout = timeout
+            self.requests = []
+            self.closed = False
+            created.append(self)
+
+        def request(self, method, path, body=None, headers=None):
+            self.requests.append((method, path, dict(headers or {})))
+
+        def getresponse(self):
+            return FakeReply()
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(task_gemini.http.client, "HTTPSConnection", FakeConn)
+    pool = task_gemini._GeminiKeepAlivePool()
+    st1, _, _ = pool.get("AIza-secret", "/v1beta/models/gemini-2.5-flash")
+    st2, _, _ = pool.get("AIza-secret", "/v1beta/models/gemini-2.5-flash")
+    assert st1 == 200 and st2 == 200
+    assert len(created) == 1 and len(created[0].requests) == 2
+    assert created[0].requests[0][2]["x-goog-api-key"] == "AIza-secret"
+    assert "AIza-secret" not in created[0].requests[0][1]
+    pool.close()
+
+    # 4. Zero-token test_connection() calls GET /v1beta/models/<model> and surfaces 401/404 cleanly
+    ok, label, ms = task_gemini.test_connection(
+        "AIza-valid",
+        "gemini-2.5-flash",
+        route_id="gemini_free",
+        getter=lambda key, path, timeout=10.0: (200, b'{"name":"models/gemini-2.5-flash"}', {}) if path == "/v1beta/models/gemini-2.5-flash" else (404, b"{}", {}),
+    )
+    assert ok is True and label.startswith("Verified · ") and ms >= 1
+
+    with pytest.raises(ProviderError) as exc_401:
+        task_gemini.test_connection(
+            "AIza-bad", "gemini-2.5-flash", route_id="gemini_free",
+            getter=lambda *a, **kw: (401, b'{"error":{"message":"API key not valid."}}', {}),
+        )
+    assert exc_401.value.kind == "auth_failed"

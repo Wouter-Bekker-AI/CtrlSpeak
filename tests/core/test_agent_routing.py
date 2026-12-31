@@ -122,3 +122,19 @@ def test_pinned_mode_never_fails_over_and_vision_filter_skips_antigravity():
     avail["openai_sub"] = False
     assert routing.select_initial_route(cfg, avail, health, require_vision=False) == "antigravity_sub"
     assert routing.select_initial_route(cfg, avail, health, require_vision=True) == "gemini_free"
+
+
+def test_openai_sub_excludes_unsupported_gpt54_models_while_openai_paid_keeps_them():
+    codex_models = routing.supported_model_ids("openai_sub")
+    paid_models = routing.supported_model_ids("openai_paid")
+    assert codex_models == ("gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra")
+    assert "gpt-5.4" not in codex_models and "gpt-5.4-mini" not in codex_models
+    assert "gpt-5.4" in paid_models and "gpt-5.4-mini" in paid_models
+
+    # Legacy settings saved with gpt-5.4 on openai_sub normalize cleanly back to default
+    stale = routing.default_agent_routing()
+    stale["routes"]["openai_sub"]["model"] = "gpt-5.4"
+    assert routing.is_valid_agent_routing_setting(stale) is False
+    migrated = routing.normalize_agent_routing(stale)
+    assert migrated["routes"]["openai_sub"]["model"] == "gpt-6.1-terra"
+    assert routing.is_valid_agent_routing_setting(migrated) is True

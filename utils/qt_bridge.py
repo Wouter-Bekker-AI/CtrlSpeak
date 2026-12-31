@@ -219,7 +219,7 @@ class AuroraBridge(QObject):
                 self.refreshMicrophones()
                 self.refreshSystem()
                 if self._state["commandsSupported"] and hasattr(self.system, "commands"):
-                    self.refreshAgentRoutes()
+                    self.refreshAgentRoutesIfStale()
 
     @Property("QVariantMap", notify=stateChanged)
     def state(self):
@@ -270,10 +270,17 @@ class AuroraBridge(QObject):
                     paid=bool(meta["paid"]),
                     paid_opt_in=bool(rcfg["paid_opt_in"]),
                     has_credential=False,
+                    auth_kind=str(meta["authKind"]),
+                    probing=False,
+                    cli_installed=True,
                 ),
                 "cooldownRemainingS": 0,
                 "lastError": "",
                 "eligible": False,
+                "testing": False,
+                "lastTestOk": False,
+                "lastTestLabel": "",
+                "lastTestMs": 0,
                 "promoCreditUsd": float(rcfg["promo_credit_usd"]),
                 "promoExpiry": str(rcfg["promo_expiry"]),
                 "promoRemainingUsd": 0.0,
@@ -292,6 +299,7 @@ class AuroraBridge(QObject):
             "activeRouteLabel": "No engine ready",
             "activeModel": "",
             "activeModelLabel": "",
+            "probingCli": False,
             "fallbackNotice": "",
             "lastFailoverReason": "",
             "sttHasOpenAIKey": False,
@@ -1047,23 +1055,83 @@ class AuroraBridge(QObject):
             self._publish(commandError=str(error))
             return False
 
-    @Slot()
-    def refreshAgentRoutes(self):
+    def _start_cli_probe(self, *, force: bool, min_interval_s: float = 60.0) -> bool:
         if self._offline:
-            return
+            return False
         commands = getattr(self.system, "commands", None)
-        if commands is None or not hasattr(commands, "refresh_route_probes"):
-            return
+        if commands is None:
+            return False
+
+        def _done():
+            if not self._closed:
+                self._agentProbed.emit()
+
+        if hasattr(commands, "probe_cli_routes_async"):
+            started = bool(
+                commands.probe_cli_routes_async(
+                    force=force,
+                    min_interval_s=min_interval_s,
+                    on_done=_done,
+                )
+            )
+            if started:
+                self._publish(agentRouting=self._agent_routing_state())
+            return started
+
+        if not hasattr(commands, "refresh_route_probes"):
+            return False
 
         def _probe():
             try:
                 commands.refresh_route_probes()
             except Exception:
                 pass
+            _done()
+
+        threading.Thread(target=_probe, daemon=True, name="CtrlSpeakAgentProbe").start()
+        return True
+
+    @Slot()
+    def refreshAgentRoutes(self):
+        self._start_cli_probe(force=True, min_interval_s=0.0)
+
+    @Slot()
+    def refreshAgentRoutesIfStale(self):
+        self._start_cli_probe(force=False, min_interval_s=60.0)
+
+    @Slot(str, result=bool)
+    def testAgentRoute(self, routeId):
+        if self._offline:
+            return False
+        rid = str(routeId or "").strip().lower()
+        if rid not in agent_routing.ROUTE_META:
+            self._publish(commandError="Unknown desktop agent route.")
+            return False
+        commands = getattr(self.system, "commands", None)
+        if commands is None or not hasattr(commands, "test_agent_route"):
+            return False
+        rcfg = (getattr(commands, "agent_routing", None) or {}).get("routes", {}).get(rid) or {}
+        if agent_routing.is_paid_route(rid) and not rcfg.get("paid_opt_in"):
+            msg = "Enable Paid Opt-In before testing."
+            if hasattr(commands, "set_route_test_result"):
+                commands.set_route_test_result(rid, False, msg, 0)
+            self._publish(agentRouting=self._agent_routing_state(), commandError=msg)
+            return False
+        if hasattr(commands, "begin_route_test") and not commands.begin_route_test(rid):
+            return False
+        self._publish(agentRouting=self._agent_routing_state(), commandError="")
+
+        def _worker():
+            try:
+                commands.test_agent_route(rid)
+            except Exception:
+                if hasattr(commands, "set_route_test_result"):
+                    commands.set_route_test_result(rid, False, "Route test failed.", 0)
             if not self._closed:
                 self._agentProbed.emit()
 
-        threading.Thread(target=_probe, daemon=True, name="CtrlSpeakAgentProbe").start()
+        threading.Thread(target=_worker, daemon=True, name="CtrlSpeakRouteTest").start()
+        return True
 
     @Slot()
     def dismissAgentFallbackNotice(self):

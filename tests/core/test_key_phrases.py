@@ -388,3 +388,71 @@ def test_recheck_after_physical_modifiers_release_prevents_late_dispatch(target)
         send_input_fn=lambda *_: pytest.fail("sent to a new window"),
         scan_and_flags_fn=lambda vk: (vk, 0))
     assert not result.ok and "Focus" in result.reason
+
+
+def test_v0161_prompt_macro_validation_dry_run_and_safe_dispatch(monkeypatch):
+    # 1. Validation, canonical normalization, and display label truncation
+    ok = kp.validate_target("prompt:  Maximize   the video that is playing  ")
+    assert ok.valid is True
+    assert ok.target_type == "prompt"
+    assert ok.canonical == "prompt:Maximize the video that is playing"
+    assert ok.label == "Ask: Maximize the video that is playing"
+    assert kp.normalize_target("PROMPT: Explain this screen") == "prompt:Explain this screen"
+
+    long_text = "A" * 60
+    long_ok = kp.validate_target("prompt:" + long_text)
+    assert long_ok.valid is True and long_ok.label.startswith("Ask: ") and long_ok.label.endswith("…")
+
+    assert kp.validate_target("prompt:   ").valid is False
+    assert kp.validate_target("prompt:" + ("x" * 301)).valid is False
+    assert kp.validate_target("prompt:hello\x00world").valid is False
+
+    # 2. Persisted setting schema & UI dict serialization
+    entry = kp.normalize_key_phrase_entry({
+        "phrase": "Big screen",
+        "target": "prompt:Maximize the video that is playing",
+        "aliases": ["full video"],
+        "enabled": True,
+    })
+    assert kp.is_valid_key_phrases_setting([entry]) is True
+    ui = kp.entry_to_ui_dict(entry)
+    assert ui["targetType"] == "prompt"
+    assert ui["target"] == "prompt:Maximize the video that is playing"
+    assert ui["targetLabel"].startswith("Ask: ")
+
+    # 3. Live Dry-Run Tester matches with ZERO side effects
+    hit = kp.explain_match("big screen", [entry], match_mode="balanced")
+    assert hit.matched is True and hit.target_type == "prompt"
+    assert "Ask: Maximize" in hit.summary
+
+    # 4. inject_target routes prompt: strictly through action_handler (never OS keys!)
+    dispatched = []
+    res = kp.inject_target(
+        entry["target"],
+        action_handler=lambda canonical: dispatched.append(canonical) or True,
+        send_input_fn=lambda *_: pytest.fail("prompt target must never send OS keys"),
+    )
+    assert res.ok is True and res.reason == "prompt_dispatched" and res.target_type == "prompt"
+    assert dispatched == ["prompt:Maximize the video that is playing"]
+
+    # 5. system._handle_key_phrase_internal_action guards busy/disabled and dispatches cleanly
+    from types import SimpleNamespace
+    from utils import system
+
+    enqueued = []
+    monkeypatch.setattr(system, "client_enabled", True)
+    monkeypatch.setattr(system, "enqueue_management_task", lambda fn, *a: enqueued.append((fn, a)))
+    fake_cmds = SimpleNamespace(busy=lambda: False)
+    monkeypatch.setattr(system, "commands", fake_cmds)
+    from utils import gui as gui_mod
+    monkeypatch.setattr(gui_mod, "_handle_key_phrase_action", lambda aid: True, raising=False)
+
+    assert system._handle_key_phrase_internal_action("prompt:Summarize this page") is True
+    assert len(enqueued) == 1 and enqueued[0][1] == ("prompt:Summarize this page",)
+
+    # Refuses cleanly while commands is busy or client disabled
+    monkeypatch.setattr(system, "commands", SimpleNamespace(busy=lambda: True))
+    assert system._handle_key_phrase_internal_action("prompt:Summarize this page") is False
+    monkeypatch.setattr(system, "commands", fake_cmds)
+    monkeypatch.setattr(system, "client_enabled", False)
+    assert system._handle_key_phrase_internal_action("prompt:Summarize this page") is False

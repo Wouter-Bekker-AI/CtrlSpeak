@@ -23,6 +23,8 @@ SUPPORTED_SENSITIVITIES = ("snappy", "balanced", "strict_noisy")
 
 MAX_KEY_PHRASES = 100
 MAX_PHRASE_LENGTH = 80
+MAX_PROMPT_LENGTH = 300
+PROMPT_PREFIX = "prompt:"
 MAX_ALIASES_PER_ENTRY = 12
 DEFAULT_SCROLL_TICKS = 5
 WHEEL_DELTA = 120
@@ -339,7 +341,7 @@ class TargetValidation:
     valid: bool
     canonical: str = ""
     label: str = ""
-    target_type: str = ""  # "hotkey" | "action" | ""
+    target_type: str = ""  # "hotkey" | "action" | "prompt" | ""
     vks: tuple[int, ...] = ()
     pyautogui_keys: tuple[str, ...] = ()
     warning: str = ""
@@ -357,10 +359,10 @@ class TargetValidation:
 
 
 def validate_target(raw: object) -> TargetValidation:
-    """Validate either a built-in `action:*` target or a canonical OS hotkey combo."""
+    """Validate an `action:*` target, a `prompt:*` Assistant macro, or an OS hotkey combo."""
     text = str(raw or "").strip()
     if not text:
-        return TargetValidation(False, error="Choose an OS hotkey combo or a CtrlSpeak action.")
+        return TargetValidation(False, error="Choose an OS hotkey combo, CtrlSpeak action, or Assistant prompt.")
 
     lowered = text.casefold()
     if lowered.startswith("action:"):
@@ -372,6 +374,22 @@ def validate_target(raw: object) -> TargetValidation:
                 target_type="action",
             )
         return TargetValidation(False, error=f"Unsupported CtrlSpeak action: {text}")
+
+    if lowered.startswith(PROMPT_PREFIX):
+        body = " ".join(text[len(PROMPT_PREFIX):].strip().split())
+        if not body:
+            return TargetValidation(False, error="Enter an Assistant instruction (1 to 300 characters).")
+        if len(body) > MAX_PROMPT_LENGTH:
+            return TargetValidation(False, error=f"Assistant prompt must be at most {MAX_PROMPT_LENGTH} characters.")
+        if not body.isprintable():
+            return TargetValidation(False, error="Assistant prompt must contain printable characters only.")
+        short = (body[:44].rstrip() + "…") if len(body) > 45 else body
+        return TargetValidation(
+            True,
+            canonical=f"{PROMPT_PREFIX}{body}",
+            label=f"Ask: {short}",
+            target_type="prompt",
+        )
 
     # Support combos like "ctrl++" by preserving a trailing '+' as the '='/'+' key
     # while normally splitting on '+'.
@@ -422,6 +440,14 @@ def validate_target(raw: object) -> TargetValidation:
         pyautogui_keys=py_keys,
         warning=_WARN_HOTKEYS.get(canonical, ""),
     )
+
+
+def normalize_target(target: object) -> str:
+    """Validate and return the canonical target string, raising ValueError on failure."""
+    parsed = validate_target(target)
+    if not parsed.valid:
+        raise ValueError(parsed.error)
+    return parsed.canonical
 
 
 def format_target_label(target: str) -> str:
@@ -1200,6 +1226,12 @@ def inject_target(
     plat = platform or sys.platform
     if valid is not None and not valid():
         return InjectionResult(False, "Focus or listener changed", parsed.canonical, parsed.target_type)
+
+    if parsed.target_type == "prompt":
+        if action_handler is None:
+            return InjectionResult(False, "no_action_handler", parsed.canonical, "prompt")
+        ok = bool(action_handler(parsed.canonical))
+        return InjectionResult(ok, "prompt_dispatched" if ok else "prompt_failed", parsed.canonical, "prompt")
 
     if parsed.target_type == "action":
         if parsed.canonical in SCROLL_ACTIONS:

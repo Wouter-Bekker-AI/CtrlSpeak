@@ -46,6 +46,7 @@ _MONITOR_INSPECT = re.compile(
 _REPLY_LINE = re.compile(r'^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?reply\s*:?\s*(".*")`?\s*$', re.I)
 _FAST_LOCAL_APPS = frozenset({"notepad", "calculator", "file explorer", "settings", "paint"})
 _ORIG_NEXT_TURN = task_model.next_turn
+_ORIG_NEXT_TURN_FOR_ROUTE = task_model.next_turn_for_route
 
 _FAILOVER_REASON_LABELS = {
     "rate_limited": "Rate limited",
@@ -202,7 +203,7 @@ def parse_action(answer, view):
             raise Unavailable("Note text is missing or too long (max 400 characters).")
         cmd.args["text"] = note_text
     if cmd.verb in ("move", "click", "double", "drag", "inspect", "type",
-                    "box", "highlight", "arrow", "label", "card", "text", "step") and not image_size[0]:
+                    "box", "highlight", "circle", "ellipse", "arrow", "label", "card", "text", "step") and not image_size[0]:
         raise Unavailable("A visual point needs a current image.")
     return cmd
 
@@ -272,6 +273,9 @@ class Runner:
         self.c, self.job, self.goal = commands, job, goal
         # Lock the pointer pacing and overview size for this request.
         self.pace = desk.task_pace(commands)
+        self.pace_name = {1600: "quick", 2048: "balanced", 2560: "precise"}.get(
+            getattr(self.pace, "overview_edge", 2048), "balanced"
+        )
         self.guide = getattr(job, "guide", None)
         self.ask_only = getattr(job, "ask_only", False)
         self.approved = threading.Event()
@@ -449,6 +453,10 @@ class Runner:
                     if use_legacy_hook:
                         answer = task_model.next_turn(self.c, self.goal, history, view, self.valid, **options)
                         usage = {"input_tokens": 0, "output_tokens": 0}
+                    elif task_model.next_turn_for_route is _ORIG_NEXT_TURN_FOR_ROUTE:
+                        answer, usage = task_model.next_turn_for_route(
+                            self.c, rid, model, self.goal, history, view, self.valid, pace=self.pace_name, **options
+                        )
                     else:
                         answer, usage = task_model.next_turn_for_route(
                             self.c, rid, model, self.goal, history, view, self.valid, **options
@@ -1205,6 +1213,8 @@ class Runner:
                 raise Unavailable("The guide was interrupted. No input sent.")
             guide.add(hint, self.c.clock(), refresh=self.job.refresh_hint)
         if marks:
+            if marks[0].get("kind") == "step":
+                marks[0]["stepNumber"] = max(1, min(9, guide.cursor + 1))
             marks[0]["text"] = f"{guide.cursor + 1}  ·  " + marks[0]["text"]
             self._apply_annotations(current, marks)
         with self.c.lock:
@@ -1221,7 +1231,13 @@ class Runner:
             if not self.valid():
                 raise Unavailable("Enable autonomous tasks first.")
             if hasattr(self.c, "clear_annotations"):
-                self.c.clear_annotations()
+                if self.guide or self.ask_only:
+                    self.c.clear_annotations()
+                else:
+                    try:
+                        self.c.clear_annotations(keep_pinned=True)
+                    except TypeError:
+                        self.c.clear_annotations()
             if hasattr(self.c, "set_batch_progress"):
                 self.c.set_batch_progress(0, 0, "")
             if hasattr(self.c, "set_elevated_notice"):

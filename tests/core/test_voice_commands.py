@@ -1159,3 +1159,96 @@ def test_annotation_wrong_owner_late_poll_and_physical_input(rig, monkeypatch):
     assert c.annotations == [replacement]
     c.marks_after_input()
     assert not c.annotations
+
+
+def test_v0161_pinned_annotations_bypass_ttl_and_expose_snapshot_counts(rig):
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+    pinned = {"id": "p1", "kind": "circle", "screen": 1, "rect": [10, 10, 40, 40], "pin": True, "spotlight": True}
+    temp = {"id": "t1", "kind": "box", "screen": 1, "rect": [80, 10, 40, 40], "pin": False}
+    assert c.set_annotations([pinned, temp], ttl=45.0) is True
+    snap = c.snapshot()
+    assert snap["pinnedAnnotationCount"] == 1 and snap["hasPinnedAnnotations"] is True
+
+    # Advancing past 45s TTL expires ONLY non-pinned mark; pinned mark stays alive!
+    rig.now += 50.0
+    c.poll()
+    assert [m["id"] for m in c.annotations] == ["p1"]
+    assert c.snapshot()["pinnedAnnotationCount"] == 1
+
+    # clear_annotations(keep_pinned=True) preserves pinned mark; explicit clear_annotations() / cancel() removes ALL
+    c.clear_annotations(keep_pinned=True)
+    assert [m["id"] for m in c.annotations] == ["p1"]
+    c.clear_annotations()
+    assert c.annotations == []
+    assert c.snapshot()["pinnedAnnotationCount"] == 0 and c.snapshot()["hasPinnedAnnotations"] is False
+
+
+def test_v0161_throttled_cli_probe_badges_and_zero_token_test_agent_route(rig, monkeypatch, tmp_path):
+    from utils import command_planner, route_health, task_codex, task_gemini, task_openai
+
+    c = rig.cmd
+    c.route_health = route_health.RouteHealthTracker(
+        ledger=route_health.SpendLedger(tmp_path / "vc-spend.sqlite3"),
+        clock=lambda: rig.now,
+    )
+    monkeypatch.setattr(voice.credential_store, "has_agent_api_key", lambda rid: False)
+    monkeypatch.setattr(voice.credential_store, "load_openai_api_key", lambda: None)
+    monkeypatch.setattr(voice.credential_store, "load_decision", lambda: None)
+
+    # 1. Unconfigured gemini_free shows "Key needed" (NOT "Not signed in"!)
+    snap0 = c.agent_routing_snapshot(force_keys=True)
+    by0 = {r["id"]: r for r in snap0["routes"]}
+    assert by0["gemini_free"]["statusLabel"] == "Key needed"
+    assert by0["gemini_paid"]["statusLabel"] == "Opt-in required"
+    assert snap0["probingCli"] is False
+
+    # 2. Throttled async probe runs once, skips within 60s when force=False, runs when force=True
+    probe_calls = []
+    done_ev = threading.Event()
+    monkeypatch.setattr(task_codex, "executable", lambda: "")
+    monkeypatch.setattr(command_planner, "executable", lambda: "agy.exe")
+    monkeypatch.setattr(command_planner, "login_status", lambda b: (False, "Not signed in to Antigravity CLI."))
+
+    def spy_refresh():
+        probe_calls.append(rig.now)
+        voice.Commands.refresh_route_probes(c)
+
+    monkeypatch.setattr(c, "refresh_route_probes", spy_refresh)
+    assert c.probe_cli_routes_async(force=False, min_interval_s=60.0, on_done=done_ev.set) is True
+    assert done_ev.wait(4)
+    assert len(probe_calls) == 1
+    assert c.probe_cli_routes_async(force=False, min_interval_s=60.0) is False  # Throttled!
+    snap1 = c.agent_routing_snapshot()
+    by1 = {r["id"]: r for r in snap1["routes"]}
+    assert by1["openai_sub"]["statusLabel"] == "CLI not installed"
+    assert by1["antigravity_sub"]["statusLabel"] == "Not signed in"
+
+    done_ev2 = threading.Event()
+    assert c.probe_cli_routes_async(force=True, on_done=done_ev2.set) is True
+    assert done_ev2.wait(4)
+    assert len(probe_calls) == 2
+
+    # 3. Zero-token test_agent_route enforces Paid Opt-In billing lock locally (ZERO network call!)
+    monkeypatch.setattr(task_openai, "test_connection", lambda *a, **kw: pytest.fail("must not call network"))
+    res_locked = c.test_agent_route("openai_paid")
+    assert res_locked["lastTestOk"] is False
+    assert "Paid Opt-In" in res_locked["lastTestLabel"]
+
+    # 4. Zero-token test_agent_route succeeds on opted-in/free routes & clears stale auth_failed
+    c.agent_keys = {"gemini_free": "AIza-test-free"}
+    c.route_health.record_error("gemini_free", route_health.ProviderError("gemini_free", "auth_failed", "Bad key"))
+    monkeypatch.setattr(task_gemini, "test_connection", lambda key, model, route_id="gemini_free": (True, "Verified · 120 ms", 120))
+    res_gem = c.test_agent_route("gemini_free")
+    assert res_gem["lastTestOk"] is True and "Verified" in res_gem["lastTestLabel"] and res_gem["lastTestMs"] == 120
+    snap2 = c.agent_routing_snapshot()
+    gem_row = next(r for r in snap2["routes"] if r["id"] == "gemini_free")
+    assert gem_row["status"] == "ready" and gem_row["lastTestOk"] is True and gem_row["lastTestMs"] == 120
+
+    # 5. Antigravity test_agent_route surfaces dual-bucket 0% quota accurately
+    monkeypatch.setattr(command_planner, "login_status", lambda b: (True, "Signed in"))
+    monkeypatch.setattr(command_planner, "usage_status", lambda b: {"ok": True, "remainingPct": 0, "resetIso": "2026-12-31T03:20:54Z", "summary": "0% remaining"})
+    res_agy = c.test_agent_route("antigravity_sub")
+    assert res_agy["lastTestOk"] is False and "0%" in res_agy["lastTestLabel"]
+    agy_row = next(r for r in c.agent_routing_snapshot()["routes"] if r["id"] == "antigravity_sub")
+    assert agy_row["status"] == "quota_exhausted" and agy_row["quotaRemainingPct"] == 0

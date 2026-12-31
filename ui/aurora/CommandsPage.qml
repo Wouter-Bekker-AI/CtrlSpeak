@@ -13,6 +13,8 @@ ScrollView {
     readonly property var s: backend ? backend.state : ({})
     readonly property var c: s.commands || ({})
     readonly property var routing: (s && s.agentRouting && typeof s.agentRouting === "object") ? s.agentRouting : ({})
+    readonly property bool hasAgentRouting: !!(routing.routes && routing.routes.length > 0)
+    readonly property string routingModeLabel: String(routing.mode || "auto") === "pinned" ? "Pinned route" : "Auto (Ranked)"
     readonly property string activeRouteId: String(c.agentRouteId || routing.activeRoute || "")
     readonly property string activeRouteSummary: {
         if (!activeRouteId) return ""
@@ -598,6 +600,52 @@ ScrollView {
 
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#DFE6F8" }
                 RowLayout {
+                    objectName: "agentRoutingOverviewRow"
+                    visible: page.hasAgentRouting
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Label { text: "Routing"; Layout.preferredWidth: 65; color: Theme.text; font.pixelSize: 12; font.weight: Font.DemiBold }
+                    Rectangle {
+                        objectName: "commandsActiveRoutingPill"
+                        Layout.fillWidth: true
+                        implicitHeight: 34
+                        radius: 10
+                        color: page.activeRouteId ? "#EAF5F0" : "#F0F3FA"
+                        border.width: 1
+                        border.color: page.activeRouteId ? "#B3E2CE" : "#D3DCF2"
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 7
+                            Rectangle {
+                                width: 8; height: 8; radius: 4
+                                color: page.activeRouteId ? Theme.success : Theme.warning
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                color: page.activeRouteId ? "#0B644D" : Theme.muted
+                                text: page.activeRouteSummary
+                                      ? (page.routingModeLabel + "  ·  " + page.activeRouteSummary)
+                                      : (page.routingModeLabel + "  ·  No route ready")
+                            }
+                        }
+                    }
+                    GlassButton {
+                        objectName: "configureAiProvidersButton"
+                        text: "Configure AI Providers →"
+                        implicitHeight: 34
+                        leftPadding: 12; rightPadding: 12
+                        onClicked: page.section = 2
+                    }
+                }
+                RowLayout {
+                    visible: !page.hasAgentRouting
                     Layout.fillWidth: true
                     spacing: 7
                     Label { text: "Engine"; Layout.preferredWidth: 65; color: Theme.text; font.pixelSize: 12; font.weight: Font.DemiBold }
@@ -619,7 +667,7 @@ ScrollView {
                         implicitHeight: 36
                         model: page.taskModels
                         enabled: page.s.commandsSupported === true && !page.c.busy && page.selectedProvider === "openai"
-                        visible: page.selectedProvider === "openai"
+                        visible: !page.hasAgentRouting && page.selectedProvider === "openai"
                         currentIndex: Math.max(0, page.taskModels.indexOf(page.selectedModel))
                         onActivated: page.backend.setTaskModel(page.taskModels[currentIndex])
                     }
@@ -627,7 +675,10 @@ ScrollView {
                         visible: !modelSelector.visible
                         Layout.fillWidth: true; Layout.preferredWidth: 150
                         elide: Text.ElideRight
-                        text: page.selectedProvider === "helium" ? "Helium via Antigravity" : "Gemini 3.5 Flash-Lite"
+                        textFormat: Text.PlainText
+                        text: page.hasAgentRouting
+                              ? (page.activeRouteSummary || "Managed per route under AI Providers")
+                              : (page.selectedProvider === "helium" ? "Helium via Antigravity" : "Gemini 3.5 Flash-Lite")
                         font.pixelSize: 12; color: Theme.muted
                     }
                     Image {
