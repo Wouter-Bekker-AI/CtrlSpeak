@@ -1255,6 +1255,8 @@ def test_v0161_throttled_cli_probe_badges_and_zero_token_test_agent_route(rig, m
     assert res_agy["lastTestOk"] is False and "0%" in res_agy["lastTestLabel"]
     agy_row = next(r for r in c.agent_routing_snapshot()["routes"] if r["id"] == "antigravity_sub")
     assert agy_row["status"] == "quota_exhausted" and agy_row["quotaRemainingPct"] == 0
+    # Passive probes/tests must never resurrect legacy `planner` / `helium` after user forgot Helium
+    assert c.planner == "" and c.snapshot()["helium"] is False
 
 
 def test_v0162_pinned_marks_survive_anchor_recheck_and_recent_runs_ring_buffer(rig, monkeypatch):

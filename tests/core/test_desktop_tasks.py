@@ -3276,8 +3276,8 @@ def test_v0162_live_bench_fixes_non_vision_type_batch_scroll_36_and_steps_trunca
         monkeypatch.setattr(wi, "_send_input", lambda n, p, s: sent_wheels.append(n) or n)
         res_36 = win.scroll(TARGET, "scroll down", lambda: True, lambda pt: None, point=(500, 400), ticks=36, verify=False)
         assert "Scroll" in res_36 and len(sent_wheels) >= 1
-    with pytest.raises(Unavailable):
-        win.scroll(TARGET, "scroll down", lambda: True, lambda pt: None, point=(500, 400), ticks=37, verify=False)
+        with pytest.raises(Unavailable):
+            win.scroll(TARGET, "scroll down", lambda: True, lambda pt: None, point=(500, 400), ticks=37, verify=False)
 
     # 3. task_model._validate_answer() safely truncates 6-12 valid printable steps to [:5] instead of crashing
     long_ans = {

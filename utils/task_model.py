@@ -224,7 +224,7 @@ def next_turn_for_route(
         else:
             answer, usage = task_codex.next_action(binary, model, context, view.image, valid)
     elif route_id in ("antigravity_sub", "helium"):
-        binary = getattr(commands, "planner", "") or cli.executable()
+        binary = getattr(commands, "planner", "") or getattr(commands, "_agy_binary", "") or cli.executable()
         chosen = model or cli.MODEL
         if _subscription is _ORIG_SUBSCRIPTION:
             answer = _subscription(binary, context, valid, model=chosen)

@@ -324,8 +324,6 @@ class Commands:
             self._agy_detail = agy_detail
             self._cli_probed_once = True
             self._cli_last_probed_at = self.clock()
-            if agy_ok and agy_bin and not self.planner:
-                self.planner = agy_bin
             self._agent_keys_cache.clear()
             self._agent_keys_checked = 0.0
             self._openai_ready_checked = 0.0
@@ -473,8 +471,6 @@ class Commands:
                     self._agy_detail = detail
                     self._cli_probed_once = True
                     self._cli_last_probed_at = self.clock()
-                    if ok and not self.planner:
-                        self.planner = agy_bin
                 if usage.get("ok"):
                     self.route_health.set_quota_info(
                         "antigravity_sub",
