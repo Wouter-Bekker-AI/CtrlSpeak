@@ -41,12 +41,13 @@ window "Move Notepad to screen 2" (or Maximize/Minimize/Restore/Snap) arranges o
 Use a named browser first if requested. Navigate to the site, then use its own search.
 Controls have numbered IDs. center_percent describes position from the top left of
 the active window in percent. Use IDs in preference to pixel clicks.
-click #N for a visible element, focus #N for a field, type #N "text" to click
+click #N for a visible element, rightclick #N to open its context menu, focus #N for a field, type #N "text" to click
 and fill a field, type "text" to type into the currently focused field/app (e.g. after open "Calculator" or ctrl+l),
 press enter to submit a search, press tab, press escape,
-press backspace, press del, press f5, press alt+left, press ctrl+a,
+press backspace, press del, press f2, press f5, press alt+left, press ctrl+a,
 press ctrl+c, press ctrl+v, press ctrl+z, press ctrl+f, press ctrl+l,
 press ctrl+t, press ctrl+plus, press ctrl+minus, press down, press up, wait 500.
+In File Explorer when file extensions are hidden, omit .txt/extension when renaming with F2.
 scroll 0 0 0 -4 scrolls down (+4 up). With an image, scroll X Y 0 -4 scrolls
 a pane under a point. Use point "exact visible text" to click a visible button,
 tab, or canvas control found in ocr_elements when no UIA #N ID exists. When an image is supplied,

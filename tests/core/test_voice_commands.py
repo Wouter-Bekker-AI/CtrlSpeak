@@ -1313,3 +1313,79 @@ def test_v0162_pinned_marks_survive_anchor_recheck_and_recent_runs_ring_buffer(r
 
     assert c.clear_activity() is True
     assert c.snapshot()["recentRuns"] == []
+
+
+def test_v0163_session_prompt_history_telemetry_snapshot_and_prepare_capture(rig, monkeypatch, tmp_path):
+    import json
+    from utils import route_health, task_desktop
+
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+    c.assistant.enabled = c.assistant.tasks = True
+    c.route_health = route_health.RouteHealthTracker(
+        ledger=route_health.SpendLedger(tmp_path / "v0163-vc-spend.sqlite3"),
+    )
+
+    # Stub propose so run_text completes instantaneously without external calls
+    monkeypatch.setattr(c, "propose", lambda job, text: c._finish(job, "Done"))
+
+    # 1. Prompt history records oldest -> newest, dedupes consecutive duplicates, caps at 20,
+    #    skips internal require_guide prompts, and NEVER leaks into snapshot() or diagnostic_bundle()!
+    for prompt in ["Open Calculator", "Open Calculator", "Summarize this page"]:
+        assert c.run_text(prompt) is True
+        c.worker.join(2)
+
+    ph = c.prompt_history_state()
+    assert ph["promptHistory"] == ["Open Calculator", "Summarize this page"]
+    assert ph["lastPrompt"] == "Summarize this page"
+    # Privacy invariant: user prompt text MUST NEVER appear in snapshot() or diagnostic_bundle()
+    assert "Summarize this page" not in repr(c.snapshot())
+    assert "Summarize this page" not in c.diagnostic_bundle()
+
+    # Cap at 20 entries (oldest dropped)
+    for i in range(25):
+        assert c.run_text(f"Prompt number {i}") is True
+        c.worker.join(2)
+    ph2 = c.prompt_history_state()
+    assert len(ph2["promptHistory"]) == 20
+    assert ph2["promptHistory"][0] == "Prompt number 5"
+    assert ph2["promptHistory"][-1] == "Prompt number 24"
+    assert ph2["lastPrompt"] == "Prompt number 24"
+
+    # Internal Guide prompts (require_guide is not None) are NOT added to user prompt history
+    from utils.guide_session import Guide
+    g = Guide("Guide goal", "openai", rig.now)
+    c.guide = g
+    assert c.run_text("Check the current screen.", require_guide=g) is True
+    c.worker.join(2)
+    assert c.prompt_history_state()["lastPrompt"] == "Prompt number 24"
+    c.guide = None
+
+    # 2. prepare_capture(active_target) forwards pre-focus target cleanly to prefetch_desktop()
+    c.codex_binary = "codex.exe"
+    c._codex_signed_in = True
+    seen_targets = []
+    monkeypatch.setattr(
+        task_desktop,
+        "prefetch_desktop",
+        lambda active_target=None, **kw: seen_targets.append((active_target, kw)) or True,
+    )
+    assert c.prepare_capture(rig.target) is True
+    assert seen_targets and seen_targets[0][0] is rig.target
+
+    # 3. agent_routing_snapshot() exposes all 9 new telemetry & budget fields on every route
+    c.route_health.record_success("openai_sub", latency_ms=1400)
+    ar_snap = c.agent_routing_snapshot()
+    required_keys = {
+        "avgLatencyMs", "lastLatencyMs", "successRatePct", "recentSuccesses", "recentFailures",
+        "budgetUsagePct", "budgetWarning", "promoDaysLeft", "promoExpiringSoon",
+    }
+    for row in ar_snap["routes"]:
+        assert required_keys <= set(row.keys())
+    sub_row = next(r for r in ar_snap["routes"] if r["id"] == "openai_sub")
+    assert sub_row["avgLatencyMs"] == 1400 and sub_row["lastLatencyMs"] == 1400
+    assert sub_row["successRatePct"] == 100 and sub_row["recentSuccesses"] == 1
+
+    # 4. configure(False, ...) wipes session prompt history completely
+    c.configure(False, False, False, "f8")
+    assert c.prompt_history_state() == {"promptHistory": [], "lastPrompt": ""}

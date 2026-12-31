@@ -422,7 +422,7 @@ def test_key_phrases_page_renders_9_presets_editor_shortcut_recorder_and_dry_run
 
 
 def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldown_and_task_activity():
-    from PySide6.QtCore import Slot
+    from PySide6.QtCore import QObject, Slot
 
     QQuickStyle.setStyle("Basic")
     app = QApplication.instance() or QApplication(["agent-routing-qml-test"])
@@ -527,8 +527,9 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
                 "capabilities": "Dual-monitor vision, batching & annotations",
                 "authKind": "cli", "hasCredential": True, "authDetail": "Logged in using ChatGPT",
                 "quotaRemainingPct": -1, "quotaResetIso": "",
-                "status": "rate_limited", "statusLabel": "Rate limited", "cooldownRemainingS": 42, "lastError": "",
+                "status": "rate_limited", "statusLabel": "Rate limited", "cooldownRemainingS": 2, "lastError": "",
                 "testing": False, "lastTestOk": True, "lastTestLabel": "Verified · ChatGPT CLI · 180 ms", "lastTestMs": 180,
+                "avgLatencyMs": 2400, "lastLatencyMs": 2200, "successRatePct": 100, "recentSuccesses": 6, "recentFailures": 0,
                 "promoCreditUsd": 0.0, "promoExpiry": "", "promoRemainingUsd": 0.0, "spendingLimitUsd": 0.0,
                 "estimatedSpendUsd": 0.0, "billedSpendUsd": 0.0, "promoUsedUsd": 0.0, "calls": 0, "inputTokens": 0, "outputTokens": 0,
             },
@@ -566,6 +567,7 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
                 "quotaRemainingPct": -1, "quotaResetIso": "",
                 "status": "disabled", "statusLabel": "Opt-in required", "cooldownRemainingS": 0, "lastError": "",
                 "promoCreditUsd": 10.0, "promoExpiry": "2027-03-31", "promoRemainingUsd": 8.5, "spendingLimitUsd": 5.0,
+                "promoDaysLeft": 3, "promoExpiringSoon": True, "budgetUsagePct": 0, "budgetWarning": False,
                 "estimatedSpendUsd": 1.5, "billedSpendUsd": 0.0, "promoUsedUsd": 1.5, "calls": 4, "inputTokens": 12000, "outputTokens": 900,
             },
             {
@@ -578,7 +580,8 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
                 "quotaRemainingPct": -1, "quotaResetIso": "",
                 "status": "disabled", "statusLabel": "Disabled", "cooldownRemainingS": 0, "lastError": "",
                 "promoCreditUsd": 0.0, "promoExpiry": "", "promoRemainingUsd": 0.0, "spendingLimitUsd": 5.0,
-                "estimatedSpendUsd": 1.25, "billedSpendUsd": 1.25, "promoUsedUsd": 0.0, "calls": 3, "inputTokens": 8000, "outputTokens": 500,
+                "promoDaysLeft": -1, "promoExpiringSoon": False, "budgetUsagePct": 84, "budgetWarning": True,
+                "estimatedSpendUsd": 4.20, "billedSpendUsd": 4.20, "promoUsedUsd": 0.0, "calls": 9, "inputTokens": 18000, "outputTokens": 1200,
             },
         ],
     }
@@ -729,6 +732,54 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         assert QMetaObject.invokeMethod(visual_child(root_item, "testRouteButton-openai_sub"), "click")
         QTest.qWait(20)
         assert ("test_route", "openai_sub") in calls
+
+        # v0.16.3: Telemetry caption, 80% budget & 7d promo alerts, inline always-visible Pin toggle, Copy diagnostics, and live 1s cooldown ticker.
+        tel_label = visual_child(root_item, "routeTelemetry-openai_sub")
+        assert tel_label is not None and tel_label.isVisible()
+        assert "Avg 2.4s" in tel_label.property("text") and "100% ok (6)" in tel_label.property("text")
+        assert visual_child(root_item, "routeBudgetWarning-openai_paid").isVisible()
+        assert visual_child(root_item, "routePromoExpiryWarning-gemini_paid").isVisible()
+
+        copy_diag_top = visual_child(root_item, "copyAgentDiagnosticsButton")
+        assert copy_diag_top is not None and copy_diag_top.isVisible() and copy_diag_top.isEnabled()
+        assert QMetaObject.invokeMethod(copy_diag_top, "click")
+        QTest.qWait(20)
+        assert ("copy_diagnostics",) in calls
+        assert "Copied" in copy_diag_top.property("text")
+
+        pin_agy = visual_child(root_item, "pinRoute-antigravity_sub")
+        assert pin_agy is not None and pin_agy.isVisible() and pin_agy.property("text") == "Pin"
+        assert QMetaObject.invokeMethod(pin_agy, "click")
+        QTest.qWait(20)
+        assert ("mode", "pinned", "antigravity_sub") in calls
+        bridge._publish(agentRouting={**sample_routing, "mode": "pinned", "pinnedRoute": "antigravity_sub"})
+        QTest.qWait(20)
+        pin_agy = visual_child(root_item, "pinRoute-antigravity_sub")
+        assert pin_agy.property("text") == "Pinned"
+        assert QMetaObject.invokeMethod(pin_agy, "click")
+        QTest.qWait(20)
+        assert ("mode", "auto", "") in calls
+        bridge._publish(agentRouting=sample_routing)
+        QTest.qWait(20)
+
+        # Live 1s cooldown ticker counts down from 2s -> 1s -> 0s and auto-calls refreshAgentRoutes ONCE.
+        panel_obj = visual_child(root_item, "agentRoutingPanel")
+        assert panel_obj.property("hasActiveCooldown") is True
+        refresh_before = calls.count(("refresh",))
+        cooldown_timer = panel_obj.findChild(QObject, "agentCooldownTimer")
+        assert cooldown_timer is not None and cooldown_timer.property("running") is True
+        cooldown_timer.triggered.emit()
+        QTest.qWait(20)
+        assert panel_obj.property("cooldownTick") == 1
+        assert calls.count(("refresh",)) == refresh_before
+        cooldown_timer.triggered.emit()
+        QTest.qWait(20)
+        assert panel_obj.property("cooldownTick") == 2
+        assert calls.count(("refresh",)) == refresh_before + 1
+        # Additional ticks must NOT spam refreshAgentRoutes.
+        cooldown_timer.triggered.emit()
+        QTest.qWait(20)
+        assert calls.count(("refresh",)) == refresh_before + 1
 
         # Legacy GooglePanel controls remain visible in section 2 for verify_google_windows.py compatibility.
         assert window.findChild(QQuickItem, "setupGoogle") is not None

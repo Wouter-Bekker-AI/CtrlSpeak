@@ -181,6 +181,8 @@ class Commands:
         self.history = deque(maxlen=8)
         self._recent_runs = deque(maxlen=15)
         self._last_task_report = ""
+        self._prompt_history = deque(maxlen=20)
+        self._last_user_prompt = ""
 
     def task_report(self):
         """Only serialized counters are eligible for the clipboard."""
@@ -262,6 +264,8 @@ class Commands:
                 self.history.clear()
                 self._recent_runs.clear()
                 self._last_task_report = ""
+                self._prompt_history.clear()
+                self._last_user_prompt = ""
                 self.decision.configure("", 1, False)
                 self.planner = ""
                 self.conversation.clear()
@@ -898,6 +902,15 @@ class Commands:
                 "calls": int(spend["calls"]),
                 "inputTokens": int(spend["inputTokens"]),
                 "outputTokens": int(spend["outputTokens"]),
+                "avgLatencyMs": int(hinfo.get("avgLatencyMs", 0)),
+                "lastLatencyMs": int(hinfo.get("lastLatencyMs", 0)),
+                "successRatePct": int(hinfo.get("successRatePct", -1)),
+                "recentSuccesses": int(hinfo.get("recentSuccesses", 0)),
+                "recentFailures": int(hinfo.get("recentFailures", 0)),
+                "budgetUsagePct": int(spend.get("budgetUsagePct", 0)),
+                "budgetWarning": bool(spend.get("budgetWarning", False)),
+                "promoDaysLeft": int(spend.get("promoDaysLeft", -1)),
+                "promoExpiringSoon": bool(spend.get("promoExpiringSoon", False)),
             })
 
         active_model = self.route_model(active) if active else ""
@@ -1023,8 +1036,8 @@ class Commands:
                 return screen_vision._generate is screen_vision._ORIG_GENERATE
         return False
 
-    def prepare_capture(self) -> bool:
-        """Warm-capture full desktop ahead of Turn 1 (Agent Bar open or voice command)."""
+    def prepare_capture(self, active_target=None) -> bool:
+        """Warm-capture full desktop + UIA ahead of Turn 1 (Agent Bar open or voice command)."""
         with self.lock:
             if not (self.enabled and self.assistant.enabled and self.assistant.tasks) or self.busy() or self.guide or self.ask_only:
                 return False
@@ -1034,7 +1047,7 @@ class Commands:
             return False
         try:
             from utils import task_desktop
-            return bool(task_desktop.prefetch_desktop(**task_desktop.overview_options(self)))
+            return bool(task_desktop.prefetch_desktop(active_target, **task_desktop.overview_options(self)))
         except Exception:
             return False
 
@@ -1264,6 +1277,14 @@ class Commands:
                 self.heard = ""
                 self.until = 0
             return True
+
+    def prompt_history_state(self) -> dict:
+        """Dock-only in-memory prompt history (never in snapshot(), logs, disk, or diagnostics)."""
+        with self.lock:
+            return {
+                "promptHistory": list(self._prompt_history),
+                "lastPrompt": self._last_user_prompt,
+            }
 
     def snapshot(self):
         with self.lock:
@@ -1530,6 +1551,11 @@ class Commands:
                     return False
                 if require_guide is not None and self.guide is not require_guide:
                     return False
+                if require_guide is None:
+                    clean_prompt = text.strip()[:600]
+                    if not self._prompt_history or self._prompt_history[-1] != clean_prompt:
+                        self._prompt_history.append(clean_prompt)
+                    self._last_user_prompt = clean_prompt
                 # A typed answer in the short gap before a mic restart always wins.
                 self.pause_listening()
                 self.serial += 1

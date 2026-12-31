@@ -125,3 +125,29 @@ def test_action_label_formats_user_facing_batch_narration():
     assert task_batch.action_label(tasks.parse_action({"action": 'window "Move Notepad to screen 2"'}, v)) == "Arranging window"
     assert task_batch.action_label(tasks.parse_action({"action": "wait 300"}, v)) == "Waiting"
     assert task_batch.action_label(tasks.parse_action({"action": 'note "saved"'}, v)) == "Saving note"
+    assert task_batch.action_label(tasks.parse_action({"action": "rightclick #1"}, v)) == "Right-clicking"
+
+
+def test_v0163_consecutive_identical_scroll_batch_limits_and_safety():
+    # Up to 3 consecutive identical-target scroll actions are allowed (both pointed and 0,0)
+    assert len(_validate(["scroll 500 500 0 -10", "scroll 500 500 0 -10"])) == 2
+    assert len(_validate(["scroll 500 500 0 -10", "scroll 500 500 0 -10", "scroll 500 500 0 -10"])) == 3
+    assert len(_validate(["scroll 0 0 0 -6", "scroll 0 0 0 -6", "scroll 0 0 0 -6"])) == 3
+
+    # 4th consecutive scroll is rejected
+    with pytest.raises(Unavailable, match="Too many consecutive scroll steps"):
+        _validate(["scroll 500 500 0 -10"] * 4)
+
+    # Changing scroll coordinates mid-batch is rejected
+    with pytest.raises(Unavailable, match="different coordinates"):
+        _validate(["scroll 500 500 0 -10", "scroll 200 200 0 -10"])
+
+    # Any pointer/element step after scroll remains strictly forbidden
+    with pytest.raises(Unavailable, match="pre-batch coordinates"):
+        _validate(["scroll 500 500 0 -10", "scroll 500 500 0 -10", "click 500 500"])
+    with pytest.raises(Unavailable, match="pre-batch coordinates"):
+        _validate(["scroll 500 500 0 -10", "press #1"])
+
+    # Coordinate scroll after non-scroll layout mutator remains forbidden
+    with pytest.raises(Unavailable, match="pre-batch coordinates"):
+        _validate(["click 100 100", "scroll 500 500 0 -10"])

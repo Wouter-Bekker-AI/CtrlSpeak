@@ -35,6 +35,26 @@ _PACE_THINKING = {
 }
 _UNSUPPORTED_THINKING_MODELS: set[str] = set()
 _THINKING_LOCK = threading.Lock()
+_TRANSIENT_RETRY_STATUSES = frozenset({502, 503, 504})
+_TRANSIENT_RETRY_DELAY_S = 0.8
+
+
+def _is_transient_5xx(exc: ProviderError) -> bool:
+    if getattr(exc, "http_status", 0) in _TRANSIENT_RETRY_STATUSES:
+        return True
+    msg = str(getattr(exc, "safe_message", "") or "")
+    return any(f"HTTP {code}" in msg for code in (502, 503, 504))
+
+
+def _sleep_interruptible(seconds: float, valid) -> bool:
+    deadline = time.monotonic() + max(0.0, float(seconds))
+    while True:
+        if not valid():
+            return False
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            return True
+        time.sleep(min(0.05, rem))
 
 
 class _RejectedGeminiOptionError(Exception):
@@ -310,20 +330,30 @@ def next_action(
 
     try:
         thinking_cfg = desired_thinking
-        for attempt in range(2):
+        thinking_retried = False
+        transient_retried = False
+        while True:
             body = _build_body(parts, thinking_config=thinking_cfg)
             try:
                 result = poster(key, chosen_model, body, route_id=route_id)
                 break
             except _RejectedGeminiOptionError as exc:
-                if attempt == 0 and thinking_cfg is not None:
+                if not thinking_retried and thinking_cfg is not None:
                     with _THINKING_LOCK:
                         _UNSUPPORTED_THINKING_MODELS.add(chosen_model)
                     thinking_cfg = None
+                    thinking_retried = True
                     if not valid():
                         raise Unavailable("Task interrupted.")
                     continue
                 raise classify_gemini_error(exc.status, exc.raw, exc.headers, route_id=route_id) from None
+            except ProviderError as exc:
+                if not transient_retried and _is_transient_5xx(exc):
+                    transient_retried = True
+                    if not _sleep_interruptible(_TRANSIENT_RETRY_DELAY_S, valid):
+                        raise Unavailable("Task interrupted.") from None
+                    continue
+                raise
         if not valid():
             raise Unavailable("Task interrupted.")
         usage_raw = result.get("usageMetadata") if isinstance(result, dict) else None

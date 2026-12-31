@@ -29,7 +29,7 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-5.4",
     "gpt-5.4-mini",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v8"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v9"
 _PACE_JPEG = {
     "quick": (74, 2),
     "balanced": (80, 2),
@@ -179,7 +179,7 @@ PRACTICAL WINDOWS & BROWSER WORKFLOWS:
 - In native Windows Save As / Open dialogs, press alt+n focuses the File name box and press alt+s
   (or enter) saves cleanly.
 - In File Explorer, press alt+d focuses the address bar, ctrl+shift+n creates a new folder, and
-  f2 renames the selected item.
+  f2 renames the selected item. In File Explorer when file extensions are hidden, omit .txt/extension when renaming with F2.
 - In VS Code / editors, ctrl+p opens Quick Open, ctrl+shift+p opens Command Palette, and type
   preserves leading indentation spaces and \\t tabs.
 - Use window "..." to move, snap, maximize, minimize, or restore windows cleanly across Display 1
@@ -213,6 +213,7 @@ ACTIONS (return exactly ONE single-line action, straight double quotes around st
                               window "Maximize Notepad", window "Minimize Calculator",
                               window "Restore Notepad".
 - click #N                    Click control #N in the active window.
+- rightclick #N               Right-click control #N in the active window to open its context menu.
 - focus #N                    Focus editable control #N.
 - type #N "text"              Click and type into control #N (use \\n for newlines, \\t for tabs).
 - type "text"                 Type into the currently focused field (after click X Y, ctrl+l, alt+d, alt+n).

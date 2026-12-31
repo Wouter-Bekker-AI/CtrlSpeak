@@ -1273,3 +1273,43 @@ def test_v0162_bridge_copy_diagnostic_report_and_dismiss_vision_notice(google, m
     b.dismissVisionNotice()
     assert b.state["agentRouting"]["visionNotice"] == ""
     assert b.state["commands"]["visionNotice"] == ""
+
+
+def test_v0163_bridge_exposes_route_telemetry_and_budget_alert_contract(google, tmp_path):
+    from utils import route_health
+
+    b, _values, _ = google
+    required_keys = {
+        "avgLatencyMs", "lastLatencyMs", "successRatePct", "recentSuccesses", "recentFailures",
+        "budgetUsagePct", "budgetWarning", "promoDaysLeft", "promoExpiringSoon",
+    }
+
+    # 1. Offline preview contract includes all 9 keys with clean default values
+    offline_ar = b._offline_agent_routing_state()
+    assert len(offline_ar["routes"]) == 5
+    for row in offline_ar["routes"]:
+        assert required_keys <= set(row.keys())
+        assert row["avgLatencyMs"] == 0
+        assert row["lastLatencyMs"] == 0
+        assert row["successRatePct"] == -1
+        assert row["recentSuccesses"] == 0
+        assert row["recentFailures"] == 0
+        assert row["budgetUsagePct"] == 0
+        assert row["budgetWarning"] is False
+        assert row["promoDaysLeft"] == -1
+        assert row["promoExpiringSoon"] is False
+
+    # 2. Live bridge state mirrors live RouteHealthTracker telemetry and budget alerts
+    c = b.system.commands
+    c.route_health = route_health.RouteHealthTracker(
+        ledger=route_health.SpendLedger(tmp_path / "v0163-bridge-spend.sqlite3"),
+    )
+    c.route_health.record_success("gemini_free", latency_ms=920)
+    b.poll()
+    live_gem = next(r for r in b.state["agentRouting"]["routes"] if r["id"] == "gemini_free")
+    assert required_keys <= set(live_gem.keys())
+    assert live_gem["avgLatencyMs"] == 920
+    assert live_gem["lastLatencyMs"] == 920
+    assert live_gem["successRatePct"] == 100
+    assert live_gem["recentSuccesses"] == 1
+    assert live_gem["recentFailures"] == 0

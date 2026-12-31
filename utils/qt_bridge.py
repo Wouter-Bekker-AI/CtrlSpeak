@@ -291,6 +291,15 @@ class AuroraBridge(QObject):
                 "calls": 0,
                 "inputTokens": 0,
                 "outputTokens": 0,
+                "avgLatencyMs": 0,
+                "lastLatencyMs": 0,
+                "successRatePct": -1,
+                "recentSuccesses": 0,
+                "recentFailures": 0,
+                "budgetUsagePct": 0,
+                "budgetWarning": False,
+                "promoDaysLeft": -1,
+                "promoExpiringSoon": False,
             })
         return {
             "mode": cfg["mode"],

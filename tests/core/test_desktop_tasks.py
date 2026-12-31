@@ -1564,7 +1564,7 @@ def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema
     assert "steps" in task_openai.RESPONSE_SCHEMA["required"]
     assert task_openai.RESPONSE_SCHEMA["additionalProperties"] is False
     assert task_openai.ANNOTATION_ITEM_SCHEMA["additionalProperties"] is False
-    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v8"
+    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v9"
     assert {"circle", "step", "erase"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["properties"]["kind"]["enum"])
     assert {"stepNumber", "spotlight", "pin"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["required"])
 
@@ -2415,7 +2415,8 @@ def test_pace_preserves_dual_display_geometry_and_monitor_gaps(monkeypatch, pace
     assert (profile.overview_edge, profile.glide_seconds) == (edge, glide)
     raw = Image.new("RGB", (4480, 1440), "white")
     image = desk._overview(raw, profile.overview_edge)
-    assert image.width == edge and raw.size == (4480, 1440)
+    expected_width = 2400 if edge == 2048 else edge
+    assert image.width == expected_width and raw.size == (4480, 1440)
     monkeypatch.setattr(win, "point_on_monitor",
                         lambda x, y: 0 <= x < 4480 and 0 <= y < (1440 if x < 2560 else 1080))
     view = desk.View(TARGET, (0, 0, 4480, 1440), None, {}, {"image_size": list(image.size)},
@@ -3349,3 +3350,203 @@ def test_v0162_non_autonomous_rejected_steps_batch_recovers_cleanly_without_send
     assert "Invalid batch (no input sent)" in seen_contexts[1]["previous_steps"][0]["observed"]
     assert "steps=[]" in seen_contexts[1]["previous_steps"][0]["observed"]
     assert "Recovered to single action cleanly" in rig.cmd.task_detail
+
+
+def test_v0163_rightclick_element_id_parsing_dispatch_and_settle(rig, monkeypatch):
+    from utils import task_openai
+
+    # Prompt instructions document rightclick #N and hidden-extension F2 hint
+    assert "rightclick #N" in task_openai.OPENAI_INSTRUCTIONS
+    assert "omit .txt/extension" in task_openai.OPENAI_INSTRUCTIONS
+    assert "rightclick #N" in task_model.INSTRUCTIONS
+    assert "omit .txt/extension" in task_model.INSTRUCTIONS
+
+    v1 = screen(1, "draft.txt")
+    v2 = screen(2, "draft.txt", "Rename")
+    cmd_rc = tasks.parse_action(answer("rightclick #1"), v1)
+    assert cmd_rc.verb == "el_press" and cmd_rc.args["el"] == 1 and cmd_rc.args["button"] == "right"
+    assert cmd_rc.as_written == "rightclick #1"
+
+    cmd_rc_alias = tasks.parse_action(answer("right_click #1"), v1)
+    assert cmd_rc_alias.verb == "el_press" and cmd_rc_alias.args["button"] == "right"
+
+    with pytest.raises(Unavailable):
+        tasks.parse_action(answer("rightclick #1 extra"), v1)
+
+    # Clicking #1 then right-clicking #1 must NOT collide as repeated steps, and dispatch gets "right click"
+    gestures = []
+
+    def fake_dispatch(hit, valid, arrived, gesture="click"):
+        gestures.append((hit.name, gesture))
+        arrived(hit.center)
+        return "Right click sent" if gesture == "right click" else "Click sent"
+
+    monkeypatch.setattr(win, "dispatch", fake_dispatch)
+    rig.screens = [v1, screen(2, "draft.txt", "Selected"), v2]
+    rig.replies = ["click #1", "rightclick #1", 'done "Rename"']
+    rig.run("Open the context menu for draft.txt")
+    assert gestures == [("draft.txt", "click"), ("draft.txt", "right click")]
+    assert "reports completion" in rig.cmd.message
+
+
+def test_v0163_done_corroboration_survives_redundant_penultimate_click(rig, monkeypatch):
+    # Turn 1 changes screen ("renamed_report"); Turn 2 does a redundant click on the same screen
+    # (so last_changed=False, any_changed=True); Turn 3 calls done with visible corroborated evidence -> PASS!
+    monkeypatch.setattr(win, "dispatch", lambda hit, valid, arrived, gesture="click": "Click sent")
+    v1 = screen(1, "draft_old")
+    v2 = screen(2, "renamed_report")
+    v3 = screen(3, "renamed_report")
+    rig.screens = [v1, v2, v3]
+    rig.replies = ["click #1", "click #1", 'done "renamed_report"']
+    rig.run("Rename file to renamed_report")
+    assert "reports completion" in rig.cmd.message
+    assert rig.cmd.task_detail == "renamed_report"
+
+    # Zero-change run (any_changed=False, last_changed=False) STILL fails verification!
+    rig.observations.clear()
+    same_a = screen(1, "draft_old")
+    same_b = screen(2, "draft_old")
+    rig.screens = [same_a, same_b]
+    rig.replies = ["click #1", 'done "draft_old"']
+    rig.run("Task: change draft_old")
+    assert "Could not verify" in rig.cmd.message
+
+
+def test_v0163_progressing_el_press_find_next_allows_up_to_8_while_stuck_stops_fast(rig, monkeypatch):
+    # 1. Progressing "Find Next" clicks (screen changes each click) succeed across 6 clicks!
+    clicks = []
+
+    def fake_dispatch(hit, valid, arrived, gesture="click"):
+        clicks.append(hit.name)
+        return "Click sent"
+
+    monkeypatch.setattr(win, "dispatch", fake_dispatch)
+    rig.screens = [screen(i, "Find Next", f"Match {i}") for i in range(1, 8)]
+    rig.replies = ["click #1"] * 6 + ['done "Match 7"']
+    rig.run("Task: click Find Next until Match 7")
+    assert len(clicks) == 6
+    assert "reports completion" in rig.cmd.message
+
+    # 2. Stuck identical clicks (no screen change) STILL stop immediately on repeat #2!
+    clicks.clear()
+    rig.observations.clear()
+    stuck = screen(1, "Find Next", "Match 1")
+    rig.screens = [stuck, stuck, stuck, stuck]
+    rig.replies = ["click #1", "click #1", "click #1"]
+    rig.run("Task: click Find Next repeatedly")
+    assert len(clicks) == 1
+    assert "Repeated step" in rig.cmd.message
+
+
+def test_v0163_file_explorer_press_f2_allowed_and_delete_still_reviewed(monkeypatch):
+    explorer_target = desktop.Target(501, 601, 701, "File Explorer")
+    v_exp = _desktop_view(1, color="white", label="draft.txt")
+    v_exp.target = explorer_target
+    v_exp.hits[1] = Hit(explorer_target, "listitem", "draft.txt", (20, 40, 120, 24), "item-1", focused=True)
+
+    sent_keys = []
+    monkeypatch.setattr(desktop, "_send", lambda keys, valid: sent_keys.append(keys))
+    monkeypatch.setattr(desktop, "foreground", lambda: explorer_target)
+    monkeypatch.setattr(desk, "focused", lambda target: ("item-1", "listitem"))
+    monkeypatch.setattr(win, "protect", lambda target: None)
+
+    runner = object.__new__(tasks.Runner)
+    runner.c = SimpleNamespace(
+        desktop=SimpleNamespace(foreground=lambda: explorer_target),
+        annotations=[],
+        lock=threading.RLock(),
+        phase="checking",
+        title="",
+        message="",
+        rect=None,
+    )
+    runner.job = SimpleNamespace(changing_window=False, delivered=None)
+    runner.valid = lambda: True
+    runner.stage = lambda *a, **kw: None
+    runner.begin = lambda: True
+    runner.autonomous = True
+    runner.goal = "Rename draft.txt to final.txt"
+    # Simulate prior field being a different control (e.g. search box or previous item)
+    runner.last_field = desk.InputField(explorer_target, ("other-edit", "edit"))
+    runner.glide_seconds = 0.0
+    runner._contact = None
+
+    # press f2 on File Explorer listitem must succeed cleanly (no "The input field changed")!
+    res = runner.act(v_exp, tasks.Command("press", {"keys": ["f2"]}, "press f2"), answer("press f2"))
+    assert res == "Sent keyboard shortcut"
+    assert len(sent_keys) == 1
+
+    # press del on a deletion goal MUST STILL require review!
+    del_cmd = tasks.parse_action(answer("press del"), v_exp)
+    assert tasks.review_needed(del_cmd, "Delete draft.txt in File Explorer", None, None, autonomous=True)
+
+
+def test_v0163_adaptive_wide_overview_edge_parallel_prefetch_uia_and_latency_telemetry(monkeypatch, tmp_path):
+    # 1. Adaptive wide dual-monitor overview edge: 2048 -> 2400 only when aspect >= 2.6
+    wide_raw = Image.new("RGB", (4480, 1440), "white")
+    std_raw = Image.new("RGB", (2560, 1440), "white")
+    assert desk._overview(wide_raw, 2048).width == 2400
+    assert desk._overview(std_raw, 2048).width == 2048
+    assert desk._overview(wide_raw, 1600).width == 1600
+    assert desk._overview(wide_raw, 2560).width == 2560
+
+    # 2. screen_windows.warm_reader() never raises on any platform
+    assert isinstance(win.warm_reader(), bool)
+
+    # 3. Parallel speculative UIA in prefetch_desktop() reuses cached UIA rows in observe(use_prefetch=True),
+    #    invalidates when window bounds change, and NEVER bypasses win.ProtectedField!
+    fg = desktop.Target(910, 920, 930, "Notepad")
+    hit = Hit(fg, "edit", "Editor", (10, 10, 400, 300), "edit-1", raw_name="Editor")
+    frame = Image.new("RGB", (800, 400), "white")
+    win_row = SimpleNamespace(
+        target=fg,
+        title="Notes",
+        minimized=False,
+        display=SimpleNamespace(number=1, rect=(0, 0, 800, 400)),
+        rect=(0, 0, 600, 360),
+    )
+    uia_calls = []
+    bounds_state = {"box": (0, 0, 600, 360)}
+
+    monkeypatch.setattr(win, "_default_input_desktop", lambda: True)
+    monkeypatch.setattr(win, "warm_reader", lambda: True)
+    monkeypatch.setattr(win, "bounds", lambda t: bounds_state["box"])
+    monkeypatch.setattr(win, "visible", lambda t, pt: True)
+    monkeypatch.setattr(desk, "_inventory_for_observe", lambda t: ([win_row], [], None))
+    monkeypatch.setattr(desk, "_display_key", lambda: ((1, (0, 0, 800, 400), True),))
+    monkeypatch.setattr(desk.screen_vision, "capture_desktop", lambda rows: (frame, (0, 0, 800, 400)))
+    monkeypatch.setattr(win, "elements", lambda t: uia_calls.append(1) or [hit])
+
+    desk._clear_prefetched()
+    assert desk.prefetch_desktop(fg, sync=True) is True
+    assert len(uia_calls) == 1  # Prefetch scanned UIA once in parallel
+
+    view_hit = desk.observe(1, fg, "Type hello", True, lambda: True, full_desktop=True, use_prefetch=True)
+    assert len(uia_calls) == 1  # Reused cached UIA rows (ZERO duplicate scan!)
+    assert len(view_hit.hits) == 1
+
+    # Moving/resizing window invalidates cached UIA and triggers a fresh scan
+    desk._clear_prefetched()
+    assert desk.prefetch_desktop(fg, sync=True) is True
+    bounds_state["box"] = (20, 20, 620, 380)
+    desk.observe(2, fg, "Type hello", True, lambda: True, full_desktop=True, use_prefetch=True)
+    assert len(uia_calls) == 3  # Prefetch + fresh scan on bounds mismatch!
+
+    # ProtectedField during prefetch MUST still raise ProtectedField in observe() (never bypassed!)
+    desk._clear_prefetched()
+    bounds_state["box"] = (0, 0, 600, 360)
+    monkeypatch.setattr(win, "elements", lambda t: (_ for _ in ()).throw(win.ProtectedField("Password box")))
+    assert desk.prefetch_desktop(fg, sync=True) is True
+    with pytest.raises(win.ProtectedField):
+        desk.observe(3, fg, "Type hello", True, lambda: True, full_desktop=True, use_prefetch=True)
+    desk._clear_prefetched()
+
+    # 4. _plan_with_failover() records live latency telemetry into RouteHealthTracker
+    v1 = _desktop_view(1, color="white", label="Ready")
+    live = _openai_rig(monkeypatch, tmp_path, screens=[v1], replies=[answer('reply "Done"')])
+    live.run("What is on screen?")
+    route_st = live.cmd.route_health.effective_status("openai_paid", {"paid_opt_in": True})
+    assert route_st["recentSuccesses"] >= 1
+    assert route_st["lastLatencyMs"] >= 1
+    assert route_st["avgLatencyMs"] >= 1
+    assert route_st["successRatePct"] == 100

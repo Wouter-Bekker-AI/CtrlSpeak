@@ -50,6 +50,14 @@ _DROPDOWN_NAV_KEYS = frozenset({
     ("home",), ("end",), ("pageup",), ("pagedown",), ("tab",),
     ("space",), ("left",), ("right",),
 })
+_SHELL_ITEM_ROLES = frozenset({"listitem", "treeitem", "dataitem"})
+_SHELL_ITEM_KEYS = frozenset({
+    ("f2",), ("return",), ("escape",), ("space",),
+    ("down",), ("up",), ("left",), ("right",),
+    ("home",), ("end",), ("pageup",), ("pagedown",),
+    ("delete",), ("forwarddelete",),
+})
+_SHELL_EXPLORER_APPS = frozenset({"explorer", "file explorer"})
 _POPUP_ROLES = frozenset({"listitem", "menuitem", "list", "menu", "combobox", "treeitem", "option"})
 _POPUP_WINDOW_CLASSES = frozenset({"#32768", "chrome_widgetwin_2", "mozilladropdownwindowclass"})
 _DESKTOP_WALLPAPER_APPS = frozenset({"explorer", "progman", "workerw", "shellexperiencehost", "desktop"})
@@ -300,6 +308,7 @@ class Runner:
         self.last_field = None
         self.activity = ""
         self.last_changed = False
+        self.any_changed = False
         self.last_visual_delta = 0.0
         self.last_structural_change = False
         self._contact = None
@@ -476,6 +485,7 @@ class Runner:
             try:
                 if health is not None and rid in agent_routing.PAID_ROUTE_IDS:
                     health.preflight_budget(rid, route_cfg)
+                plan_t0 = time.monotonic()
                 with self.trace.track("plan"):
                     if use_legacy_hook:
                         answer = task_model.next_turn(self.c, self.goal, history, view, self.valid, **options)
@@ -488,8 +498,13 @@ class Runner:
                         answer, usage = task_model.next_turn_for_route(
                             self.c, rid, model, self.goal, history, view, self.valid, **options
                         )
-                if health is not None and rid in agent_routing.ROUTE_META:
-                    health.record_success(rid)
+                plan_ms = max(1, int(round((time.monotonic() - plan_t0) * 1000.0)))
+                if (health is not None and rid in agent_routing.ROUTE_META
+                        and self.valid() and not self.job.cancelled.is_set()):
+                    try:
+                        health.record_success(rid, latency_ms=plan_ms)
+                    except TypeError:
+                        health.record_success(rid)
                     in_tok = int(usage.get("input_tokens") or 0)
                     out_tok = int(usage.get("output_tokens") or 0)
                     if in_tok or out_tok:
@@ -600,7 +615,7 @@ class Runner:
         is_browser = bool(before.target and before.target.app in win.BROWSER_APPS.values())
         if cmd.verb == "move":
             initial_wait = .24
-        elif cmd.verb == "click" and cmd.args.get("button") == "right":
+        elif cmd.verb in ("click", "el_press") and cmd.args.get("button") == "right":
             initial_wait = .18
         elif self.autonomous and cmd.verb == "window":
             initial_wait = .06
@@ -779,8 +794,19 @@ class Runner:
         keyboard = cmd.verb in ("type", "press")
         focus = desk.focused(view.target) if keyboard else None
         is_dropdown_nav = False
+        is_shell_item_nav = False
+        combo_keys = tuple(cmd.args.get("keys") or ()) if cmd.verb == "press" else ()
+        if cmd.verb == "press" and combo_keys in _SHELL_ITEM_KEYS:
+            target_app_low = str(getattr(view.target, "app", "") or "").casefold() if view.target else ""
+            if (
+                (focus is not None and focus[1] in _SHELL_ITEM_ROLES)
+                or (self.last_field is not None and self.last_field.focus is not None
+                    and self.last_field.focus[1] in _SHELL_ITEM_ROLES)
+                or (target_app_low in _SHELL_EXPLORER_APPS
+                    and (focus is None or focus[1] in (_SHELL_ITEM_ROLES | {"list", "tree", "pane", "window", "group", "table"})))
+            ):
+                is_shell_item_nav = True
         if keyboard and self.last_field and not self.last_field.accepts(view.target, focus):
-            combo_keys = tuple(cmd.args.get("keys") or ()) if cmd.verb == "press" else ()
             if (
                 cmd.verb == "press"
                 and combo_keys in _DROPDOWN_NAV_KEYS
@@ -791,12 +817,14 @@ class Runner:
                 )
             ):
                 is_dropdown_nav = True
+            elif is_shell_item_nav:
+                self.last_field = None
             else:
                 self.last_field = None
                 raise Unavailable("The input field changed. No further keys sent.")
         elif (
             cmd.verb == "press"
-            and tuple(cmd.args.get("keys") or ()) in _DROPDOWN_NAV_KEYS
+            and combo_keys in _DROPDOWN_NAV_KEYS
             and (
                 bool(getattr(view.target, "menu_open", False))
                 or (focus is not None and focus[1] in _POPUP_ROLES)
@@ -862,7 +890,7 @@ class Runner:
             keys = desk.resolve_keys(combo)
             if not keys:
                 raise Unavailable("Unsupported shortcut. Task stopped.")
-            if (not self.autonomous or previous) and not is_dropdown_nav:
+            if (not self.autonomous or previous) and not is_dropdown_nav and not is_shell_item_nav:
                 live_fg = self.c.desktop.foreground()
                 if not previous and live_fg and not desk.same(live_fg, view.target):
                     raise Unavailable("The focused control changed.")
@@ -872,7 +900,7 @@ class Runner:
                     raise Unavailable("The focused control changed.")
             clip_before = desk.clipboard_sequence() if combo in CLIPBOARD_KEYS else None
             self.begin()
-            guard_field = None if is_dropdown_nav else focus
+            guard_field = None if (is_dropdown_nav or is_shell_item_nav) else focus
             command_desktop._send(keys, self._keyboard_guard(view.target, guard_field, allow_popup=is_dropdown_nav))
             if is_dropdown_nav and previous is not None and combo not in (("return",), ("escape",), ("tab",)):
                 # Keep combobox/dropdown context active across consecutive arrow-key steps.
@@ -1094,6 +1122,8 @@ class Runner:
                 self.recent_points.clear()
             if primary_verb != "wait" or changed:
                 self.last_changed = changed or verified
+                if self.last_changed:
+                    self.any_changed = True
         self.history.append(dict(action=action_text, expected=expected_text, observed=observed_text,
                                  screen_changed=changed))
         return after
@@ -1258,7 +1288,7 @@ class Runner:
         )
 
     def _completion_evidence(self, view, evidence):
-        if not evidence or (self.mutations and not self.last_changed):
+        if not evidence or (self.mutations and not (self.last_changed or getattr(self, "any_changed", False))):
             return ""
         focused = bool(self.full_desktop and self.mutations)
         foreground = self.last_owner in (None, task_evidence.identity(view.target))
@@ -1288,6 +1318,8 @@ class Runner:
                     structural = (self._structural_outcomes(current, after)
                                   if self.last_owner in (None, task_evidence.identity(after.target)) else ())
                     self.last_changed |= bool(changed or structural)
+                    if self.last_changed:
+                        self.any_changed = True
                     self.last_structural_change |= bool(structural)
                     self.last_visual_delta = max(self.last_visual_delta, delta or 0.)
                     reason = self._completion_evidence(after, evidence)
@@ -1568,13 +1600,18 @@ class Runner:
             identity = (current.target.pid, current.target.hwnd) if current.target else None
             if cmd.verb.startswith("el_"):
                 hit = current.hits[cmd.args["el"]]
-                action = (cmd.verb, hit.identity, hit.name, hit.state, cmd.args.get("text"))
+                action = (cmd.verb, cmd.args.get("button", "left"), hit.identity, hit.name, hit.state, cmd.args.get("text"))
             else:
                 action = (cmd.verb, cmd.raw.casefold() if cmd.verb != "wait" else "")
             signature = (identity, action)
             # Carets, spinners and unrelated animation can change the picture
             # without advancing a task. Never enter the same text twice.
-            maximum = 1 if cmd.verb in ("el_type", "type") else 6 if cmd.verb in ("scroll", "press") else 3
+            maximum = (
+                1 if cmd.verb in ("el_type", "type")
+                else 8 if cmd.verb == "el_press"
+                else 6 if cmd.verb in ("scroll", "press")
+                else 3
+            )
             if (self.recent[signature] >= (2 if cmd.verb == "wait" else 1)
                     or self.attempts[signature] >= maximum):
                 if self.autonomous and self.recoveries < 3 and self.valid():

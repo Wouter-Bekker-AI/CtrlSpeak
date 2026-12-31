@@ -214,3 +214,93 @@ def test_status_display_label_distinguishes_key_needed_cli_not_installed_and_che
         "ready", enabled=True, paid=False, paid_opt_in=False, has_credential=False,
         auth_kind="cli_agy", probing=False, cli_installed=True,
     ) == "Not signed in"
+
+
+def test_v0163_route_telemetry_ewma_latency_and_rolling_success_rate(tmp_path):
+    from utils import agent_routing as ar
+
+    tracker = rh.RouteHealthTracker(ledger=rh.SpendLedger(tmp_path / "telemetry.sqlite3"))
+    cfg = ar.default_route_config("gemini_free")
+
+    # Initial state: no samples -> 0 ms latency, -1% success rate
+    s0 = tracker.effective_status("gemini_free", cfg, has_credential=True)
+    assert s0["avgLatencyMs"] == 0
+    assert s0["lastLatencyMs"] == 0
+    assert s0["successRatePct"] == -1
+    assert s0["recentSuccesses"] == 0 and s0["recentFailures"] == 0
+
+    # First latency seeds EWMA directly; second blends alpha=0.35
+    tracker.record_success("gemini_free", latency_ms=2000)
+    s1 = tracker.effective_status("gemini_free", cfg, has_credential=True)
+    assert s1["avgLatencyMs"] == 2000 and s1["lastLatencyMs"] == 2000
+    assert s1["successRatePct"] == 100 and s1["recentSuccesses"] == 1 and s1["recentFailures"] == 0
+
+    tracker.record_success("gemini_free", latency_ms=1000)
+    s2 = tracker.effective_status("gemini_free", cfg, has_credential=True)
+    # 0.35 * 1000 + 0.65 * 2000 = 1650
+    assert s2["avgLatencyMs"] == 1650 and s2["lastLatencyMs"] == 1000
+    assert s2["successRatePct"] == 100 and s2["recentSuccesses"] == 2
+
+    # Error counts toward rolling failure window without zeroing EWMA latency
+    tracker.record_error("gemini_free", rh.ProviderError("gemini_free", "rate_limited", "429"))
+    s3 = tracker.effective_status("gemini_free", cfg, has_credential=True)
+    assert s3["recentSuccesses"] == 2 and s3["recentFailures"] == 1
+    assert s3["successRatePct"] == 67
+    assert s3["avgLatencyMs"] == 1650
+
+    # Rolling window caps at 20 outcomes (older failures drop out)
+    for _ in range(20):
+        tracker.record_success("gemini_free")  # 1-arg call remains backwards-compatible
+    s4 = tracker.effective_status("gemini_free", cfg, has_credential=True)
+    assert s4["recentSuccesses"] == 20 and s4["recentFailures"] == 0 and s4["successRatePct"] == 100
+
+
+def test_v0163_spend_ledger_80pct_budget_warning_and_7day_promo_expiry_alerts(tmp_path):
+    ledger = rh.SpendLedger(tmp_path / "alerts.sqlite3")
+    today = date(2026, 6, 10)
+
+    # 1. Active promo credit expiring in 5 days -> promoExpiringSoon=True, budgetWarning=False
+    cfg_promo_soon = {
+        "promo_credit_usd": 5.0,
+        "promo_expiry": "2026-06-15",
+        "spending_limit_usd": 10.0,
+        "paid_opt_in": True,
+    }
+    snap_soon = ledger.snapshot("gemini_paid", cfg_promo_soon, today=today)
+    assert snap_soon["promoDaysLeft"] == 5
+    assert snap_soon["promoExpiringSoon"] is True
+    assert snap_soon["budgetWarning"] is False
+    assert snap_soon["budgetUsagePct"] == 0
+
+    # 2. Promo expiring in 8 days -> NOT expiring soon yet (days_left == 8)
+    snap_later = ledger.snapshot("gemini_paid", {**cfg_promo_soon, "promo_expiry": "2026-06-18"}, today=today)
+    assert snap_later["promoDaysLeft"] == 8 and snap_later["promoExpiringSoon"] is False
+
+    # 3. Promo expiring today (0 days left) -> promoExpiringSoon=True; past expiry -> -1 & False
+    snap_today = ledger.snapshot("gemini_paid", {**cfg_promo_soon, "promo_expiry": "2026-06-10"}, today=today)
+    assert snap_today["promoDaysLeft"] == 0 and snap_today["promoExpiringSoon"] is True
+    snap_expired = ledger.snapshot("gemini_paid", {**cfg_promo_soon, "promo_expiry": "2026-06-09"}, today=today)
+    assert snap_expired["promoDaysLeft"] == -1 and snap_expired["promoExpiringSoon"] is False
+
+    # 4. Paid route with zero promo remaining at ~88% of $0.50 spend limit -> budgetWarning=True
+    cfg_paid = {
+        "promo_credit_usd": 0.0,
+        "promo_expiry": "",
+        "spending_limit_usd": 0.5,
+        "paid_opt_in": True,
+    }
+    # 1M input + 22,222 output on gpt-5.4-mini ~= $0.44 -> 88% of $0.50
+    ledger.record_usage("openai_paid", "gpt-5.4-mini", 1_000_000, 22_222, cfg_paid, today=today)
+    snap_warn = ledger.snapshot("openai_paid", cfg_paid, today=today)
+    assert 80 <= snap_warn["budgetUsagePct"] < 100
+    assert snap_warn["budgetWarning"] is True
+
+    # 5. Once >= 100% spend limit reached, budgetWarning flips False (handled by budget_reached)
+    ledger.record_usage("openai_paid", "gpt-5.4-mini", 500_000, 0, cfg_paid, today=today)
+    snap_full = ledger.snapshot("openai_paid", cfg_paid, today=today)
+    assert snap_full["budgetUsagePct"] >= 100
+    assert snap_full["budgetWarning"] is False
+
+    # 6. Free route never triggers budgetWarning or promoExpiringSoon
+    snap_free = ledger.snapshot("gemini_free", cfg_promo_soon, today=today)
+    assert snap_free["budgetUsagePct"] == 0 and snap_free["budgetWarning"] is False

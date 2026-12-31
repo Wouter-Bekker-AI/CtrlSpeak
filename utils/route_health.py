@@ -6,8 +6,9 @@ tracks content-free estimated spend in ``agent-spend.sqlite3``.
 """
 from __future__ import annotations
 
+from collections import deque
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
@@ -92,6 +93,7 @@ class ProviderError(Unavailable):
         retry_after_s: float | None = None,
         reset_iso: str = "",
         failover_allowed: bool = True,
+        http_status: int = 0,
     ) -> None:
         super().__init__(safe_message)
         self.route_id = str(route_id or "")
@@ -100,6 +102,7 @@ class ProviderError(Unavailable):
         self.retry_after_s = retry_after_s
         self.reset_iso = str(reset_iso or "")
         self.failover_allowed = bool(failover_allowed)
+        self.http_status = int(http_status or 0)
 
 
 def _parse_retry_after(headers: Mapping[str, str] | None, text: str = "") -> float | None:
@@ -221,9 +224,10 @@ def classify_openai_error(
             "rate_limited",
             f"OpenAI service temporarily unavailable (HTTP {status}).",
             retry_after_s=retry_after or 30.0,
+            http_status=status,
         )
 
-    return ProviderError(route_id, "unavailable", f"OpenAI API request failed (HTTP {status}).")
+    return ProviderError(route_id, "unavailable", f"OpenAI API request failed (HTTP {status}).", http_status=status)
 
 
 def classify_gemini_error(
@@ -299,9 +303,10 @@ def classify_gemini_error(
             "rate_limited",
             f"Gemini service temporarily unavailable (HTTP {status}).",
             retry_after_s=retry_after or 30.0,
+            http_status=status,
         )
 
-    return ProviderError(route_id, "unavailable", f"Gemini API request failed (HTTP {status}).")
+    return ProviderError(route_id, "unavailable", f"Gemini API request failed (HTTP {status}).", http_status=status)
 
 
 def classify_codex_error(returncode: int, detail: str = "") -> ProviderError:
@@ -447,6 +452,23 @@ class SpendLedger:
         promo_credit = float(route_cfg.get("promo_credit_usd") or 0.0)
         promo_expiry = str(route_cfg.get("promo_expiry") or "")
         promo_rem = promo_remaining_usd(promo_credit, promo_expiry, promo_used, today=today)
+        paid = is_paid_route(route_id)
+        limit = max(0.0, float(route_cfg.get("spending_limit_usd") or 0.0))
+        budget_usage_pct = int(round(100.0 * billed_used / limit)) if (paid and limit > 0.0) else 0
+        ratio = (billed_used / limit) if (paid and limit > 0.0) else 0.0
+        budget_warning = bool(paid and limit > 0.0 and promo_rem <= 0.01 and 0.80 <= ratio < 1.0)
+        promo_days_left = -1
+        expiry_clean = promo_expiry.strip()
+        if promo_rem > 0.01 and expiry_clean:
+            try:
+                exp = date.fromisoformat(expiry_clean)
+                ref = today or datetime.now(timezone.utc).date()
+                delta_days = (exp - ref).days
+                if delta_days >= 0:
+                    promo_days_left = int(delta_days)
+            except ValueError:
+                promo_days_left = -1
+        promo_expiring_soon = bool(promo_rem > 0.01 and 0 <= promo_days_left <= 7)
         return {
             "promoRemainingUsd": round(promo_rem, 4),
             "promoUsedUsd": round(promo_used, 4),
@@ -455,6 +477,10 @@ class SpendLedger:
             "calls": calls,
             "inputTokens": in_tok,
             "outputTokens": out_tok,
+            "budgetUsagePct": budget_usage_pct,
+            "budgetWarning": budget_warning,
+            "promoDaysLeft": promo_days_left,
+            "promoExpiringSoon": promo_expiring_soon,
         }
 
     def check_budget(
@@ -546,6 +572,9 @@ class _RouteState:
     last_error: str = ""
     reset_iso: str = ""
     quota_remaining_pct: int = -1
+    ewma_latency_ms: float = 0.0
+    last_latency_ms: int = 0
+    recent_outcomes: deque = field(default_factory=lambda: deque(maxlen=20))
 
 
 class RouteHealthTracker:
@@ -579,19 +608,32 @@ class RouteHealthTracker:
                 st.cooldown_until = 0.0
                 st.last_error = ""
 
-    def record_success(self, route_id: str) -> None:
+    def record_success(self, route_id: str, *, latency_ms: int | float | None = None) -> None:
         with self._lock:
             st = self._state(route_id)
             st.status = "ready"
             st.cooldown_until = 0.0
             st.consecutive_rate_limits = 0
             st.last_error = ""
+            st.recent_outcomes.append(True)
+            if latency_ms is not None:
+                try:
+                    raw_ms = float(latency_ms)
+                except (TypeError, ValueError):
+                    raw_ms = 0.0
+                if math.isfinite(raw_ms) and raw_ms > 0.0:
+                    ms = max(1, int(round(raw_ms)))
+                    st.last_latency_ms = ms
+                    st.ewma_latency_ms = (
+                        float(ms) if st.ewma_latency_ms <= 0.0 else (0.35 * ms + 0.65 * st.ewma_latency_ms)
+                    )
 
     def record_error(self, route_id: str, error: ProviderError) -> int:
         """Record a typed ProviderError; return cooldown seconds applied (0 if non-timed)."""
         with self._lock:
             now = self._clock()
             st = self._state(route_id)
+            st.recent_outcomes.append(False)
             st.last_error = error.safe_message[:180]
             if error.reset_iso:
                 st.reset_iso = error.reset_iso
@@ -683,6 +725,12 @@ class RouteHealthTracker:
             last_error = st.last_error
             quota_pct = st.quota_remaining_pct
             reset_iso = st.reset_iso
+            avg_latency_ms = int(round(st.ewma_latency_ms)) if st.ewma_latency_ms > 0.0 else 0
+            last_latency_ms = int(st.last_latency_ms) if st.last_latency_ms > 0 else 0
+            total_outcomes = len(st.recent_outcomes)
+            recent_successes = sum(1 for ok_item in st.recent_outcomes if ok_item)
+            recent_failures = total_outcomes - recent_successes
+            success_rate_pct = -1 if total_outcomes == 0 else int(round(100.0 * recent_successes / total_outcomes))
 
         if is_paid_route(route_id) and route_cfg.get("paid_opt_in") and has_credential and status == "ready":
             ok, _ = self.ledger.check_budget(route_id, route_cfg, today=today)
@@ -706,6 +754,11 @@ class RouteHealthTracker:
             "lastError": last_error,
             "quotaRemainingPct": quota_pct,
             "quotaResetIso": reset_iso,
+            "avgLatencyMs": avg_latency_ms,
+            "lastLatencyMs": last_latency_ms,
+            "successRatePct": success_rate_pct,
+            "recentSuccesses": recent_successes,
+            "recentFailures": recent_failures,
         }
 
 

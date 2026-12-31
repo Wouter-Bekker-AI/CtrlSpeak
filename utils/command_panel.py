@@ -563,13 +563,45 @@ class CommandPanel:
         self.last = None
         self.screen = None
         self._dock_screen = None
-        self._dock_anchor = None  # (screen, anchor_x, anchor_y, anchor_bottom)
+        self._dock_anchors = {}  # screen_key -> (anchor_x, anchor_y, anchor_bottom)
         self._dragging_dock = False
         self._drag_offset = (0, 0)
         self._dock_focusable = False
         self._dock_was_active = False
         self._prev_hwnd = 0
         self._last_toggle_seq = getattr(commands, "agent_bar_toggle_seq", 0)
+
+    @staticmethod
+    def _screen_key(screen):
+        if screen is None:
+            return ""
+        g = screen.geometry()
+        return f"{screen.name()}:{g.x()},{g.y()},{g.width()}x{g.height()}"
+
+    @property
+    def _dock_anchor(self):
+        screen = self._dock_screen
+        if screen is not None:
+            saved = self._dock_anchors.get(self._screen_key(screen))
+            if saved is not None:
+                return (screen, saved[0], saved[1], saved[2])
+        for cand in QGuiApplication.screens():
+            saved = self._dock_anchors.get(self._screen_key(cand))
+            if saved is not None:
+                return (cand, saved[0], saved[1], saved[2])
+        return None
+
+    @_dock_anchor.setter
+    def _dock_anchor(self, value):
+        if value is None:
+            if self._dock_screen is not None:
+                self._dock_anchors.pop(self._screen_key(self._dock_screen), None)
+            else:
+                self._dock_anchors.clear()
+            return
+        screen, ax, ay, ab = value
+        if screen is not None:
+            self._dock_anchors[self._screen_key(screen)] = (ax, ay, ab)
 
     def _set_commands_attr(self, name, value):
         try:
@@ -585,13 +617,14 @@ class CommandPanel:
 
     def _active_dock_screen(self, *, prefer_cursor=False):
         screens = QGuiApplication.screens()
-        if self._dock_anchor is not None and self._dock_anchor[0] in screens:
-            self._dock_screen = self._dock_anchor[0]
-            return self._dock_screen
+        if prefer_cursor:
+            screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+            self._dock_screen = screen
+            return screen
         pinned = self._dock_focusable or bool(
             self.last and (self.last.get("runningTask") or self.last.get("phase") in WORKING_PHASES)
         )
-        if not prefer_cursor and pinned and self._dock_screen in screens:
+        if self._dock_screen in screens and (pinned or self._screen_key(self._dock_screen) in self._dock_anchors):
             return self._dock_screen
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         self._dock_screen = screen
@@ -613,11 +646,13 @@ class CommandPanel:
         self._dragging_dock = False
 
     def _reset_dock_anchor(self):
-        self._dock_anchor = None
+        screen = self._dock_screen or QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            self._dock_anchors.pop(self._screen_key(screen), None)
         self._reposition_dock(prefer_cursor=True)
 
     def drag_dock_to(self, raw_x, raw_y, *, cursor_pos=None):
-        """Move and persist the Agent Bar session anchor, clamped inside the target monitor workarea."""
+        """Move and persist the Agent Bar session anchor for this monitor, clamped inside its workarea."""
         screens = QGuiApplication.screens()
         screen = None
         if cursor_pos is not None:
@@ -644,7 +679,7 @@ class CommandPanel:
         anchor_bottom = (y + h / 2) >= (area.y() + area.height() / 2)
         anchor_y = y + h if anchor_bottom else y
         self._dock_screen = screen
-        self._dock_anchor = (screen, x, anchor_y, anchor_bottom)
+        self._dock_anchors[self._screen_key(screen)] = (x, anchor_y, anchor_bottom)
         if self.dock.screen() is not screen:
             self.dock.setScreen(screen)
         self.dock.setGeometry(x, y, w, h)
@@ -668,8 +703,9 @@ class CommandPanel:
         pref_w = int(root.property("preferredWidth") or 688)
         pref_h = int(root.property("preferredHeight") or 76)
         area = screen.availableGeometry()
-        if self._dock_anchor is not None and self._dock_anchor[0] is screen:
-            _, anchor_x, anchor_y, anchor_bottom = self._dock_anchor
+        saved = self._dock_anchors.get(self._screen_key(screen))
+        if saved is not None:
+            anchor_x, anchor_y, anchor_bottom = saved
             x, y, w, h = anchored_dock_rectangle(
                 area.x(), area.y(), area.width(), area.height(), pref_w, pref_h,
                 anchor_x, anchor_y, anchor_bottom=anchor_bottom,
@@ -744,8 +780,22 @@ class CommandPanel:
     def _prepare_capture(self):
         prep = getattr(self.commands, "prepare_capture", None)
         if callable(prep):
+            fg = None
             try:
-                prep()
+                desktop = getattr(self.commands, "desktop", None)
+                if desktop is not None and hasattr(desktop, "foreground"):
+                    cand = desktop.foreground()
+                    if cand is not None and getattr(cand, "pid", None) != os.getpid():
+                        fg = cand
+            except Exception:
+                fg = None
+            try:
+                prep(fg)
+            except TypeError:
+                try:
+                    prep()
+                except Exception:
+                    pass
             except Exception:
                 pass
 
@@ -1094,6 +1144,16 @@ class CommandPanel:
             info["agentRoutes"] = list(raw_routes) if isinstance(raw_routes, (list, tuple)) else []
             raw_recent = info.get("recentRuns")
             info["recentRuns"] = list(raw_recent) if isinstance(raw_recent, (list, tuple)) else []
+            ph_fn = getattr(self.commands, "prompt_history_state", None)
+            ph = ph_fn() if callable(ph_fn) else None
+            if isinstance(ph, dict):
+                raw_prompts = ph.get("promptHistory")
+                info["promptHistory"] = list(raw_prompts) if isinstance(raw_prompts, (list, tuple)) else []
+                info["lastPrompt"] = str(ph.get("lastPrompt") or "")
+            else:
+                raw_prompts = info.get("promptHistory")
+                info["promptHistory"] = list(raw_prompts) if isinstance(raw_prompts, (list, tuple)) else []
+                info["lastPrompt"] = str(info.get("lastPrompt") or "")
             anns = info.get("annotations") or []
             pin_count = int(info.get("pinnedAnnotationCount") or sum(1 for a in anns if isinstance(a, dict) and a.get("pin")))
             info["pinnedAnnotationCount"] = pin_count
@@ -1155,7 +1215,7 @@ class CommandPanel:
         if rect.isValid() and rect.intersects(QRect(x, y, w, h)):
             y = area.top() + 18
         panel_info = dict(info)
-        for field in ("agentReply", "earlierReplies", "heard"):
+        for field in ("agentReply", "earlierReplies", "heard", "promptHistory", "lastPrompt"):
             panel_info.pop(field, None)
         self.panel.rootObject().setProperty("info", panel_info)
         self.panel.setGeometry(x, y, w, h)

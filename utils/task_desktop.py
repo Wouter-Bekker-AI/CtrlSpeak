@@ -348,18 +348,19 @@ def _overview(raw, edge):
     from PIL import Image
     # Never increase a small source image, never change its aspect ratio and
     # never scale the native image used for OCR, hit validation and inspection.
-    if edge not in (1600, 2048, 2560):
+    if edge not in (1600, 2048, 2400, 2560):
         edge = 2048
-    if edge == 1600 and max(raw.size) > edge:
+    effective_edge = 2400 if (edge == 2048 and raw.height > 0 and (raw.width / raw.height) >= 2.6) else edge
+    if effective_edge == 1600 and max(raw.size) > effective_edge:
         # Two-stage reduction for large multi-display frames. Leave the
         # native, masked buffer intact for inspections and pre-click checks.
-        size = fit_size(raw.width, raw.height, edge)
+        size = fit_size(raw.width, raw.height, effective_edge)
         return raw.resize(size, resample=Image.Resampling.BICUBIC, reducing_gap=1.25)
-    return downscale(raw, edge, resample=Image.Resampling.BICUBIC)
+    return downscale(raw, effective_edge, resample=Image.Resampling.BICUBIC)
 
 
 def prefetch_desktop(active_target=None, *, sync: bool = False, overview_edge=2048) -> bool:
-    """Warm one short-lived frame locally. A cancelled worker cannot repopulate the cache."""
+    """Warm one short-lived frame and UIA tree locally. A cancelled worker cannot repopulate the cache."""
     global _PREFETCH_INFLIGHT, _PREFETCH_STATE, _PREFETCH_GENERATION
     if sys.platform != "win32" and screen_vision.capture_desktop is _ORIG_CAPTURE_DESKTOP:
         return False
@@ -386,8 +387,35 @@ def prefetch_desktop(active_target=None, *, sync: bool = False, overview_edge=20
             displays = _display_key()
             if not displays:
                 return
-            raw, dbox = screen_vision.capture_desktop([*apps, *elevated])
-            img = _overview(raw, overview_edge)
+            all_rows = [*apps, *elevated]
+
+            def _cap_and_scale():
+                raw_img, box = screen_vision.capture_desktop(all_rows)
+                scaled = _overview(raw_img, overview_edge)
+                return raw_img, box, scaled
+
+            def _prefetch_uia():
+                try:
+                    win.warm_reader()
+                except Exception:
+                    pass
+                if fg.pid == os.getpid():
+                    return None, (), None, False
+                try:
+                    box = win.bounds(fg)
+                    rows = [h for h in win.elements(fg) if win.visible(fg, h.center)]
+                    return (fg.hwnd, fg.pid), box, rows, False
+                except win.ProtectedField:
+                    return (fg.hwnd, fg.pid), (), None, True
+                except Exception:
+                    return None, (), None, False
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                cap_future = pool.submit(_cap_and_scale)
+                uia_future = pool.submit(_prefetch_uia)
+                raw, dbox, img = cap_future.result()
+                uia_fg, uia_box, uia_rows, uia_protected = uia_future.result()
+
             remaining = SPECULATIVE_TTL_S - (time.monotonic() - now)
             # The timer only holds a serial number. A consumed image is released
             # as soon as its last real owner finishes, independently of expiry.
@@ -397,9 +425,20 @@ def prefetch_desktop(active_target=None, *, sync: bool = False, overview_edge=20
                 timer = threading.Timer(remaining, _expire_prefetched, args=(generation,))
                 timer.daemon = True
                 timer.start()
-                _PREFETCH_STATE = dict(captured_at=now, fg=(fg.hwnd, fg.pid),
-                                       windows=(_window_key(apps), _window_key(elevated)),
-                                       raw=raw, dbox=dbox, img=img, mon_rects=displays, overview_edge=overview_edge)
+                _PREFETCH_STATE = dict(
+                    captured_at=now,
+                    fg=(fg.hwnd, fg.pid),
+                    windows=(_window_key(apps), _window_key(elevated)),
+                    raw=raw,
+                    dbox=dbox,
+                    img=img,
+                    mon_rects=displays,
+                    overview_edge=overview_edge,
+                    uia_fg=uia_fg,
+                    uia_box=uia_box,
+                    uia_rows=uia_rows,
+                    uia_protected=uia_protected,
+                )
         except Exception:
             # Prefetch is optional. Failures always fall back to a fresh observation.
             return
@@ -975,7 +1014,26 @@ def observe(sequence, target, goal, share_image, valid, *, ocr=False, full_deskt
 
         if prefetched is not None:
             raw_image, desktop_box, image, view_box, scope = _capture_and_scale()
-            active_app, target_bounds, uia_rows = _read_uia()
+            if prefetched.get("uia_protected") and prefetched.get("uia_fg") == (target.hwnd, target.pid):
+                raise win.ProtectedField("Leave the protected field and try again.")
+            cached_rows = prefetched.get("uia_rows")
+            cached_box = prefetched.get("uia_box")
+            can_reuse_uia = False
+            if (
+                not private
+                and cached_rows is not None
+                and cached_box
+                and prefetched.get("uia_fg") == (target.hwnd, target.pid)
+            ):
+                try:
+                    live_box = win.bounds(target)
+                    if live_box == cached_box:
+                        active_app, target_bounds, uia_rows = target.app, live_box, cached_rows
+                        can_reuse_uia = True
+                except Exception:
+                    can_reuse_uia = False
+            if not can_reuse_uia:
+                active_app, target_bounds, uia_rows = _read_uia()
         else:
             # Hide capture + resize latency behind the active-window UIA scan.
             with ThreadPoolExecutor(max_workers=2) as pool:

@@ -311,15 +311,22 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
         return bad(f"no element #{n} in the table")
     text = None
     label = None
+    is_right_click = False
     if verb == "point":
         label = _label(tail)
         if label is None:
             return bad('point #N takes an optional quoted label: point #N "label"')
         kind = "el_point"
     elif verb in {"press", "click"}:
-        if verb_raw in {"rightclick", "right_click"} or tail:
-            return bad("press #N takes no options; use coordinates for right or multiple clicks")
-        kind = "el_press"
+        if verb_raw in {"rightclick", "right_click"}:
+            if tail:
+                return bad("rightclick #N takes no options")
+            kind = "el_press"
+            is_right_click = True
+        else:
+            if tail:
+                return bad("press #N takes no options; use coordinates for multiple clicks")
+            kind = "el_press"
     elif verb == "focus":
         if tail:
             return bad("focus #N takes no options")
@@ -346,6 +353,9 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     if kind == "el_point":
         args["label"] = label or element_name(el)[:MAX_LABEL_CHARS]
         line = f"point #{n}" + (f" {quote(label)}" if label else "")
+    elif kind == "el_press" and is_right_click:
+        args["button"] = "right"
+        line = f"rightclick #{n}"
     elif text is None:
         line = f"{'focus' if kind == 'el_focus' else 'press'} #{n}"
     else:

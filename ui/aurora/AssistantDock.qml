@@ -243,8 +243,58 @@ Item {
         return /stopped|failed|cancelled|interrupted|unavailable|could not|expired|rejected|limit/i.test(msg)
     }
 
+    readonly property var promptHistory: (info.promptHistory && info.promptHistory.length) ? info.promptHistory : []
+    readonly property string lastPrompt: String(info.lastPrompt || (promptHistory.length ? promptHistory[promptHistory.length - 1] : "")).trim()
+    readonly property bool canRetryResult: !working && !guiding && !hasNumbers && !browsing
+                                           && (resultIsAlert || replyKind === "done" || pausedTask)
+                                           && lastPrompt.length > 0
+    readonly property bool canFollowUpResult: !working && !guiding && !hasNumbers && !browsing
+                                              && !inputActive
+                                              && (replyKind === "reply" || replyKind === "done" || awaitingReply || pausedTask)
+    property int historyIndex: -1
+    property string historyDraft: ""
+    property bool _applyingHistory: false
+
     readonly property int preferredWidth: 688
     readonly property int preferredHeight: Math.max(74, Math.min(300, Math.ceil(contentColumn.implicitHeight) + 28))
+
+    function resetHistoryNavigation() {
+        historyIndex = -1
+        historyDraft = ""
+    }
+
+    function navigateHistory(delta) {
+        if (dock.working || dock.pickerOpen || dock.promptHistory.length === 0) return false
+        var list = dock.promptHistory
+        if (delta < 0) {
+            if (historyIndex === -1) {
+                historyDraft = promptField.text
+                historyIndex = list.length - 1
+            } else if (historyIndex > 0) {
+                historyIndex = historyIndex - 1
+            }
+            _applyingHistory = true
+            promptField.text = String(list[historyIndex] || "")
+            promptField.cursorPosition = promptField.text.length
+            _applyingHistory = false
+            return true
+        }
+        if (delta > 0) {
+            if (historyIndex === -1) return false
+            _applyingHistory = true
+            if (historyIndex < list.length - 1) {
+                historyIndex = historyIndex + 1
+                promptField.text = String(list[historyIndex] || "")
+            } else {
+                historyIndex = -1
+                promptField.text = historyDraft
+            }
+            promptField.cursorPosition = promptField.text.length
+            _applyingHistory = false
+            return true
+        }
+        return false
+    }
 
     function focusInput() {
         pickerOpen = false
@@ -253,6 +303,7 @@ Item {
     }
     function seedPrompt(text) {
         pickerOpen = false
+        resetHistoryNavigation()
         promptField.text = String(text || "")
         promptField.forceActiveFocus()
         promptField.cursorPosition = promptField.text.length
@@ -261,6 +312,7 @@ Item {
         promptField.focus = false
     }
     function clearPrompt() {
+        resetHistoryNavigation()
         promptField.clear()
     }
     function triggerSubmit() {
@@ -275,6 +327,7 @@ Item {
             return
         }
         dock.pickerOpen = false
+        dock.resetHistoryNavigation()
         dock.submitPrompt(text)
     }
 
@@ -462,10 +515,18 @@ Item {
                                         && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
                                     dock.browseReply(dock.replyOffset + (event.key === Qt.Key_Up ? 1 : -1))
                                     event.accepted = true
+                                    return
+                                }
+                                if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier))
+                                        && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+                                    if (dock.navigateHistory(event.key === Qt.Key_Up ? -1 : 1)) {
+                                        event.accepted = true
+                                    }
                                 }
                             }
                             onTextEdited: {
                                 dock.replyOffset = 0
+                                if (!dock._applyingHistory) dock.resetHistoryNavigation()
                                 if (dock.hearing && promptField.text.length > 0)
                                     dock.overrideListening(promptField.text)
                             }
@@ -1624,6 +1685,40 @@ Item {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 onClicked: dock.clearConversation()
+                            }
+                        }
+                    }
+                    RowLayout {
+                        objectName: "dockQuickActionsRow"
+                        Layout.fillWidth: true
+                        Layout.topMargin: 2
+                        visible: dock.canRetryResult || dock.canFollowUpResult
+                        spacing: 7
+
+                        Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
+
+                        GuideButton {
+                            id: dockRetryBtn
+                            objectName: "dockRetryButton"
+                            visible: dock.canRetryResult
+                            text: "Retry"
+                            Accessible.name: "Retry the last prompt"
+                            onClicked: {
+                                dock.pickerOpen = false
+                                dock.submitPrompt(dock.lastPrompt)
+                            }
+                        }
+
+                        GuideButton {
+                            id: dockFollowUpBtn
+                            objectName: "dockFollowUpButton"
+                            visible: dock.canFollowUpResult
+                            text: "Follow up"
+                            primary: dock.awaitingReply || dock.pausedTask
+                            Accessible.name: "Focus input to ask a follow-up"
+                            onClicked: {
+                                dock.requestFocus()
+                                dock.focusInput()
                             }
                         }
                     }

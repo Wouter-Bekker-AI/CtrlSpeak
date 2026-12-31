@@ -1353,3 +1353,90 @@ def test_v0162_dock_vision_notice_and_recent_runs_forwarding(qt_app):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
         qInstallMessageHandler(prev_handler)
+
+
+def test_v0163_dock_prompt_history_recall_retry_and_followup(qt_app):
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, Qt, qInstallMessageHandler
+    from PySide6.QtQuick import QQuickItem
+
+    submitted = []
+    focused = []
+    fixture = dict(
+        number=88, assistant=True, enabled=True, key="f8", rect=None, visible=True,
+        phase="result", title="Desktop task", message="Task completed · 2 actions",
+        agentReply="Opened Billing Alerts on Display 1.",
+        replyKind="done", awaitingReply=False, pausedTask=False, persistentCard=False,
+        earlierReplies=["Earlier screen summary"],
+        steps=[], seconds=0, taskProvider="openai", taskModel="gpt-6.1-terra",
+        taskModels=["gpt-6.1-terra"], openaiTasksReady=True, tasks=True,
+        runningTask=False, step=0, maxSteps=24, handsFree=False, numbers=[], choices=[], annotations=[],
+        promptHistory=["Open Calculator", "Check billing tab"],
+        lastPrompt="Check billing tab",
+    )
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture), approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None,
+        run_text=lambda text: submitted.append(text) or True,
+        key="f8", task_detail="", heard="",
+    )
+    qml_errors = []
+    prev_handler = qInstallMessageHandler(
+        lambda _kind, _ctx, msg: qml_errors.append(str(msg))
+        if (".qml:" in str(msg) or "Binding loop" in str(msg)) else None
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(60)
+        dock_root = panel.dock.rootObject()
+        # Pass promptHistory / lastPrompt directly via info as well (compatible both before & after command_panel.py forwards them).
+        info_copy = dict(panel.last or fixture)
+        info_copy["promptHistory"] = ["Open Calculator", "Check billing tab"]
+        info_copy["lastPrompt"] = "Check billing tab"
+        dock_root.setProperty("info", info_copy)
+        QTest.qWait(40)
+
+        # Quick actions on completed card: Retry + Follow up visible when not inputActive.
+        retry_btn = dock_root.findChild(QQuickItem, "dockRetryButton")
+        followup_btn = dock_root.findChild(QQuickItem, "dockFollowUpButton")
+        assert retry_btn is not None and retry_btn.isVisible()
+        assert followup_btn is not None and followup_btn.isVisible()
+
+        # Click Retry -> submits lastPrompt cleanly.
+        assert QMetaObject.invokeMethod(retry_btn, "click")
+        QTest.qWait(30)
+        assert submitted == ["Check billing tab"]
+
+        # Click Follow up -> triggers requestFocus & focuses promptField.
+        dock_root.requestFocus.connect(lambda: focused.append(True))
+        assert QMetaObject.invokeMethod(followup_btn, "click")
+        QTest.qWait(30)
+        assert focused == [True]
+
+        # Up/Down prompt recall preserves unsent draft; Alt+Up still browses earlier replies.
+        prompt_field = dock_root.findChild(QQuickItem, "dockPromptInput")
+        assert prompt_field is not None
+        prompt_field.setProperty("text", "My unsent draft")
+        assert dock_root.navigateHistory(-1) is True
+        assert prompt_field.property("text") == "Check billing tab"
+        assert dock_root.navigateHistory(-1) is True
+        assert prompt_field.property("text") == "Open Calculator"
+        assert dock_root.navigateHistory(1) is True
+        assert prompt_field.property("text") == "Check billing tab"
+        assert dock_root.navigateHistory(1) is True
+        assert prompt_field.property("text") == "My unsent draft"
+
+        # Alt+Up browse still works independently via browseReply.
+        assert dock_root.property("canBrowse") is True
+        dock_root.browseReply(1)
+        QTest.qWait(20)
+        assert dock_root.property("browsing") is True
+        assert not retry_btn.isVisible()
+        assert not followup_btn.isVisible()
+
+        assert not qml_errors, qml_errors
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+        qInstallMessageHandler(prev_handler)

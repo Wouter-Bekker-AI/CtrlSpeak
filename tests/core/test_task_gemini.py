@@ -294,3 +294,70 @@ def test_gemini_keep_alive_pool_pace_thinking_auto_drop_and_zero_token_test_conn
             getter=lambda *a, **kw: (401, b'{"error":{"message":"API key not valid."}}', {}),
         )
     assert exc_401.value.kind == "auth_failed"
+
+
+def test_v0163_gemini_single_bounded_5xx_retry_respects_cancel_and_never_retries_429(monkeypatch):
+    from utils.command_intents import Unavailable
+    from utils.route_health import classify_gemini_error
+
+    slept = []
+    monkeypatch.setattr(task_gemini, "_TRANSIENT_RETRY_DELAY_S", 0.01)
+    monkeypatch.setattr(task_gemini.time, "sleep", lambda s: slept.append(s))
+
+    ok_payload = {
+        "usageMetadata": {"promptTokenCount": 40, "candidatesTokenCount": 12, "totalTokenCount": 52},
+        "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps({
+            "action": 'reply "Recovered"', "steps": [], "expect": "ok", "review": False, "annotations": []
+        })}]}}],
+    }
+
+    # 1. Transient HTTP 503 recovers cleanly on single retry
+    attempts_503 = []
+
+    def flaky_503(key, model, body, *, route_id="gemini_free"):
+        attempts_503.append(1)
+        if len(attempts_503) == 1:
+            raise classify_gemini_error(503, b'{"error":{"message":"high demand"}}', {}, route_id=route_id)
+        return ok_payload
+
+    parsed, usage = task_gemini.next_action(
+        "AIza-k", "gemini-3.5-flash", "{}", None, lambda: True, poster=flaky_503
+    )
+    assert parsed["action"] == 'reply "Recovered"'
+    assert len(attempts_503) == 2 and usage["input_tokens"] == 40
+
+    # 2. Persistent HTTP 503 fails after exactly 2 attempts (never loops!)
+    attempts_persist = []
+
+    def always_503(key, model, body, *, route_id="gemini_free"):
+        attempts_persist.append(1)
+        raise classify_gemini_error(503, b'{"error":{"message":"overloaded"}}', {}, route_id=route_id)
+
+    with pytest.raises(ProviderError) as exc_503:
+        task_gemini.next_action("AIza-k", "gemini-3.5-flash", "{}", None, lambda: True, poster=always_503)
+    assert len(attempts_persist) == 2 and exc_503.value.http_status == 503
+
+    # 3. HTTP 429 NEVER retries locally (fails immediately on attempt 1 so failover kicks in!)
+    attempts_429 = []
+
+    def always_429(key, model, body, *, route_id="gemini_free"):
+        attempts_429.append(1)
+        raise classify_gemini_error(429, b'{"error":{"status":"RESOURCE_EXHAUSTED"}}', {}, route_id=route_id)
+
+    with pytest.raises(ProviderError) as exc_429:
+        task_gemini.next_action("AIza-k", "gemini-3.5-flash", "{}", None, lambda: True, poster=always_429)
+    assert len(attempts_429) == 1 and exc_429.value.kind == "rate_limited"
+
+    # 4. Cancellation during retry sleep aborts immediately without sending 2nd request
+    state = {"valid": True, "calls": 0}
+
+    def cancel_on_502(key, model, body, *, route_id="gemini_free"):
+        state["calls"] += 1
+        state["valid"] = False
+        raise classify_gemini_error(502, b"bad gateway", {}, route_id=route_id)
+
+    with pytest.raises(Unavailable, match="interrupted"):
+        task_gemini.next_action(
+            "AIza-k", "gemini-3.5-flash", "{}", None, lambda: state["valid"], poster=cancel_on_502
+        )
+    assert state["calls"] == 1

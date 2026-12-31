@@ -170,6 +170,20 @@ atexit.register(_READER_CLIENT.close)
 _GLIDE_TLS = threading.local()
 
 
+def warm_reader() -> bool:
+    """Pre-start the persistent ScreenReader.exe helper process if available (never raises)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        if not reader().is_file():
+            return False
+        with _READER_CLIENT._lock:
+            _READER_CLIENT._ensure_locked()
+            return _READER_CLIENT._proc is not None and _READER_CLIENT._proc.poll() is None
+    except Exception:
+        return False
+
+
 @contextmanager
 def glide_speed(seconds: float):
     """Temporarily tune pointer glide duration on the calling thread."""

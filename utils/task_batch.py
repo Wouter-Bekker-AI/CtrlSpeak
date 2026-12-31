@@ -15,6 +15,7 @@ from utils.command_intents import Unavailable
 
 
 MAX_BATCH_STEPS = 6
+MAX_CONSECUTIVE_SCROLLS = 3
 
 # Terminal / interactive verbs that must always run solo (never bundled).
 SOLO_VERBS = frozenset({"done", "reply", "say", "inspect"})
@@ -127,6 +128,9 @@ def validate_batch(
         raise Unavailable("Reviewed actions must run alone, not inside a multi-step batch.")
 
     layout_mutated = False
+    non_scroll_mutated = False
+    scroll_target: tuple[int, int] | None = None
+    scroll_count = 0
     previous_field = last_field
     hits = getattr(view, "hits", None) or {}
 
@@ -161,14 +165,32 @@ def validate_batch(
                 f"Step {idx + 1} ('{verb}') cannot use pre-batch coordinates after a layout-changing action."
             )
 
-        # Also block coordinate scroll after a layout mutator (0,0 active-window scroll is fine).
-        if layout_mutated and verb == "scroll" and (cmd.args.get("x") or cmd.args.get("y")):
-            raise Unavailable(
-                f"Step {idx + 1} ('scroll') cannot target pre-batch coordinates after a layout-changing action."
-            )
-
-        if verb in LAYOUT_MUTATORS:
+        # Allow up to 3 consecutive identical-target scroll steps in one batch,
+        # while still blocking coordinate scrolls after non-scroll layout changes
+        # or targeting a different point after scrolling.
+        if verb == "scroll":
+            target_xy = (int(cmd.args.get("x") or 0), int(cmd.args.get("y") or 0))
+            if non_scroll_mutated and (target_xy[0] or target_xy[1]):
+                raise Unavailable(
+                    f"Step {idx + 1} ('scroll') cannot target pre-batch coordinates after a layout-changing action."
+                )
+            if scroll_count > 0:
+                if target_xy != scroll_target:
+                    raise Unavailable(
+                        f"Step {idx + 1} ('scroll') cannot target different coordinates after scrolling."
+                    )
+                if scroll_count >= MAX_CONSECUTIVE_SCROLLS:
+                    raise Unavailable(
+                        f"Too many consecutive scroll steps in one batch (maximum {MAX_CONSECUTIVE_SCROLLS})."
+                    )
+            scroll_target = target_xy
+            scroll_count += 1
             layout_mutated = True
+        elif verb in LAYOUT_MUTATORS:
+            layout_mutated = True
+            non_scroll_mutated = True
+            scroll_target = None
+            scroll_count = 0
 
         if verb == "el_type" and hit is not None:
             previous_field = (hit.identity, hit.role)

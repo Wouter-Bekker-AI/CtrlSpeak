@@ -27,11 +27,57 @@ ColumnLayout {
     readonly property bool probingCli: !!routing.probingCli
     readonly property bool canEdit: s.commandsSupported === true && !c.busy
     readonly property bool compact: width < 760
+    property int cooldownTick: 0
+    property bool _cooldownRefreshSent: false
+    property bool diagCopied: false
+
+    readonly property bool hasActiveCooldown: {
+        var list = routes || []
+        for (var i = 0; i < list.length; ++i) {
+            if (Number((list[i] && list[i].cooldownRemainingS) || 0) > 0) return true
+        }
+        return false
+    }
+
+    onRoutingChanged: {
+        cooldownTick = 0
+        _cooldownRefreshSent = false
+    }
 
     onVisibleChanged: {
         if (visible && backend && typeof backend.refreshAgentRoutesIfStale === "function") {
             backend.refreshAgentRoutesIfStale()
         }
+    }
+
+    Timer {
+        id: cooldownTimer
+        objectName: "agentCooldownTimer"
+        interval: 1000
+        repeat: true
+        running: panel.visible && panel.hasActiveCooldown
+        onTriggered: {
+            panel.cooldownTick += 1
+            if (panel._cooldownRefreshSent) return
+            var list = panel.routes || []
+            for (var i = 0; i < list.length; ++i) {
+                var item = list[i]
+                if (item && Number(item.cooldownRemainingS || 0) > 0 && panel.liveCooldownS(item) <= 0) {
+                    panel._cooldownRefreshSent = true
+                    if (panel.backend && typeof panel.backend.refreshAgentRoutes === "function") {
+                        panel.backend.refreshAgentRoutes()
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    Timer {
+        id: diagCopiedTimer
+        interval: 1600
+        repeat: false
+        onTriggered: panel.diagCopied = false
     }
 
     readonly property var routes: (routing.routes && routing.routes.length)
@@ -116,6 +162,33 @@ ColumnLayout {
         return routes.length ? routes[0].id : "openai_sub"
     }
 
+    function liveCooldownS(item) {
+        if (!item) return 0
+        var base = Math.round(Number(item.cooldownRemainingS || 0))
+        if (base <= 0) return 0
+        return Math.max(0, base - panel.cooldownTick)
+    }
+
+    function telemetryText(item) {
+        if (!item) return ""
+        var succ = Number(item.recentSuccesses || 0)
+        var fail = Number(item.recentFailures || 0)
+        var total = succ + fail
+        if (total <= 0) return ""
+        var parts = []
+        var avgMs = Number(item.avgLatencyMs || item.lastLatencyMs || 0)
+        if (avgMs > 0) {
+            parts.push("Avg " + (avgMs >= 1000 ? (avgMs / 1000).toFixed(1) + "s" : Math.round(avgMs) + "ms"))
+        }
+        var pct = Number(item.successRatePct)
+        if (!isNaN(pct) && pct >= 0) {
+            parts.push(Math.round(pct) + "% ok (" + total + ")")
+        } else {
+            parts.push(Math.round((succ / total) * 100) + "% ok (" + total + ")")
+        }
+        return parts.join(" · ")
+    }
+
     function statusStyle(item) {
         if (!item) return { bg: "#ECEFF7", border: "#CFD7EA", fg: "#516080" }
         var key = String(item.status || "").toLowerCase()
@@ -123,7 +196,7 @@ ColumnLayout {
         if (lbl.indexOf("checking") >= 0 || (panel.probingCli && String(item.authKind || "").indexOf("cli") === 0 && !item.hasCredential)) {
             return { bg: "#E6EEFF", border: "#B7CCFA", fg: "#1A4BB8" }
         }
-        if (key === "rate_limited" || key === "cooldown" || Number(item.cooldownRemainingS || 0) > 0) {
+        if (key === "rate_limited" || key === "cooldown" || panel.liveCooldownS(item) > 0) {
             return { bg: "#FFF1D4", border: "#E8BC6E", fg: "#8A4F04" }
         }
         if (key === "credit_exhausted" || key === "quota_exhausted" || key === "budget_reached" || key === "auth_failed") {
@@ -251,6 +324,19 @@ ColumnLayout {
                     implicitHeight: 34
                     enabled: panel.s.commandsSupported === true
                     onClicked: if (typeof panel.backend.refreshAgentRoutes === "function") panel.backend.refreshAgentRoutes()
+                }
+                GlassButton {
+                    objectName: "copyAgentDiagnosticsButton"
+                    text: panel.diagCopied ? "Copied ✓" : "Copy diagnostics"
+                    implicitHeight: 34
+                    enabled: panel.s.commandsSupported === true
+                    onClicked: {
+                        if (panel.backend && typeof panel.backend.copyDiagnosticReport === "function"
+                                && panel.backend.copyDiagnosticReport()) {
+                            panel.diagCopied = true
+                            diagCopiedTimer.restart()
+                        }
+                    }
                 }
             }
 
@@ -399,7 +485,9 @@ ColumnLayout {
             readonly property bool isActive: modelData.id === panel.activeRoute
             readonly property bool isPaid: !!modelData.paid
             readonly property bool isCli: String(modelData.authKind || "").indexOf("cli") === 0
-            readonly property bool inCooldown: Number(modelData.cooldownRemainingS || 0) > 0 || modelData.status === "rate_limited" || modelData.status === "cooldown"
+            readonly property bool isPinnedRoute: panel.mode === "pinned" && panel.pinnedRoute === modelData.id
+            readonly property int currentCooldownS: panel.liveCooldownS(modelData)
+            readonly property bool inCooldown: currentCooldownS > 0 || modelData.status === "rate_limited" || modelData.status === "cooldown"
             readonly property var st: panel.statusStyle(modelData)
             readonly property var ts: panel.tierStyle(modelData.tier)
             readonly property real spendLimit: Math.max(0, Number(modelData.spendingLimitUsd || 0))
@@ -452,7 +540,7 @@ ColumnLayout {
                                 font.bold: true
                                 color: Theme.text
                                 elide: Text.ElideRight
-                                Layout.maximumWidth: Math.max(120, routeCard.width - 360)
+                                Layout.maximumWidth: Math.max(120, routeCard.width - 430)
                             }
                             Rectangle {
                                 implicitHeight: 20
@@ -520,8 +608,13 @@ ColumnLayout {
                                 if (panel.probingCli && routeCard.isCli && !modelData.hasCredential && base.toLowerCase().indexOf("checking") < 0) {
                                     return "Checking…"
                                 }
-                                var cd = Number(modelData.cooldownRemainingS || 0)
-                                return cd > 0 && base.indexOf("s") < 0 ? (base + " · " + cd + "s") : base
+                                var origCd = Number(modelData.cooldownRemainingS || 0)
+                                if (origCd > 0) {
+                                    var liveCd = routeCard.currentCooldownS
+                                    var cleanBase = base.replace(/\s*[·•-]?\s*\d+s\b/i, "").trim() || "Cooldown"
+                                    return liveCd > 0 ? (cleanBase + " · " + liveCd + "s") : "Recovering…"
+                                }
+                                return base
                             }
                         }
                     }
@@ -571,14 +664,21 @@ ColumnLayout {
 
                     GlassButton {
                         objectName: "pinRoute-" + modelData.id
-                        visible: panel.mode === "pinned"
-                        text: panel.pinnedRoute === modelData.id ? "Pinned" : "Pin"
-                        primary: panel.pinnedRoute === modelData.id
+                        text: routeCard.isPinnedRoute ? "Pinned" : "Pin"
+                        primary: routeCard.isPinnedRoute
                         implicitHeight: 30
-                        implicitWidth: 64
+                        implicitWidth: routeCard.isPinnedRoute ? 66 : 50
                         leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
                         enabled: panel.canEdit && !!modelData.enabled && (!routeCard.isPaid || !!modelData.paidOptIn)
-                        onClicked: if (typeof panel.backend.setAgentRoutingMode === "function") panel.backend.setAgentRoutingMode("pinned", modelData.id)
+                        onClicked: {
+                            if (typeof panel.backend.setAgentRoutingMode === "function") {
+                                if (routeCard.isPinnedRoute) {
+                                    panel.backend.setAgentRoutingMode("auto", "")
+                                } else {
+                                    panel.backend.setAgentRoutingMode("pinned", modelData.id)
+                                }
+                            }
+                        }
                     }
 
                     GlassSwitch {
@@ -625,6 +725,17 @@ ColumnLayout {
                               ? (modelData.authDetail || (modelData.hasCredential ? "Signed in" : "CLI sign-in required"))
                               : ((modelData.hasCredential ? "● Key saved in Credential Manager" : "○ No dedicated key saved")
                                  + (modelData.authDetail ? " · " + modelData.authDetail : ""))
+                    }
+
+                    Label {
+                        objectName: "routeTelemetry-" + modelData.id
+                        readonly property string tText: panel.telemetryText(modelData)
+                        visible: tText.length > 0
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: "#3F578A"
+                        textFormat: Text.PlainText
+                        text: tText
                     }
 
                     Rectangle {
@@ -872,6 +983,54 @@ ColumnLayout {
                             }
                         }
 
+                        Flow {
+                            visible: !!modelData.budgetWarning || !!modelData.promoExpiringSoon
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Rectangle {
+                                objectName: "routeBudgetWarning-" + modelData.id
+                                visible: !!modelData.budgetWarning
+                                implicitHeight: 22
+                                implicitWidth: budgetWarnText.implicitWidth + 16
+                                radius: 11
+                                color: "#FFF1D4"
+                                border.width: 1
+                                border.color: "#E8BC6E"
+                                Text {
+                                    id: budgetWarnText
+                                    anchors.centerIn: parent
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                    color: "#8A4F04"
+                                    text: "Near spend cap (" + Math.round(Number(modelData.budgetUsagePct || Math.round(routeCard.spendRatio * 100))) + "%)"
+                                }
+                            }
+
+                            Rectangle {
+                                objectName: "routePromoExpiryWarning-" + modelData.id
+                                visible: !!modelData.promoExpiringSoon
+                                implicitHeight: 22
+                                implicitWidth: promoWarnText.implicitWidth + 16
+                                radius: 11
+                                color: "#FFF1D4"
+                                border.width: 1
+                                border.color: "#E8BC6E"
+                                Text {
+                                    id: promoWarnText
+                                    anchors.centerIn: parent
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                    color: "#8A4F04"
+                                    text: Number(modelData.promoDaysLeft || 0) <= 0
+                                          ? "Promo expires today"
+                                          : ("Promo expires in " + Math.round(Number(modelData.promoDaysLeft || 0)) + "d")
+                                }
+                            }
+                        }
+
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 10
@@ -900,8 +1059,8 @@ ColumnLayout {
                                         width: Math.max(0, Math.min(parent.width, parent.width * routeCard.spendRatio))
                                         height: parent.height
                                         radius: 3
-                                        color: routeCard.spendRatio >= 0.9 ? Theme.error
-                                               : routeCard.spendRatio >= 0.7 ? Theme.warning : Theme.accent
+                                        color: routeCard.spendRatio >= 0.95 ? Theme.error
+                                               : routeCard.spendRatio >= 0.80 ? Theme.warning : Theme.accent
                                     }
                                 }
                             }

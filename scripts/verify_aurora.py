@@ -501,9 +501,14 @@ def main() -> int:
                     phase="result", visible=True, runningTask=False, step=0,
                     title="Desktop task", message="OpenAI (gpt-6.1-terra) reports completion · 4 actions",
                     replyKind="done", awaitingReply=False, pausedTask=False, persistentCard=False,
+                    lastPrompt="Calculate 47 * 13 and copy to Notepad",
+                    promptHistory=["Open Calculator", "Calculate 47 * 13 and copy to Notepad"],
                 )
                 dry.refresh()
                 QTest.qWait(110)
+                if output:
+                    assert dry.dock.grabWindow().save(str(output / "assistant-result-quick-actions-v0163.png"))
+                    screenshot_names.append("assistant-result-quick-actions-v0163.png")
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-reply.png"))
                     screenshot_names.append("assistant-reply.png")
