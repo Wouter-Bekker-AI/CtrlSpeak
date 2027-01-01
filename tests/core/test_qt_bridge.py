@@ -991,6 +991,8 @@ def test_default_auto_enable_arms_only_when_engine_ready_and_ctrl_space_arms_tas
         # 3. Once a free agent key (gemini_free) is saved, Ctrl+Space hotkey immediately arms Assistant + Tasks
         vault_values[store.AGENT_GEMINI_FREE_TARGET] = "AIza-synthetic-ctrl-space-key"
         sysmod.commands.invalidate_route_key_cache()
+        assert not sysmod.commands.effective_agent_route(force=True)
+        store.set_gemini_free_confirmation(vault_values[store.AGENT_GEMINI_FREE_TARGET], True)
         controller = DesktopDictationController(sysmod)
         controller.host.logger = config_paths.get_logger()
         controller._changed = lambda: None
@@ -1194,7 +1196,7 @@ def test_v0161_bridge_refresh_if_stale_and_test_agent_route_billing_lock(google,
     b._agentProbed.connect(lambda: probed.append(True))
     monkeypatch.setattr(
         task_gemini, "test_connection",
-        lambda key, model, route_id="gemini_free": (True, "Verified · 95 ms", 95),
+        lambda key, model, route_id="gemini_free": (True, "Model listed · 95 ms", 95),
     )
     assert b.testAgentRoute("gemini_free") is True
     deadline = time.monotonic() + 4.0
@@ -1205,7 +1207,7 @@ def test_v0161_bridge_refresh_if_stale_and_test_agent_route_billing_lock(google,
     gem_row = next(r for r in b.state["agentRouting"]["routes"] if r["id"] == "gemini_free")
     assert gem_row["testing"] is False
     assert gem_row["lastTestOk"] is True
-    assert gem_row["lastTestLabel"] == "Verified · 95 ms"
+    assert gem_row["lastTestLabel"] == "Model listed · 95 ms"
     assert gem_row["lastTestMs"] == 95
     assert "AIza-free-secret" not in repr(b.state)
 
@@ -1313,3 +1315,62 @@ def test_v0163_bridge_exposes_route_telemetry_and_budget_alert_contract(google, 
     assert live_gem["successRatePct"] == 100
     assert live_gem["recentSuccesses"] == 1
     assert live_gem["recentFailures"] == 0
+
+
+def test_gemini_live_test_and_sharing_through_aurora_bridge(google, monkeypatch, tmp_path):
+    import json
+    from utils import credential_store as store, route_health, task_gemini
+
+    b, values, _ = google
+    c = b.system.commands
+    c.route_health.ledger = route_health.SpendLedger(tmp_path / "guarded-spend.sqlite3")
+    c.assistant.enabled = True
+    key = "AIza-synthetic-first"
+    requests = []
+    started, finished, release = threading.Event(), threading.Event(), threading.Event()
+
+    def post(secret, path, body, **options):
+        requests.append((secret == key, path, json.loads(body)))
+        started.set()
+        assert release.wait(timeout=5)
+        reply = {"candidates": [{"content": {"parts": [{"text": "OK"}]}, "finishReason": "STOP"}],
+                 "usageMetadata": {"promptTokenCount": 7, "totalTokenCount": 8}}
+        return 200, json.dumps(reply).encode(), {}
+
+    def row():
+        return next(item for item in b.state["agentRouting"]["routes"] if item["id"] == "gemini_free")
+
+    monkeypatch.setattr(task_gemini._POOL, "post", post)
+    assert b.saveAgentRouteKey("gemini_free", key)
+    assert row()["status"] == "tier_unconfirmed" and not row()["freeTierConfirmed"]
+    assert not b.testGeminiGeneration("gemini_free")
+    assert not b.testGeminiGeneration("gemini_paid")
+    assert not b.testGeminiGeneration("openai_sub")
+    assert not requests and not c.effective_agent_route()
+    assert b.confirmGeminiFreeTier(True) and row()["freeTierConfirmed"]
+    assert c.effective_agent_route() == "gemini_free"
+    assert store.GEMINI_PLAN_TARGET in values and key not in repr(b.state)
+    for mode in ("window", "desktop", "text"):
+        assert b.setGeminiScope(mode)
+        assert c.snapshot()["geminiScope"] == mode
+    b._agentProbed.connect(finished.set)
+    try:
+        assert b.testGeminiGeneration("gemini_free")
+        assert started.wait(timeout=3)
+        assert not b.testGeminiGeneration("gemini_free")
+        assert not b.confirmGeminiFreeTier(False)
+    finally:
+        release.set()
+    deadline = time.monotonic() + 4
+    while not finished.is_set() and time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    assert finished.is_set()
+    b._on_agent_probed()
+    assert len(requests) == 1 and requests[0][0] and requests[0][1].endswith(":generateContent")
+    assert requests[0][2]["contents"] == [{"role": "user", "parts": [{"text": "Reply with exactly OK."}]}]
+    assert row()["lastTestOk"] and "Generated OK" in row()["lastTestLabel"]
+    assert b.saveAgentRouteKey("gemini_free", "AIza-synthetic-next")
+    assert not row()["freeTierConfirmed"] and not row()["lastTestLabel"]
+    assert not b.testGeminiGeneration("gemini_free") and len(requests) == 1
+    assert b.clearAgentRouteKey("gemini_free") and store.GEMINI_PLAN_TARGET not in values

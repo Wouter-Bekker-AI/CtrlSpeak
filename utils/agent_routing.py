@@ -23,6 +23,7 @@ ROUTE_IDS: tuple[str, ...] = (
 PAID_ROUTE_IDS = frozenset({"gemini_paid", "openai_paid"})
 SUBSCRIPTION_ROUTE_IDS = frozenset({"openai_sub", "antigravity_sub"})
 API_KEY_ROUTE_IDS = frozenset({"gemini_free", "gemini_paid", "openai_paid"})
+GEMINI_ROUTES = frozenset({"gemini_free", "gemini_paid"})
 VISION_ROUTE_IDS = frozenset({"openai_sub", "gemini_free", "gemini_paid", "openai_paid"})
 SUPPORTED_ROUTING_MODES = ("auto", "pinned")
 
@@ -79,13 +80,13 @@ ROUTE_META: dict[str, dict[str, Any]] = {
         "label": "Gemini Free API",
         "shortLabel": "Gemini Free",
         "tier": "free_api",
-        "tierBadge": "FREE API",
+        "tierBadge": "FREE ROUTE",
         "authKind": "api_key",
         "paid": False,
         "vision": True,
         "fullDesktop": True,
         "autonomous": True,
-        "capabilities": "Full dual-monitor vision · independent free project key",
+        "capabilities": "Session screen sharing · Check the project tier in AI Studio",
         "defaultEnabled": True,
         "models": (
             ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
@@ -105,7 +106,7 @@ ROUTE_META: dict[str, dict[str, Any]] = {
         "vision": True,
         "fullDesktop": True,
         "autonomous": True,
-        "capabilities": "Full dual-monitor vision · separate paid key · spend-capped",
+        "capabilities": "Session screen sharing · separate paid key · local spend limits",
         "defaultEnabled": False,
         "models": (
             ("gemini-helium", "Gemini Helium"),
@@ -399,6 +400,8 @@ _BLOCKING_HEALTH = frozenset({
     "credit_exhausted",
     "quota_exhausted",
     "budget_reached",
+    "ledger_unavailable",
+    "tier_unconfirmed",
     "auth_failed",
     "unavailable",
 })
@@ -542,7 +545,7 @@ _UIA_SPARSE_APPS = frozenset({
 })
 VISION_UNAVAILABLE_NOTICE = (
     "Using Antigravity (controls + OCR only) — no vision route is active. "
-    "Sign in to Codex or add a Gemini Free key for screen vision."
+    "Check Gemini screen sharing or sign in to Codex for screen vision."
 )
 VISION_PINNED_NOTICE = (
     "Pinned to Antigravity (controls + OCR only) — switch to Auto or a vision route for screen vision."
@@ -572,20 +575,23 @@ def select_preferred_route(
     health: Mapping[str, str],
     *,
     prefer_vision: bool = False,
+    gemini_images: bool = True,
 ) -> tuple[str, str]:
     """Select the best eligible route, preferring vision when requested without bypassing pin or Paid Opt-In."""
     norm = normalize_agent_routing(config)
-    if norm["mode"] == "pinned":
-        selected = select_initial_route(norm, availability, health, require_vision=False)
-        if prefer_vision and selected and not route_supports_vision(selected):
-            return selected, VISION_PINNED_NOTICE
-        return selected, ""
+    ranked = eligible_routes(norm, availability, health)
+    if not ranked or not prefer_vision:
+        return (ranked[0] if ranked else ""), ""
 
-    if prefer_vision:
-        vision_route = select_initial_route(norm, availability, health, require_vision=True)
-        if vision_route:
-            return vision_route, ""
-    selected = select_initial_route(norm, availability, health, require_vision=False)
-    if prefer_vision and selected and not route_supports_vision(selected):
-        return selected, VISION_UNAVAILABLE_NOTICE
-    return selected, ""
+    # A configured key is not consent to send images. A capability preference
+    # must also respect the user's limit on automatic paid fallback.
+    first = ranked[0]
+    for rid in ranked:
+        if not route_supports_vision(rid) or (rid in GEMINI_ROUTES and not gemini_images):
+            continue
+        if rid != first and is_paid_route(rid) and not norm["routes"][rid]["allow_paid_fallback"]:
+            continue
+        return rid, ""
+    if first in GEMINI_ROUTES:
+        return first, "Gemini uses text and local OCR only. Change screen sharing in Controls for images."
+    return first, VISION_PINNED_NOTICE if norm["mode"] == "pinned" else VISION_UNAVAILABLE_NOTICE

@@ -170,7 +170,8 @@ def verify():
                 target = original()
                 return replace(target, app="CtrlSpeak") if target and target.pid == os.getpid() else target
 
-            with patch("utils.screen_vision._generate", planner), patch.object(
+            with patch("utils.task_gemini._post_generate",
+                       lambda key, model, body, **kw: planner(key, body)), patch.object(
                     command_desktop, "foreground", packaged):
                 click(window, "runAssistantText")
                 done()
@@ -209,7 +210,8 @@ def verify():
 
             field = window.findChild(QQuickItem, "assistantText")
             field.setProperty("text", "Guide me through opening the Guide tab")
-            with patch("utils.screen_vision._generate", coach), patch.object(
+            with patch("utils.task_gemini._post_generate",
+                       lambda key, model, body, **kw: coach(key, body)), patch.object(
                     command_desktop, "foreground", packaged):
                 click(window, "runAssistantText")
                 done()
@@ -270,7 +272,8 @@ def verify():
 
             field = window.findChild(QQuickItem, "assistantText")
             field.setProperty("text", "What does the Guide tab do?")
-            with patch("utils.screen_vision._generate", bad_reply), patch.object(
+            with patch("utils.task_gemini._post_generate",
+                       lambda key, model, body, **kw: bad_reply(key, body)), patch.object(
                     command_desktop, "foreground", packaged):
                 click(window, "runAssistantText")
                 done()
@@ -292,7 +295,8 @@ def verify():
                 return result
 
             field.setProperty("text", "Task go to the Guide tab")
-            with patch("utils.screen_vision._generate", reviewed_planner), patch.object(
+            with patch("utils.task_gemini._post_generate",
+                       lambda key, model, body, **kw: reviewed_planner(key, body)), patch.object(
                     command_desktop, "foreground", packaged):
                 click(window, "runAssistantText")
                 end = time.monotonic() + 8
@@ -419,5 +423,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         os.environ.update(APPDATA=folder, LOCALAPPDATA=folder, CTRLSPEAK_BACKEND="api",
                           CTRLSPEAK_API_URL="http://127.0.0.1:9")
-        with patch("utils.credential_store.load_openai_api_key", lambda: None):
+        with patch("utils.credential_store.load_openai_api_key", lambda: None), patch(
+                "utils.credential_store.gemini_free_confirmed", lambda key: key == "AIza" + "x"*35):
             verify()

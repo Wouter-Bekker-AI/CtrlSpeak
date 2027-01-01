@@ -2,8 +2,8 @@
 
 ## Run a first task
 
-1. Save your OpenAI API key under **System** (stored in Windows Credential Manager), or configure **Gemini** / **Helium** under **Commands → Google AI**.
-2. Open **Commands → Controls** and choose **Auto**, **OpenAI Vision**, **Helium** or **Gemini**. Auto tries OpenAI first, then Helium, then Gemini. The line under **Autonomous tasks** explains what it can see. Choosing an unavailable engine shows its setup steps.
+1. Open **Commands → AI Providers**. Sign in to Codex or Antigravity, or save an agent API key. For **Gemini Free**, choose **Check plan** and check the key’s project in Google AI Studio. Confirm Free Tier in CtrlSpeak only if Google lists that project on the free tier. Use a separate key for a paid project. A legacy Decision 2 session key also needs confirmation for Gemini Free task planning.
+2. Rank the routes for automatic selection or pin one. Paid routes require explicit opt-in. On **Commands → Controls**, review the active provider and **Gemini screen sharing**. It starts at **Text only** each session.
 3. Choose **Start assistant** or press **Ctrl + Space**. Check that the switch marked **Autonomous tasks** is on. If you saved Helium while Commands was off, wait for the login check, then turn on the switch if needed. The examples fill in the request field for editing and wait for **Run**.
 4. Type a request directly in **Controls** or the floating Agent Bar (up to 600 characters). You can also click **Listen** or hold **F8** to speak.
 5. Watch the Agent Bar. For a consequential action, check the app, destination and action on the [review card](DESKTOP_SECURITY.md). **Allow once** applies to that step. Enter credentials yourself.
@@ -26,7 +26,7 @@ Open **Commands → Activity** after a request. The last desktop request shows o
 
 ## Ask about the screen without giving control
 
-Choose **Ask only** in **Commands → Controls** or the Agent Bar with **Autonomous tasks** enabled. Type a question or use **Listen** or **F8**. The switch itself sends nothing. Each question shares a fresh observation with your selected engine, which can consume quota or API credit. OpenAI Vision sees the available monitors. Helium uses control labels and Gemini can also use a window image if enabled.
+Choose **Ask only** in **Commands → Controls** or the Agent Bar with **Autonomous tasks** enabled. Type a question or use **Listen** or **F8**. The switch itself sends nothing. Each question shares a fresh observation with your selected engine, which can consume quota or API credit. OpenAI Vision sees the available monitors. Helium receives text. Gemini follows your session’s screen sharing choice.
 
 **Ask only** accepts an answer or a clarifying question, optionally with visual marks. It cannot click, type, launch programs, move windows or run a workflow, even if a model asks it to. “Explain this screen” also enters this mode. **Esc** cancels a request and keeps the mode on. Choose **End Ask** to clear the conversation and any unfinished question before giving control back. The mode lasts for this assistant session. Normal dictation and separately configured key phrases are independent.
 
@@ -67,13 +67,19 @@ If the planner declares a task complete but the result is unclear, CtrlSpeak can
 
 ## What leaves the PC
 
-In OpenAI Vision mode, CtrlSpeak captures the stitched virtual desktop (with visible password managers blacked out and CtrlSpeak overlays excluded from capture) and sends the request to the OpenAI Responses API (`store: false`) using your Windows Credential Manager key alongside visible active-window control labels, monitor geometry, and step history. In Gemini mode, **Gemini vision** permits sharing the active window area with Gemini 3.5 Flash-Lite. Helium task turns receive text only.
+**OpenAI** vision routes can receive the stitched desktop across monitors. **Antigravity** receives text and control labels. **Gemini** receives task text, control labels, window titles and local OCR where available. **Text only** omits images. **Active window** allows an image of the foreground window area, including anything over it. **All screens** allows the virtual desktop and detailed crops. Selecting a narrower scope interrupts a running request. It cannot recall data already sent.
 
-The CLI uses your existing Antigravity sign-in. There is no automatic switch to a paid API if it fails. The Gemini API route uses Gemini 3.5 Flash-Lite and can make several billable requests, including a final check. The Google AI limit is a local estimate. Decision 2 remains a separate optional control matcher for short commands. Voice transcription follows your speech settings. Typed **Run** skips transcription.
+The Gemini choice applies to both Gemini API routes and legacy Decision 2 task planning, including automatic fallback. It does not control other providers. Pin a route if you want to limit which provider receives a request. Decision 2 short-command matching remains separate. Voice transcription follows your speech settings. Typed **Run** skips transcription.
+
+## Check Gemini and paid usage
+
+**Check** looks up the selected Gemini model and verifies that Google lists text generation support. **Test live** requests a short “OK” response. It sends no screen data or task history and can use quota or incur charges. Neither test checks your actual billing tier. CtrlSpeak remembers your Free Tier confirmation for the key in Windows Credential Manager. Recheck the plan if you change billing in AI Studio.
+
+Spend caps and promo credit are local estimates. A paid request needs a working local spend database and enough estimated budget. If storage fails, the affected route pauses. If a response or its usage is lost, check provider billing and adjust your remaining limits before choosing **Reset spend**. Resetting clears the route’s local totals and unresolved request. It does not change charges at the provider.
 
 ## How CtrlSpeak protects a screen observation
 
-Opening the Agent Bar or listening can prepare one local image for OpenAI Vision. CtrlSpeak reuses it once, for at most 2.5 seconds. A monitor or window change invalidates the image. Cancelling, disabling the assistant or changing engines discards any unused image. If Auto changes engine during a task, start a fresh request.
+Opening the Agent Bar or listening can prepare one local image for a full-desktop vision route. CtrlSpeak reuses it once, for at most 2.5 seconds. A monitor or window change invalidates the image. Cancelling, disabling the assistant or changing engines discards any unused image. If fallback changes what a route can see, CtrlSpeak observes the screen again.
 
 CtrlSpeak masks recognized password managers and Windows security windows, including elevated and overlapping ones. It stops when a protected field has focus or the mask cannot be placed reliably. It filters common credential formats from text sent to a planner. These checks cannot detect every secret inside an ordinary document, picture or web page. Hide sensitive content on **both screens** before using vision. Enter sign-in details yourself.
 

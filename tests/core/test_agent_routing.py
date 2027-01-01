@@ -188,3 +188,19 @@ def test_v0162_gemini_catalog_excludes_deprecated_25_models_and_capability_aware
     cfg["pinned_route"] = "antigravity_sub"
     rid_pin, pin_notice = routing.select_preferred_route(cfg, avail, health, prefer_vision=True)
     assert rid_pin == "antigravity_sub" and "Pinned to Antigravity" in pin_notice
+
+
+def test_text_only_gemini_never_promotes_unapproved_paid_vision():
+    cfg = routing.default_agent_routing()
+    cfg["route_order"] = ["gemini_free", "antigravity_sub", "openai_sub", "gemini_paid", "openai_paid"]
+    cfg["routes"]["openai_paid"].update(enabled=True, paid_opt_in=True, allow_paid_fallback=False)
+    avail = {"gemini_free": True, "openai_paid": True}
+    def preferred():
+        return routing.select_preferred_route(cfg, avail, {}, prefer_vision=True, gemini_images=False)
+
+    rid, notice = preferred()
+    assert rid == "gemini_free" and "text" in notice
+    avail["openai_sub"] = True
+    assert preferred() == ("openai_sub", "")
+    cfg.update(mode="pinned", pinned_route="gemini_free")
+    assert preferred()[0] == "gemini_free"

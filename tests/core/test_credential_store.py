@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from utils import config_paths, credential_store
 from utils.transcription_backend import (
     forget_openai_api_key,
@@ -9,6 +11,9 @@ from utils.transcription_backend import (
     initialize_openai_api_key_from_secure_storage,
     persist_openai_api_key,
 )
+
+
+pytestmark = pytest.mark.core_headless
 
 
 class FakeCredentialBackend:
@@ -63,7 +68,6 @@ def test_saved_openai_key_loads_on_startup_and_can_be_forgotten(monkeypatch) -> 
 
 
 def test_agent_credentials_are_isolated_prefix_validated_and_explicitly_copyable(monkeypatch) -> None:
-    import pytest
 
     backend = _install_fake_backend(monkeypatch)
 
@@ -110,3 +114,20 @@ def test_agent_credentials_are_isolated_prefix_validated_and_explicitly_copyable
     assert credential_store.load_agent_api_key("gemini_free") == "AIza-linux-session-key"
     credential_store.delete_agent_api_key("gemini_free")
     assert credential_store.load_agent_api_key("gemini_free") is None
+
+
+def test_free_plan_confirmation_is_per_key_and_never_in_settings(monkeypatch):
+    vault = _install_fake_backend(monkeypatch)
+    key = "AIza-first-project"
+    credential_store.save_agent_api_key("gemini_free", key)
+    assert not credential_store.gemini_free_confirmed(key)
+    credential_store.set_gemini_free_confirmation(key, True)
+    assert key not in vault.values[credential_store.GEMINI_PLAN_TARGET]
+    assert credential_store.gemini_free_confirmed(credential_store.load_agent_api_key("gemini_free"))
+    assert not credential_store.gemini_free_confirmed("another-project")
+    credential_store.save_agent_api_key("gemini_paid", key)
+    assert not credential_store.gemini_free_confirmed(key)
+    with pytest.raises(credential_store.CredentialStorageError, match="separate"):
+        credential_store.set_gemini_free_confirmation(key, True)
+    credential_store.delete_agent_api_key("gemini_free")
+    assert credential_store.GEMINI_PLAN_TARGET not in vault.values

@@ -272,7 +272,7 @@ def test_gemini_keep_alive_pool_pace_thinking_auto_drop_and_zero_token_test_conn
         route_id="gemini_free",
         getter=lambda key, path, timeout=10.0: (200, ok_meta, {}) if path == "/v1beta/models/gemini-3.5-flash" else (404, b"{}", {}),
     )
-    assert ok is True and label.startswith("Verified · ") and ms >= 1
+    assert ok is True and label.startswith("Model listed · ") and ms >= 1
 
     # HTTP 200 metadata without generateContent or marked deprecated is rejected cleanly (no false Verified!)
     no_gen_meta = json.dumps({"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["embedContent"]}).encode()
@@ -361,3 +361,55 @@ def test_v0163_gemini_single_bounded_5xx_retry_respects_cancel_and_never_retries
             "AIza-k", "gemini-3.5-flash", "{}", None, lambda: state["valid"], poster=cancel_on_502
         )
     assert state["calls"] == 1
+
+
+@pytest.mark.parametrize("metadata", [b"", b"{bad", b"[]", b'{"name":"models/gemini-3.5-flash"}',
+                                      b'{"name":"models/other","supportedGenerationMethods":["generateContent"]}'])
+def test_model_check_rejects_incomplete_or_wrong_metadata(metadata):
+    with pytest.raises(ProviderError):
+        task_gemini.test_connection("test", "gemini-3.5-flash", getter=lambda *a, **kw: (200, metadata, {}))
+
+
+@pytest.mark.parametrize("paid", [False, True])
+def test_live_generation_probe_checks_a_real_response_with_no_user_content(monkeypatch, tmp_path, paid):
+    from utils import route_health, agent_routing
+    rid = "gemini_paid" if paid else "gemini_free"
+    ledger = route_health.SpendLedger(tmp_path / "spend.sqlite3")
+    cfg = agent_routing.default_route_config(rid)
+    key = "secret-never-in-body"
+    requests = []
+    allowed = False
+    monkeypatch.setattr(credential_store, "gemini_free_confirmed", lambda k: allowed and k == key)
+    def run():
+        return task_gemini.test_generation(key, cfg["model"], route_id=rid, ledger=ledger,
+                                           config=cfg, valid=lambda: True)
+    reply = {"usageMetadata": {"promptTokenCount": 6, "totalTokenCount": 15, "candidatesTokenCount": 1},
+             "candidates": [{"content": {"parts": [{"text": "OK"}]}, "finishReason": "STOP"}]}
+    def post(auth, path, body, **kwargs):
+        assert auth == key and path.endswith(cfg["model"] + ":generateContent")
+        assert json.loads(body) == {"contents": [{"role": "user", "parts": [{"text": "Reply with exactly OK."}]}],
+                                    "generationConfig": {"maxOutputTokens": 64}}
+        requests.append(path)
+        return 200, json.dumps(reply).encode(), {}
+    monkeypatch.setattr(task_gemini._POOL, "post", post)
+    with pytest.raises(ProviderError):
+        run()
+    assert not requests
+    if paid:
+        cfg.update(paid_opt_in=True, spending_limit_usd=0)
+        with pytest.raises(ProviderError, match="limit"):
+            run()
+        assert not requests
+        cfg.update(spending_limit_usd=1)
+    allowed = True
+    ok, label, ms = run()
+    assert ok and "Generated OK" in label and "tier" not in label.lower() and ms >= 1
+    state = ledger.snapshot(rid, cfg)
+    assert state["calls"] == 1 and state["inputTokens"] == 6 and state["outputTokens"] == 9
+    assert (state["billedSpendUsd"] > 0) == paid
+    for wrong in ("refusal", "", "content-never-to-be-shown"):
+        reply["candidates"][0]["content"]["parts"][0]["text"] = wrong
+        with pytest.raises(ProviderError, match="No complete OK") as error:
+            run()
+        assert "content-never" not in str(error.value) and key not in str(error.value)
+    assert len(requests) == 4 and ledger.snapshot(rid, cfg)["calls"] == 4

@@ -196,10 +196,10 @@ ColumnLayout {
         if (lbl.indexOf("checking") >= 0 || (panel.probingCli && String(item.authKind || "").indexOf("cli") === 0 && !item.hasCredential)) {
             return { bg: "#E6EEFF", border: "#B7CCFA", fg: "#1A4BB8" }
         }
-        if (key === "rate_limited" || key === "cooldown" || panel.liveCooldownS(item) > 0) {
+        if (key === "tier_unconfirmed" || key === "rate_limited" || key === "cooldown" || panel.liveCooldownS(item) > 0) {
             return { bg: "#FFF1D4", border: "#E8BC6E", fg: "#8A4F04" }
         }
-        if (key === "credit_exhausted" || key === "quota_exhausted" || key === "budget_reached" || key === "auth_failed") {
+        if (key === "credit_exhausted" || key === "quota_exhausted" || key === "budget_reached" || key === "ledger_unavailable" || key === "auth_failed") {
             return { bg: "#FFE5EA", border: "#F0A5B4", fg: "#A91E37" }
         }
         var trulyReady = key === "ready" && !!item.hasCredential && !!item.enabled
@@ -484,6 +484,8 @@ ColumnLayout {
             required property int index
             readonly property bool isActive: modelData.id === panel.activeRoute
             readonly property bool isPaid: !!modelData.paid
+            readonly property bool hasDedicatedKey: modelData.hasDedicatedKey === undefined ? !!modelData.hasCredential : !!modelData.hasDedicatedKey
+            readonly property bool isGemini: modelData.id === "gemini_free" || modelData.id === "gemini_paid"
             readonly property bool isCli: String(modelData.authKind || "").indexOf("cli") === 0
             readonly property bool isPinnedRoute: panel.mode === "pinned" && panel.pinnedRoute === modelData.id
             readonly property int currentCooldownS: panel.liveCooldownS(modelData)
@@ -506,188 +508,201 @@ ColumnLayout {
                 spacing: 10
 
                 // Row 1: Priority ordinal, route name, tier badge, live status + cooldown reset, reorder, enable
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: 9
+                    columns: width < routeActions.implicitWidth + 418 ? 1 : 2
+                    columnSpacing: 9
+                    rowSpacing: 8
 
-                    Rectangle {
-                        implicitWidth: 34
-                        implicitHeight: 34
-                        radius: 11
-                        color: "#E0E9FF"
-                        border.width: 1
-                        border.color: "#C5D5FC"
-                        Label {
-                            anchors.centerIn: parent
-                            text: String(modelData.rank || (index + 1))
-                            color: Theme.accent
-                            font.pixelSize: 15
-                            font.weight: Font.DemiBold
-                        }
-                    }
-
-                    ColumnLayout {
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 120
-                        spacing: 3
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
+                        spacing: 9
+                        Rectangle {
+                            implicitWidth: 34
+                            implicitHeight: 34
+                            radius: 11
+                            color: "#E0E9FF"
+                            border.width: 1
+                            border.color: "#C5D5FC"
                             Label {
-                                text: modelData.label || modelData.id
-                                textFormat: Text.PlainText
+                                anchors.centerIn: parent
+                                text: String(modelData.rank || (index + 1))
+                                color: Theme.accent
                                 font.pixelSize: 15
-                                font.bold: true
-                                color: Theme.text
-                                elide: Text.ElideRight
-                                Layout.maximumWidth: Math.max(120, routeCard.width - 430)
-                            }
-                            Rectangle {
-                                implicitHeight: 20
-                                implicitWidth: tierLabel.implicitWidth + 12
-                                radius: 10
-                                color: routeCard.ts.bg
-                                border.width: 1
-                                border.color: routeCard.ts.border
-                                Text {
-                                    id: tierLabel
-                                    anchors.centerIn: parent
-                                    text: modelData.tierBadge || (routeCard.isPaid ? "PAID · OPT-IN" : "FREE")
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 10
-                                    font.bold: true
-                                    color: routeCard.ts.fg
-                                }
-                            }
-                            Rectangle {
-                                visible: routeCard.isActive
-                                implicitHeight: 20
-                                implicitWidth: activeTagText.implicitWidth + 12
-                                radius: 10
-                                color: "#D2F4E8"
-                                border.width: 1
-                                border.color: "#9ADAC4"
-                                Text {
-                                    id: activeTagText
-                                    anchors.centerIn: parent
-                                    text: "ACTIVE"
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 10
-                                    font.bold: true
-                                    color: "#0B664F"
-                                }
+                                font.weight: Font.DemiBold
                             }
                         }
-                        Label {
+
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            text: modelData.capabilities || ""
-                            textFormat: Text.PlainText
-                            font.pixelSize: 11
-                            color: Theme.muted
-                            elide: Text.ElideRight
-                        }
-                    }
-
-                    Rectangle {
-                        objectName: "agentRouteStatus-" + modelData.id
-                        implicitHeight: 24
-                        implicitWidth: statusPillLabel.implicitWidth + 16
-                        radius: 12
-                        color: routeCard.st.bg
-                        border.width: 1
-                        border.color: routeCard.st.border
-                        Text {
-                            id: statusPillLabel
-                            anchors.centerIn: parent
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                            color: routeCard.st.fg
-                            text: {
-                                var base = String(modelData.statusLabel || modelData.status || "Unknown")
-                                if (panel.probingCli && routeCard.isCli && !modelData.hasCredential && base.toLowerCase().indexOf("checking") < 0) {
-                                    return "Checking…"
+                            Layout.minimumWidth: 120
+                            spacing: 3
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Label {
+                                    text: modelData.label || modelData.id
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 15
+                                    font.bold: true
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                 }
-                                var origCd = Number(modelData.cooldownRemainingS || 0)
-                                if (origCd > 0) {
-                                    var liveCd = routeCard.currentCooldownS
-                                    var cleanBase = base.replace(/\s*[·•-]?\s*\d+s\b/i, "").trim() || "Cooldown"
-                                    return liveCd > 0 ? (cleanBase + " · " + liveCd + "s") : "Recovering…"
+                                Rectangle {
+                                    implicitHeight: 20
+                                    implicitWidth: tierLabel.implicitWidth + 12
+                                    radius: 10
+                                    color: routeCard.ts.bg
+                                    border.width: 1
+                                    border.color: routeCard.ts.border
+                                    Text {
+                                        id: tierLabel
+                                        anchors.centerIn: parent
+                                        text: modelData.tierBadge || (routeCard.isPaid ? "PAID · OPT-IN" : "FREE")
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                        color: routeCard.ts.fg
+                                    }
                                 }
-                                return base
+                                Rectangle {
+                                    visible: routeCard.isActive
+                                    implicitHeight: 20
+                                    implicitWidth: activeTagText.implicitWidth + 12
+                                    radius: 10
+                                    color: "#D2F4E8"
+                                    border.width: 1
+                                    border.color: "#9ADAC4"
+                                    Text {
+                                        id: activeTagText
+                                        anchors.centerIn: parent
+                                        text: "ACTIVE"
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                        color: "#0B664F"
+                                    }
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.capabilities || ""
+                                textFormat: Text.PlainText
+                                font.pixelSize: 11
+                                color: Theme.muted
+                                elide: Text.ElideRight
                             }
                         }
                     }
 
-                    GlassButton {
-                        objectName: "testRouteButton-" + modelData.id
-                        text: modelData.testing ? "Testing…" : "Test"
-                        implicitHeight: 28
-                        implicitWidth: modelData.testing ? 78 : 56
-                        leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
-                        enabled: panel.canEdit && !modelData.testing && (!routeCard.isPaid || !!modelData.paidOptIn)
-                        onClicked: if (typeof panel.backend.testAgentRoute === "function") panel.backend.testAgentRoute(modelData.id)
-                    }
-
-                    GlassButton {
-                        objectName: "resetCooldown-" + modelData.id
-                        visible: routeCard.inCooldown || modelData.status === "credit_exhausted" || modelData.status === "quota_exhausted"
-                        text: "Reset"
-                        implicitHeight: 28
-                        implicitWidth: 62
-                        leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
-                        enabled: panel.canEdit
-                        onClicked: if (typeof panel.backend.resetAgentRouteCooldown === "function") panel.backend.resetAgentRouteCooldown(modelData.id)
-                    }
-
-                    GlassButton {
-                        objectName: "moveRouteUp-" + modelData.id
-                        text: "↑"
-                        Accessible.name: "Move " + modelData.label + " up"
-                        implicitWidth: 32
-                        implicitHeight: 30
-                        leftPadding: 4; rightPadding: 4; topPadding: 2; bottomPadding: 2
-                        enabled: panel.canEdit && index > 0
-                        onClicked: if (typeof panel.backend.moveAgentRoute === "function") panel.backend.moveAgentRoute(modelData.id, -1)
-                    }
-
-                    GlassButton {
-                        objectName: "moveRouteDown-" + modelData.id
-                        text: "↓"
-                        Accessible.name: "Move " + modelData.label + " down"
-                        implicitWidth: 32
-                        implicitHeight: 30
-                        leftPadding: 4; rightPadding: 4; topPadding: 2; bottomPadding: 2
-                        enabled: panel.canEdit && index < panel.routes.length - 1
-                        onClicked: if (typeof panel.backend.moveAgentRoute === "function") panel.backend.moveAgentRoute(modelData.id, 1)
-                    }
-
-                    GlassButton {
-                        objectName: "pinRoute-" + modelData.id
-                        text: routeCard.isPinnedRoute ? "Pinned" : "Pin"
-                        primary: routeCard.isPinnedRoute
-                        implicitHeight: 30
-                        implicitWidth: routeCard.isPinnedRoute ? 66 : 50
-                        leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
-                        enabled: panel.canEdit && !!modelData.enabled && (!routeCard.isPaid || !!modelData.paidOptIn)
-                        onClicked: {
-                            if (typeof panel.backend.setAgentRoutingMode === "function") {
-                                if (routeCard.isPinnedRoute) {
-                                    panel.backend.setAgentRoutingMode("auto", "")
-                                } else {
-                                    panel.backend.setAgentRoutingMode("pinned", modelData.id)
+                    RowLayout {
+                        id: routeActions
+                        Layout.alignment: Qt.AlignRight
+                        spacing: 9
+                        Rectangle {
+                            objectName: "agentRouteStatus-" + modelData.id
+                            implicitHeight: 24
+                            implicitWidth: statusPillLabel.implicitWidth + 16
+                            radius: 12
+                            color: routeCard.st.bg
+                            border.width: 1
+                            border.color: routeCard.st.border
+                            Text {
+                                id: statusPillLabel
+                                anchors.centerIn: parent
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                color: routeCard.st.fg
+                                text: {
+                                    var base = String(modelData.statusLabel || modelData.status || "Unknown")
+                                    if (panel.probingCli && routeCard.isCli && !modelData.hasCredential && base.toLowerCase().indexOf("checking") < 0) {
+                                        return "Checking…"
+                                    }
+                                    var origCd = Number(modelData.cooldownRemainingS || 0)
+                                    if (origCd > 0) {
+                                        var liveCd = routeCard.currentCooldownS
+                                        var cleanBase = base.replace(/\s*[·•-]?\s*\d+s\b/i, "").trim() || "Cooldown"
+                                        return liveCd > 0 ? (cleanBase + " · " + liveCd + "s") : "Recovering…"
+                                    }
+                                    return base
                                 }
                             }
                         }
-                    }
 
-                    GlassSwitch {
-                        objectName: "enableRoute-" + modelData.id
-                        text: ""
-                        Accessible.name: "Enable " + modelData.label
-                        checked: !!modelData.enabled
-                        enabled: panel.canEdit && (!routeCard.isPaid || !!modelData.paidOptIn || !!modelData.enabled)
-                        onClicked: if (typeof panel.backend.setAgentRouteEnabled === "function") panel.backend.setAgentRouteEnabled(modelData.id, checked)
+                        GlassButton {
+                            objectName: "testRouteButton-" + modelData.id
+                            text: modelData.testing ? "Testing…" : routeCard.isGemini ? "Check" : "Test"
+                            Accessible.name: routeCard.isGemini ? "Check model listing without generating text" : "Test " + modelData.label
+                            implicitHeight: 28
+                            implicitWidth: modelData.testing ? 78 : 56
+                            leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
+                            enabled: panel.canEdit && !modelData.testing && (!routeCard.isPaid || !!modelData.paidOptIn)
+                            onClicked: if (typeof panel.backend.testAgentRoute === "function") panel.backend.testAgentRoute(modelData.id)
+                        }
+
+                        GlassButton {
+                            objectName: "resetCooldown-" + modelData.id
+                            visible: routeCard.inCooldown || modelData.status === "credit_exhausted" || modelData.status === "quota_exhausted"
+                            text: "Reset"
+                            implicitHeight: 28
+                            implicitWidth: 62
+                            leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
+                            enabled: panel.canEdit
+                            onClicked: if (typeof panel.backend.resetAgentRouteCooldown === "function") panel.backend.resetAgentRouteCooldown(modelData.id)
+                        }
+
+                        GlassButton {
+                            objectName: "moveRouteUp-" + modelData.id
+                            text: "↑"
+                            Accessible.name: "Move " + modelData.label + " up"
+                            implicitWidth: 32
+                            implicitHeight: 30
+                            leftPadding: 4; rightPadding: 4; topPadding: 2; bottomPadding: 2
+                            enabled: panel.canEdit && index > 0
+                            onClicked: if (typeof panel.backend.moveAgentRoute === "function") panel.backend.moveAgentRoute(modelData.id, -1)
+                        }
+
+                        GlassButton {
+                            objectName: "moveRouteDown-" + modelData.id
+                            text: "↓"
+                            Accessible.name: "Move " + modelData.label + " down"
+                            implicitWidth: 32
+                            implicitHeight: 30
+                            leftPadding: 4; rightPadding: 4; topPadding: 2; bottomPadding: 2
+                            enabled: panel.canEdit && index < panel.routes.length - 1
+                            onClicked: if (typeof panel.backend.moveAgentRoute === "function") panel.backend.moveAgentRoute(modelData.id, 1)
+                        }
+
+                        GlassButton {
+                            objectName: "pinRoute-" + modelData.id
+                            text: routeCard.isPinnedRoute ? "Pinned" : "Pin"
+                            primary: routeCard.isPinnedRoute
+                            implicitHeight: 30
+                            implicitWidth: routeCard.isPinnedRoute ? 66 : 50
+                            leftPadding: 8; rightPadding: 8; topPadding: 3; bottomPadding: 3
+                            enabled: panel.canEdit && !!modelData.enabled && (!routeCard.isPaid || !!modelData.paidOptIn)
+                            onClicked: {
+                                if (typeof panel.backend.setAgentRoutingMode === "function") {
+                                    if (routeCard.isPinnedRoute) {
+                                        panel.backend.setAgentRoutingMode("auto", "")
+                                    } else {
+                                        panel.backend.setAgentRoutingMode("pinned", modelData.id)
+                                    }
+                                }
+                            }
+                        }
+
+                        GlassSwitch {
+                            objectName: "enableRoute-" + modelData.id
+                            text: ""
+                            Accessible.name: "Enable " + modelData.label
+                            checked: !!modelData.enabled
+                            enabled: panel.canEdit && (!routeCard.isPaid || !!modelData.paidOptIn || !!modelData.enabled)
+                            onClicked: if (typeof panel.backend.setAgentRouteEnabled === "function") panel.backend.setAgentRouteEnabled(modelData.id, checked)
+                        }
                     }
                 }
 
@@ -704,7 +719,7 @@ ColumnLayout {
                         implicitHeight: 34
                         model: modelData.models || []
                         textRole: "label"
-                        enabled: panel.canEdit && (modelData.models || []).length > 0
+                        enabled: panel.canEdit && !modelData.testing && (modelData.models || []).length > 0
                         currentIndex: panel.modelIndex(modelData.models, modelData.model)
                         onActivated: {
                             var list = modelData.models || []
@@ -721,10 +736,7 @@ ColumnLayout {
                         color: modelData.hasCredential ? "#0B664F" : Theme.muted
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
-                        text: routeCard.isCli
-                              ? (modelData.authDetail || (modelData.hasCredential ? "Signed in" : "CLI sign-in required"))
-                              : ((modelData.hasCredential ? "● Key saved in Credential Manager" : "○ No dedicated key saved")
-                                 + (modelData.authDetail ? " · " + modelData.authDetail : ""))
+                        text: modelData.authDetail || (modelData.hasCredential ? "Connected" : "Sign-in required")
                     }
 
                     Label {
@@ -808,8 +820,8 @@ ColumnLayout {
                         maximumLength: 256
                         echoMode: TextInput.Password
                         inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                        enabled: panel.canEdit
-                        placeholderText: modelData.hasCredential
+                        enabled: panel.canEdit && !modelData.testing
+                        placeholderText: routeCard.hasDedicatedKey
                                          ? "Dedicated key saved · enter a new key to replace"
                                          : (modelData.id === "openai_paid" ? "Dedicated OpenAI Agent key (sk-…)"
                                             : modelData.id === "gemini_paid" ? "Dedicated Paid Gemini project key (AIza…)"
@@ -826,11 +838,11 @@ ColumnLayout {
                     GlassButton {
                         objectName: "saveRouteKey-" + modelData.id
                         text: "Save key"
-                        primary: !modelData.hasCredential && routeKeyInput.text.trim().length > 0
+                        primary: !routeCard.hasDedicatedKey && routeKeyInput.text.trim().length > 0
                         implicitHeight: 36
                         implicitWidth: 86
                         leftPadding: 10; rightPadding: 10
-                        enabled: panel.canEdit && routeKeyInput.text.trim().length > 0
+                        enabled: panel.canEdit && !modelData.testing && routeKeyInput.text.trim().length > 0
                         onClicked: {
                             if (typeof panel.backend.saveAgentRouteKey === "function"
                                     && panel.backend.saveAgentRouteKey(modelData.id, routeKeyInput.text.trim())) {
@@ -841,34 +853,87 @@ ColumnLayout {
 
                     GlassButton {
                         objectName: "clearRouteKey-" + modelData.id
-                        visible: !!modelData.hasCredential
+                        visible: !!routeCard.hasDedicatedKey
                         text: "Forget"
                         danger: true
                         implicitHeight: 36
                         implicitWidth: 74
                         leftPadding: 10; rightPadding: 10
-                        enabled: panel.canEdit
+                        enabled: panel.canEdit && !modelData.testing
                         onClicked: if (typeof panel.backend.clearAgentRouteKey === "function") panel.backend.clearAgentRouteKey(modelData.id)
                     }
 
                     GlassButton {
                         objectName: modelData.id === "openai_paid" ? "copySttKeyToAgentButton" : ("copySttKey-" + modelData.id)
-                        visible: modelData.id === "openai_paid" && !modelData.hasCredential && panel.sttHasOpenAIKey
+                        visible: modelData.id === "openai_paid" && !routeCard.hasDedicatedKey && panel.sttHasOpenAIKey
                         text: "Copy key from Dictation"
                         implicitHeight: 36
                         leftPadding: 10; rightPadding: 10
-                        enabled: panel.canEdit
+                        enabled: panel.canEdit && !modelData.testing
                         onClicked: if (typeof panel.backend.copySttOpenAIKeyToAgent === "function") panel.backend.copySttOpenAIKeyToAgent()
                     }
 
                     GlassButton {
                         objectName: "importLegacyGemini-" + modelData.id
-                        visible: (modelData.id === "gemini_free" || modelData.id === "gemini_paid") && !modelData.hasCredential && panel.hasLegacyDecisionKey
+                        visible: (modelData.id === "gemini_free" || modelData.id === "gemini_paid") && !routeCard.hasDedicatedKey && panel.hasLegacyDecisionKey
                         text: "Import legacy key"
                         implicitHeight: 36
                         leftPadding: 10; rightPadding: 10
-                        enabled: panel.canEdit
+                        enabled: panel.canEdit && !modelData.testing
                         onClicked: if (typeof panel.backend.importLegacyGeminiKeyToAgent === "function") panel.backend.importLegacyGeminiKeyToAgent(modelData.id)
+                    }
+                }
+
+                RowLayout {
+                    visible: modelData.id === "gemini_free"
+                    Layout.fillWidth: true
+                    spacing: 8
+                    GlassCheck {
+                        objectName: modelData.id === "gemini_free" ? "confirmGeminiFreeTier" : ""
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        enabled: panel.canEdit && !!modelData.hasCredential && !modelData.testing
+                        checked: !!modelData.freeTierConfirmed
+                        text: "I checked that this key’s project shows Free Tier in Google AI Studio."
+                        onClicked: {
+                            if (!panel.backend.confirmGeminiFreeTier(checked))
+                                checked = !!modelData.freeTierConfirmed
+                        }
+                    }
+                    GlassButton {
+                        objectName: modelData.id === "gemini_free" ? "checkGeminiPlan" : ""
+                        text: "Check plan ↗"
+                        Accessible.name: "Check project tier in Google AI Studio"
+                        implicitHeight: 34
+                        topPadding: 5; bottomPadding: 5
+                        onClicked: panel.backend.googleHelp("key")
+                    }
+                }
+
+                RowLayout {
+                    visible: routeCard.isGemini
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Label {
+                        objectName: "liveTestDescription-" + modelData.id
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        color: "#46577D"
+                        text: "Check only reads model details. Test live asks for “OK” without screen data. "
+                              + (routeCard.isPaid ? "API charges may apply." : "Google may charge a billed project. Neither test verifies billing.")
+                    }
+                    GlassButton {
+                        objectName: "generateTest-" + modelData.id
+                        text: "Test live"
+                        Accessible.name: "Test generation on " + modelData.label + ". API charges may apply."
+                        enabled: panel.canEdit && !!modelData.hasCredential && !modelData.testing
+                                 && (routeCard.isPaid ? !!modelData.paidOptIn && modelData.ledgerAvailable !== false
+                                                     : !!modelData.freeTierConfirmed)
+                        implicitHeight: 34
+                        topPadding: 5; bottomPadding: 5
+                        onClicked: panel.backend.testGeminiGeneration(modelData.id)
                     }
                 }
 
@@ -958,7 +1023,7 @@ ColumnLayout {
                                     Layout.preferredWidth: 74
                                     implicitHeight: 32
                                     enabled: panel.canEdit
-                                    text: Number(modelData.spendingLimitUsd || 5).toFixed(2)
+                                    text: Number(modelData.spendingLimitUsd === undefined ? 5 : modelData.spendingLimitUsd).toFixed(2)
                                     placeholderText: "5.00"
                                     color: Theme.text
                                     leftPadding: 8
@@ -1045,7 +1110,9 @@ ColumnLayout {
                                     color: "#6B450A"
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
-                                    text: "Promo left: " + panel.fmtUsd(modelData.promoRemainingUsd)
+                                    text: modelData.ledgerAvailable === false
+                                          ? (modelData.pendingSpend ? "Usage unconfirmed · Check your provider balance" : "Spend tracking unavailable · Paid calls paused")
+                                          : "Promo left: " + panel.fmtUsd(modelData.promoRemainingUsd)
                                           + "  ·  Billed est.: " + panel.fmtUsd(modelData.billedSpendUsd)
                                           + " / " + panel.fmtUsd(modelData.spendingLimitUsd)
                                           + "  ·  " + Number(modelData.calls || 0) + " calls"
@@ -1069,7 +1136,7 @@ ColumnLayout {
                                 text: "Reset spend"
                                 implicitHeight: 28
                                 leftPadding: 9; rightPadding: 9; topPadding: 3; bottomPadding: 3
-                                enabled: panel.canEdit && (Number(modelData.calls || 0) > 0 || Number(modelData.estimatedSpendUsd || 0) > 0)
+                                enabled: panel.canEdit && !modelData.testing && (!!modelData.pendingSpend || Number(modelData.calls || 0) > 0 || Number(modelData.estimatedSpendUsd || 0) > 0)
                                 onClicked: if (typeof panel.backend.resetAgentRouteSpend === "function") panel.backend.resetAgentRouteSpend(modelData.id)
                             }
                         }

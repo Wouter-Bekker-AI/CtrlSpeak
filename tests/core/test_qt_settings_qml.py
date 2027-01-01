@@ -488,6 +488,21 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         def refreshAgentRoutesIfStale(self):
             calls.append(("refresh_if_stale",))
 
+        @Slot(str, result=bool)
+        def setGeminiScope(self, scope):
+            calls.append(("gemini_scope", scope))
+            return True
+
+        @Slot(str, result=bool)
+        def testGeminiGeneration(self, rid):
+            calls.append(("generate", rid))
+            return True
+
+        @Slot(bool, result=bool)
+        def confirmGeminiFreeTier(self, enabled):
+            calls.append(("tier", enabled))
+            return True
+
         @Slot(str)
         def testAgentRoute(self, route_id):
             calls.append(("test_route", route_id))
@@ -600,7 +615,7 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
             "key": "f8",
             "helium": True,
             "vision": False,
-            "ai": {"connected": False, "cap": 1, "share": False},
+            "ai": {"connected": True, "cap": 1, "share": False},
             "agentRouteId": "antigravity_sub",
             "agentRouteLabel": "Antigravity Sub",
             "agentModelLabel": "Helium High",
@@ -707,6 +722,12 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         cfg_btn = visual_child(window.contentItem(), "configureAiProvidersButton")
         assert cfg_btn is not None and cfg_btn.isVisible()
 
+        assert visual_child(window.contentItem(), "geminiText").property("primary")
+        for option, scope in (("geminiWindow", "window"), ("geminiDesktop", "desktop"), ("geminiText", "text")):
+            button = visual_child(window.contentItem(), option)
+            assert button.isVisible() and QMetaObject.invokeMethod(button, "click")
+            assert ("gemini_scope", scope) in calls
+
         # Open AI Providers tab via Configure button -> triggers refreshAgentRoutesIfStale & shows all 5 cards.
         assert QMetaObject.invokeMethod(cfg_btn, "click")
         QTest.qWait(120)
@@ -724,6 +745,12 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         assert not visual_child(root_item, "agentRoutingVisionBanner").isVisible()
         for rid in ("openai_sub", "antigravity_sub", "gemini_free", "gemini_paid", "openai_paid"):
             assert visual_child(root_item, f"agentRouteCard-{rid}") is not None, f"Missing card {rid}"
+
+        assert not visual_child(root_item, "generateTest-gemini_free").isEnabled()
+        assert not visual_child(root_item, "generateTest-gemini_paid").isEnabled()
+        assert "Neither test verifies billing" in visual_child(root_item, "liveTestDescription-gemini_free").property("text")
+        assert visual_child(root_item, "testRouteButton-gemini_free").property("text") == "Check"
+        assert visual_child(root_item, "checkGeminiPlan").isVisible()
 
         # Test route button respects Paid Opt-In lock and displays verified inline badge.
         assert visual_child(root_item, "testRouteButton-openai_sub").isEnabled()
@@ -805,6 +832,24 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         assert ("paid_policy", "gemini_paid", True, False) in calls
         assert ("budget", "gemini_paid", 10.0, "2027-03-31", 5.0) in calls
         assert ("copy_stt_key",) in calls
+
+        # Saving a key enables the plan confirmation. Only confirmed keys can request a live generation.
+        with_key = [dict(r) for r in sample_routing["routes"]]
+        free = next(r for r in with_key if r["id"] == "gemini_free")
+        free.update(hasCredential=True, freeTierConfirmed=False, status="tier_unconfirmed")
+        bridge._publish(agentRouting={**sample_routing, "routes": with_key})
+        QTest.qWait(30)
+        confirm = visual_child(root_item, "confirmGeminiFreeTier")
+        assert confirm.isVisible() and confirm.isEnabled() and QMetaObject.invokeMethod(confirm, "click")
+        assert ("tier", True) in calls
+        assert not visual_child(root_item, "generateTest-gemini_free").isEnabled()
+        bridge._publish(agentRouting={**sample_routing, "routes": [
+            dict(r, freeTierConfirmed=True, status="ready") if r is free else r for r in with_key
+        ]})
+        QTest.qWait(30)
+        live = visual_child(root_item, "generateTest-gemini_free")
+        assert live.isVisible() and live.isEnabled() and QMetaObject.invokeMethod(live, "click")
+        assert calls.count(("generate", "gemini_free")) == 1
 
         # Switch to Activity tab (section 3) -> verify new route engine label, failover notice, Recent Runs, and Copy diagnostic JSON.
         commands_view.setProperty("section", 3)

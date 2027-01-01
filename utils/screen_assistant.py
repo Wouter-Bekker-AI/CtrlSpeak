@@ -28,6 +28,16 @@ class ScreenAssistant:
         self.previous = self.last_hit = self.last_tab = None
         self.clear_numbers()
 
+    # This grant belongs to the running assistant session, never to a saved API key.
+    @property
+    def vision(self):
+        return self.gemini_scope in ("window", "desktop")
+
+    @vision.setter
+    def vision(self, enabled):
+        # The original checkbox only ever granted the active window.
+        self.gemini_scope = "window" if enabled else "text"
+
     def clear_numbers(self):
         self.pages = ()
         self.page = 0

@@ -792,6 +792,7 @@ def test_effective_task_provider_auto_precedence_and_native_tray_callbacks(rig, 
     c._codex_signed_in = True
     assert c.effective_agent_route(force=True) == "openai_sub"
     assert c.effective_task_provider(force=True) == "openai"
+    monkeypatch.setattr(voice.credential_store, "gemini_free_confirmed", lambda key: key == "synthetic-gemini-key")
     c.set_decision("synthetic-gemini-key", 1, False)
     assert c.effective_task_provider(force=True) == "openai"
     c.planner = "agy"
@@ -831,6 +832,7 @@ def test_window_command_miss_falls_back_to_runner_and_full_desktop_survives_focu
 
     c = rig.cmd
     c.configure(True, True, True, "f8")
+    monkeypatch.setattr(voice.credential_store, "gemini_free_confirmed", lambda key: key == "synthetic-gemini-key")
     c.set_decision("synthetic-gemini-key", 1, False)
     c.assistant.enabled = True
     c.assistant.tasks = True
@@ -1012,7 +1014,15 @@ def test_v01520_snapshot_batch_narration_uipi_notice_and_prepare_capture(rig, mo
     assert c.prepare_capture() is False  # controls-only Antigravity route does not prefetch desktop
     c.set_decision("synthetic-gemini", 1, False)
     c.set_task_provider("gemini")
-    assert c.prepare_capture() is True  # v0.16.2: active Decision 2 Gemini Free gets full-desktop vision
+    assert not c.prepare_capture()  # no plan confirmation or image permission
+    monkeypatch.setattr(credential_store, "gemini_free_confirmed", lambda key: key == "synthetic-gemini")
+    c.invalidate_route_key_cache("gemini_free")
+    assert c.effective_agent_route() == "gemini_free"
+    c.assistant.tasks = True
+    assert not c.prepare_capture()
+    assert c.set_gemini_scope("window") and not c.prepare_capture()
+    assert c.set_gemini_scope("desktop") and c.prepare_capture()
+    assert c.set_gemini_scope("text") and not c.prepare_capture()
 
     c.codex_binary = "codex.exe"
     c._codex_signed_in = True
@@ -1241,12 +1251,15 @@ def test_v0161_throttled_cli_probe_badges_and_zero_token_test_agent_route(rig, m
     # 4. Zero-token test_agent_route succeeds on opted-in/free routes & clears stale auth_failed
     c.agent_keys = {"gemini_free": "AIza-test-free"}
     c.route_health.record_error("gemini_free", route_health.ProviderError("gemini_free", "auth_failed", "Bad key"))
-    monkeypatch.setattr(task_gemini, "test_connection", lambda key, model, route_id="gemini_free": (True, "Verified · 120 ms", 120))
+    monkeypatch.setattr(task_gemini, "test_connection", lambda key, model, route_id="gemini_free": (True, "Model listed · 120 ms", 120))
     res_gem = c.test_agent_route("gemini_free")
-    assert res_gem["lastTestOk"] is True and "Verified" in res_gem["lastTestLabel"] and res_gem["lastTestMs"] == 120
+    assert res_gem["lastTestOk"] is True and "Model listed" in res_gem["lastTestLabel"] and res_gem["lastTestMs"] == 120
     snap2 = c.agent_routing_snapshot()
     gem_row = next(r for r in snap2["routes"] if r["id"] == "gemini_free")
-    assert gem_row["status"] == "ready" and gem_row["lastTestOk"] is True and gem_row["lastTestMs"] == 120
+    assert gem_row["status"] == "tier_unconfirmed" and not gem_row["eligible"]
+    assert gem_row["lastTestOk"] is True and gem_row["lastTestMs"] == 120
+    monkeypatch.setattr(voice.credential_store, "gemini_free_confirmed", lambda key: key == "AIza-test-free")
+    assert c.route_health_map(c.route_availability(force=True))["gemini_free"] == "ready"
 
     # 5. Antigravity test_agent_route surfaces dual-bucket 0% quota accurately
     monkeypatch.setattr(command_planner, "login_status", lambda b: (True, "Signed in"))

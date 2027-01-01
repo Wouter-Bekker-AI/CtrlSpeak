@@ -155,7 +155,8 @@ class Commands:
         self.last_failover_reason = ""
         self.vision_notice = ""
         self._agent_keys_cache = {}
-        self._agent_keys_checked = 0.0
+        self._free_tier_checked = 0.0
+        self._free_tier_confirmed = False
         self.task_provider = ""
         self.task_model = task_openai.DEFAULT_OPENAI_TASK_MODEL
         self._openai_ready_cache = False
@@ -267,6 +268,7 @@ class Commands:
                 self._prompt_history.clear()
                 self._last_user_prompt = ""
                 self.decision.configure("", 1, False)
+                self.invalidate_route_key_cache("gemini_free")
                 self.planner = ""
                 self.conversation.clear()
                 self.clear_annotations()
@@ -281,6 +283,7 @@ class Commands:
                 self.assistant.vision = False
             self.decision.configure(key.strip() if key is not None else None, cap, labels,
                                     remember=remember)
+            self.invalidate_route_key_cache("gemini_free")
 
     def set_planner(self, binary):
         with self.lock:
@@ -298,19 +301,41 @@ class Commands:
         explicit_map = getattr(self, "agent_keys", None)
         if isinstance(explicit_map, dict) and str(explicit_map.get(route_id) or "").strip():
             return True
-        now = time.monotonic()
-        if not force and route_id in self._agent_keys_cache and (now - self._agent_keys_checked) < 1.0:
-            return bool(self._agent_keys_cache[route_id])
-        ready = credential_store.has_agent_api_key(route_id)
-        self._agent_keys_cache[route_id] = ready
-        self._agent_keys_checked = now
-        return ready
+        with self.lock:
+            now = time.monotonic()
+            cached = self._agent_keys_cache.get(route_id)
+            if not force and cached and now - cached[0] < 1.0:
+                return cached[1]
+            ready = credential_store.has_agent_api_key(route_id)
+            self._agent_keys_cache[route_id] = (now, ready)
+            return ready
 
-    def invalidate_route_key_cache(self) -> None:
+    def invalidate_route_key_cache(self, route_id: str = "") -> None:
         with self.lock:
             self._agent_keys_cache.clear()
-            self._agent_keys_checked = 0.0
+            self._free_tier_checked = 0.0
             self._openai_ready_checked = 0.0
+            if route_id and not self._route_test_state[route_id]["testing"]:
+                self.set_route_test_result(route_id, False, "")
+
+    def _free_tier_ready(self):
+        # Polling the UI must not read three credentials on every frame. The
+        # request path checks the actual key and marker again before any POST.
+        with self.lock:
+            now = time.monotonic()
+            if not self._free_tier_checked or now - self._free_tier_checked >= 1.0:
+                self._free_tier_confirmed = credential_store.gemini_free_confirmed(task_gemini.active_free_key(self))
+                self._free_tier_checked = now
+            return self._free_tier_confirmed
+
+    def confirm_gemini_free_tier(self, checked: bool) -> None:
+        with self.lock:
+            if self.busy() or self._route_test_state["gemini_free"]["testing"]:
+                raise Unavailable("Finish the current request first.")
+            credential_store.set_gemini_free_confirmation(task_gemini.active_free_key(self), checked)
+            self.invalidate_route_key_cache("gemini_free")
+            if not checked and not self.effective_agent_route():
+                self.assistant.tasks = False
 
     def refresh_route_probes(self) -> None:
         """Probe Codex CLI & Antigravity CLI sign-in + read-only quota off the Qt UI thread."""
@@ -328,9 +353,7 @@ class Commands:
             self._agy_detail = agy_detail
             self._cli_probed_once = True
             self._cli_last_probed_at = self.clock()
-            self._agent_keys_cache.clear()
-            self._agent_keys_checked = 0.0
-            self._openai_ready_checked = 0.0
+            self.invalidate_route_key_cache()
         if agy_usage.get("ok"):
             self.route_health.set_quota_info(
                 "antigravity_sub",
@@ -413,8 +436,8 @@ class Commands:
                 self._route_test_state[rid] = dict(result)
         return dict(result, routeId=rid)
 
-    def test_agent_route(self, route_id: str) -> dict:
-        """Run a zero-token read-only connectivity/auth probe for one route (respects Paid Opt-In lock)."""
+    def test_agent_route(self, route_id: str, *, generate=False) -> dict:
+        """Check connectivity by default. A separate explicit action tests Gemini generation."""
         rid = str(route_id or "").strip().lower()
         if rid not in agent_routing.ROUTE_META:
             return {"routeId": rid, "testing": False, "lastTestOk": False, "lastTestLabel": "Unknown route.", "lastTestMs": 0}
@@ -429,9 +452,9 @@ class Commands:
         if agent_routing.is_paid_route(rid) and not rcfg.get("paid_opt_in"):
             return self.set_route_test_result(rid, False, "Enable Paid Opt-In before testing.", 0)
         if agent_routing.is_paid_route(rid):
-            ok_budget, _ = self.route_health.ledger.check_budget(rid, rcfg)
+            ok_budget, summary = self.route_health.ledger.check_budget(rid, rcfg)
             if not ok_budget:
-                return self.set_route_test_result(rid, False, "Local spending limit reached.", 0)
+                return self.set_route_test_result(rid, False, summary["ledgerError"] or "Local spending limit reached.", 0)
 
         t0 = time.perf_counter()
         try:
@@ -502,18 +525,35 @@ class Commands:
                 return self.set_route_test_result(rid, ok, label, ms)
 
             # gemini_free / gemini_paid
-            key = task_gemini.resolve_gemini_key(rid, self)
-            if not key and rid == "gemini_free" and self.decision.enabled and getattr(self.decision, "_key", ""):
-                key = str(self.decision._key or "").strip()
+            def current_key():
+                return (task_gemini.active_free_key(self) if rid == "gemini_free"
+                        else task_gemini.resolve_gemini_key(rid, self))
+
+            key = current_key()
             if not key:
                 return self.set_route_test_result(rid, False, "Key needed", 0)
-            ok, label, ms = task_gemini.test_connection(key, rcfg["model"], route_id=rid)
-            if ok:
+
+            def current():
+                return (self.agent_routing["routes"][rid] == rcfg and current_key() == key
+                        and (not generate or rid != "gemini_free" or credential_store.gemini_free_confirmed(key)))
+
+            if generate:
+                ok, label, ms = task_gemini.test_generation(
+                    key, rcfg["model"], route_id=rid, config=rcfg, ledger=self.route_health.ledger, valid=current
+                )
+            else:
+                ok, label, ms = task_gemini.test_connection(key, rcfg["model"], route_id=rid)
+            if not current():
+                return self.set_route_test_result(rid, False, "Settings changed. Test again.", 0)
+            if ok and generate:
+                self.route_health.record_success(rid, latency_ms=ms)
+            elif ok:
                 self._clear_recoverable_auth_health(rid)
             return self.set_route_test_result(rid, ok, label, ms)
         except ProviderError as err:
             ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
-            self.route_health.record_error(rid, err)
+            if err.kind not in ("tier_unconfirmed", "invalid_response"):
+                self.route_health.record_error(rid, err)
             return self.set_route_test_result(rid, False, err.safe_message, ms)
         except Exception:
             ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
@@ -532,6 +572,8 @@ class Commands:
             codex_ready = bool(self.codex_binary and self._codex_signed_in)
             agy_ready = bool(self.planner or self._agy_signed_in)
             dec_ready = bool(self.decision.enabled)
+            if force:
+                self._free_tier_checked = 0.0
         return {
             "openai_sub": codex_ready,
             "antigravity_sub": agy_ready,
@@ -540,15 +582,20 @@ class Commands:
             "openai_paid": self._has_agent_key("openai_paid", force=force),
         }
 
+    def _route_status(self, rid, cfg, has_credential):
+        info = self.route_health.effective_status(rid, cfg, has_credential=has_credential)
+        if rid == "gemini_free" and has_credential:
+            if not self._free_tier_ready():
+                info.update(status="tier_unconfirmed", cooldownRemainingS=0)
+        return info
+
     def route_health_map(self, availability: dict[str, bool]) -> dict[str, str]:
         out: dict[str, str] = {}
         with self.lock:
             routes_cfg = self.agent_routing.get("routes") or {}
         for rid in agent_routing.ROUTE_IDS:
             cfg = routes_cfg.get(rid) or agent_routing.default_route_config(rid)
-            out[rid] = self.route_health.effective_status(
-                rid, cfg, has_credential=bool(availability.get(rid))
-            )["status"]
+            out[rid] = self._route_status(rid, cfg, bool(availability.get(rid)))["status"]
         return out
 
     def set_agent_routing(self, config: dict, *, persist: bool = False) -> dict:
@@ -564,6 +611,9 @@ class Commands:
                     if not config_paths.save_settings():
                         config_paths.settings["agent_routing"] = old_saved
                         raise Unavailable("Could not save AI routing settings.")
+            for rid, rcfg in normalized_cfg["routes"].items():
+                if rcfg["model"] != self.agent_routing["routes"][rid]["model"]:
+                    self._route_test_state[rid]["lastTestLabel"] = ""
             self.agent_routing = normalized_cfg
             # Keep legacy task_model synced with active OpenAI route model.
             if normalized_cfg["mode"] == "pinned" and normalized_cfg["pinned_route"]:
@@ -600,7 +650,7 @@ class Commands:
                 if not cfg.get("enabled"):
                     return False
                 avail = self.route_availability(force=True)
-                if not avail.get(target):
+                if not avail.get(target) or self.route_health_map(avail).get(target) == "tier_unconfirmed":
                     return False
                 updated["mode"] = "pinned"
                 updated["pinned_route"] = target
@@ -642,7 +692,9 @@ class Commands:
                 return "openai_paid", "", prefer_vision
             if cfg["mode"] == "pinned" and cfg["pinned_route"] == "openai_paid":
                 return "openai_paid", "", prefer_vision
-        selected, notice = agent_routing.select_preferred_route(cfg, avail, health, prefer_vision=prefer_vision)
+        selected, notice = agent_routing.select_preferred_route(
+            cfg, avail, health, prefer_vision=prefer_vision, gemini_images=self.assistant.vision
+        )
         if selected:
             return selected, notice, prefer_vision
         if has_explicit_openai and chosen_legacy in ("", "openai"):
@@ -727,7 +779,7 @@ class Commands:
         if chosen == "helium":
             return bool(self.planner or self._agy_signed_in)
         if chosen == "gemini":
-            return bool(self._has_agent_key("gemini_free", force=force) or self.decision.enabled)
+            return any(self._provider_ready(rid, force=force) for rid in agent_routing.GEMINI_ROUTES)
         return bool(self.effective_agent_route(force=force))
 
     def set_task_provider(self, provider: str, model: str | None = None, *, persist: bool = False):
@@ -800,7 +852,6 @@ class Commands:
     def agent_routing_snapshot(self, *, force_keys: bool = False) -> dict:
         """Build complete UI-ready agentRouting state matching AuroraBridge contract (zero secrets)."""
         avail = self.route_availability(force=force_keys)
-        health_map = self.route_health_map(avail)
         active = self.effective_agent_route(force=force_keys)
         try:
             stt_has_openai = bool(credential_store.load_openai_api_key())
@@ -829,7 +880,7 @@ class Commands:
             meta = agent_routing.ROUTE_META[rid]
             rcfg = cfg["routes"][rid]
             has_cred = bool(avail.get(rid))
-            hinfo = self.route_health.effective_status(rid, rcfg, has_credential=has_cred)
+            hinfo = self._route_status(rid, rcfg, has_cred)
             spend = self.route_health.ledger.snapshot(rid, rcfg)
             st = hinfo["status"]
             eligible, _elig_reason = agent_routing.is_route_eligible(
@@ -871,6 +922,8 @@ class Commands:
                 "authKind": meta["authKind"],
                 "hasCredential": has_cred,
                 "authDetail": auth_detail,
+                "hasDedicatedKey": self._has_agent_key(rid) if rid == "gemini_free" else has_cred,
+                "freeTierConfirmed": rid == "gemini_free" and has_cred and st != "tier_unconfirmed",
                 "quotaRemainingPct": int(hinfo["quotaRemainingPct"]),
                 "quotaResetIso": str(hinfo["quotaResetIso"] or ""),
                 "status": st,
@@ -894,6 +947,8 @@ class Commands:
                 "lastTestMs": int(tstate.get("lastTestMs") or 0),
                 "promoCreditUsd": float(rcfg["promo_credit_usd"]),
                 "promoExpiry": str(rcfg["promo_expiry"]),
+                "ledgerAvailable": spend["ledgerAvailable"],
+                "pendingSpend": spend["pendingSpend"],
                 "promoRemainingUsd": float(spend["promoRemainingUsd"]),
                 "spendingLimitUsd": float(rcfg["spending_limit_usd"]),
                 "estimatedSpendUsd": float(spend["estimatedSpendUsd"]),
@@ -1026,15 +1081,27 @@ class Commands:
         task_desktop._clear_prefetched()
 
     def _route_uses_full_desktop(self, route_id: str) -> bool:
-        if route_id in ("openai_sub", "openai_paid", "gemini_paid"):
-            return True
-        if route_id == "gemini_free":
-            if self._has_agent_key("gemini_free"):
+        if route_id in agent_routing.GEMINI_ROUTES:
+            return self.assistant.gemini_scope == "desktop"
+        return route_id in ("openai_sub", "openai_paid")
+
+    def set_gemini_scope(self, scope: str) -> bool:
+        """Allow revocation at any time, never expand a running request."""
+        levels = ("text", "window", "desktop")
+        with self.lock:
+            if scope not in levels or (scope != "text" and not self.assistant.enabled):
+                return False
+            current = self.assistant.gemini_scope
+            if current == scope:
                 return True
-            if self.decision.enabled and str(getattr(self.decision, "_key", "") or "").strip():
-                from utils import screen_vision
-                return screen_vision._generate is screen_vision._ORIG_GENERATE
-        return False
+            if self.busy():
+                if levels.index(scope) > levels.index(current):
+                    return False
+                self.cancel(preserve_pause=False)
+            self.assistant.gemini_scope = scope
+            self.discard_capture()
+            self.vision_notice = ""
+            return True
 
     def prepare_capture(self, active_target=None) -> bool:
         """Warm-capture full desktop + UIA ahead of Turn 1 (Agent Bar open or voice command)."""
@@ -1309,7 +1376,7 @@ class Commands:
                 meta = agent_routing.ROUTE_META[rid]
                 rcfg = cfg["routes"][rid]
                 has_cred = bool(avail.get(rid))
-                hinfo = self.route_health.effective_status(rid, rcfg, has_credential=has_cred)
+                hinfo = self._route_status(rid, rcfg, has_cred)
                 ok, _ = agent_routing.is_route_eligible(rid, cfg, has_credential=has_cred, health_status=hinfo["status"])
                 cli_installed = codex_installed if rid == "openai_sub" else (agy_installed if rid == "antigravity_sub" else True)
                 compact_routes.append({
@@ -1374,6 +1441,7 @@ class Commands:
                         reducedMotion=self.host.settings.get("reduced_motion") is True,
                         voiceDetected=bool(job and job.speaking and self.phase == "listening"),
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
+                        geminiScope=self.assistant.gemini_scope,
                         tasks=self.assistant.tasks, runningTask=running_task,
                         canSteer=bool(running_task and self.assistant.enabled and not self.guide
                                       and not self.ask_only and getattr(job.task, "autonomous", False)),

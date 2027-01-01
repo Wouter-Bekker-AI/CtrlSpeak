@@ -326,6 +326,8 @@ class Runner:
         vision_notice = ""
         if hasattr(commands, "effective_agent_route_for_goal"):
             initial_route, vision_notice, self.vision_preferred = commands.effective_agent_route_for_goal(goal)
+            if not initial_route:
+                raise Unavailable("No eligible task route. Check the key, plan and limits under AI Providers.")
         else:
             initial_route = (
                 commands.effective_agent_route() if hasattr(commands, "effective_agent_route") else ""
@@ -380,29 +382,13 @@ class Runner:
                 self.share_image = False
                 self.full_desktop = False
                 self.autonomous = False
-            elif rid == "gemini_paid":
-                self.route = f"Gemini Paid ({self.model})"
-                self.share_image = True
-                self.full_desktop = True
-                self.autonomous = True
-            else:  # gemini_free
-                has_dedicated = hasattr(commands, "_has_agent_key") and commands._has_agent_key("gemini_free")
-                dec = getattr(commands, "decision", None)
-                has_live_decision_key = bool(
-                    getattr(dec, "enabled", False)
-                    and str(getattr(dec, "_key", "") or "").strip()
-                    and screen_vision._generate is screen_vision._ORIG_GENERATE
+            elif rid in agent_routing.GEMINI_ROUTES:
+                self.route = f"{agent_routing.route_label(rid, short=True)} ({self.model})"
+                self.share_image = commands.assistant.vision
+                self.full_desktop = getattr(commands.assistant, "gemini_scope", "text") == "desktop"
+                self.autonomous = self.full_desktop or rid == "gemini_paid" or (
+                    hasattr(commands, "_has_agent_key") and commands._has_agent_key(rid)
                 )
-                if has_dedicated or has_live_decision_key:
-                    self.route = f"Gemini Free ({self.model})"
-                    self.share_image = True
-                    self.full_desktop = True
-                    self.autonomous = True
-                else:
-                    self.route = "Gemini"
-                    self.share_image = bool(commands.assistant.vision)
-                    self.full_desktop = False
-                    self.autonomous = False
         else:
             # Legacy provider fallback (e.g. lightweight mocked commands in unit tests).
             self.route_id = ""
@@ -509,7 +495,8 @@ class Runner:
                     in_tok = int(usage.get("input_tokens") or 0)
                     out_tok = int(usage.get("output_tokens") or 0)
                     if in_tok or out_tok:
-                        health.ledger.record_usage(rid, model, in_tok, out_tok, route_cfg)
+                        if not usage.get("metered"):
+                            health.ledger.record_usage(rid, model, in_tok, out_tok, route_cfg)
                         if agent_routing.is_paid_route(rid):
                             from utils.route_health import estimate_cost_usd
                             self.trace.add_cost(estimate_cost_usd(model, in_tok, out_tok))
@@ -532,6 +519,8 @@ class Runner:
                     reason_text = f"{reason_text} · {cooldown_s}s"
                 self._failed_over = True
                 self._apply_route(next_rid)
+                if next_rid in agent_routing.GEMINI_ROUTES and not self.share_image:
+                    self.c.set_vision_notice("Gemini uses text and local OCR only. Change screen sharing in Controls for images.")
                 new_label = agent_routing.route_label(next_rid, short=True)
                 notice = f"Switched from {old_label} ({reason_text}) → {new_label}"
                 if hasattr(self.c, "set_fallback_notice"):
@@ -708,7 +697,7 @@ class Runner:
                     raise Unavailable("Protected password manager window. Review required.")
                 self._contact = owner
             patch = screen_vision._patch((x, y))
-            source = "OpenAI" if self.full_desktop else "Gemini"
+            source = "OpenAI" if self.provider == "openai" else "Gemini"
             risk = _risk_at(view, (x, y))
             label = (risk.name or risk.help or risk.automation) if risk else "Visual target"
             return Hit(view.target, "region", label, (x-10, y-10, 20, 20),
@@ -1418,11 +1407,11 @@ class Runner:
                 avail = self.c.route_availability(force=False)
                 health_map = self.c.route_health_map(avail)
                 cfg = getattr(self.c, "agent_routing", agent_routing.default_agent_routing())
-                promoted, v_notice = agent_routing.select_preferred_route(cfg, avail, health_map, prefer_vision=True)
-                promoted_has_vision = bool(
-                    promoted
-                    and agent_routing.route_supports_vision(promoted)
-                    and (promoted != "gemini_free" or not hasattr(self.c, "_route_uses_full_desktop") or self.c._route_uses_full_desktop("gemini_free"))
+                promoted, v_notice = agent_routing.select_preferred_route(
+                    cfg, avail, health_map, prefer_vision=True, gemini_images=self.c.assistant.vision
+                )
+                promoted_has_vision = agent_routing.route_supports_vision(promoted) and (
+                    promoted not in agent_routing.GEMINI_ROUTES or self.c.assistant.vision
                 )
                 if promoted and promoted != self.route_id and promoted_has_vision:
                     self.vision_preferred = True

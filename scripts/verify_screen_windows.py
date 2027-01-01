@@ -377,7 +377,7 @@ def verify(root):
     assert tabs.isMinimized() and not other.isMinimized()
     speak("Restore it", pointer=False)
     assert not tabs.isMinimized()
-    other.setWindowTitle("CtrlSpeak 0.16.4 · Aurora Glass")
+    other.setWindowTitle("CtrlSpeak 0.16.5 · Aurora Glass")
     speak("Minimize the Control Speak window", pointer=False)
     assert other.isMinimized()
     speak("Restore it", pointer=False)
@@ -492,8 +492,11 @@ def verify(root):
             payload = json.dumps(dict(action=line, expect="Search results", review=False))
             return {"usageMetadata": {"promptTokenCount": 200, "totalTokenCount": 250},
                     "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": payload}]}}]}
-        with patch("utils.screen_vision._generate", planner):
-            speak(f"Open {active.app} and search for houses in Pretoria", "Gemini reports completion")
+        with patch("utils.credential_store.gemini_free_confirmed", lambda key: key == "synthetic-task-key-123"), patch(
+                "utils.task_gemini._post_generate", lambda key, model, body, **kw: planner(key, body)):
+            assert cmd.snapshot()["geminiScope"] == "text"
+            speak(f"Open {active.app} and search for houses in Pretoria",
+                  f"Gemini Free ({cmd.route_model('gemini_free')}) reports completion")
         assert len(turns) == 4 and cmd.task_detail == "Results for houses in Pretoria", turns
         assert "Pretoria" not in repr(cmd.history)
         assert "check" in seen_stages and not cmd.snapshot()["taskPhase"], seen_stages

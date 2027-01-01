@@ -7,6 +7,7 @@ session-only until an equivalent native secret-store backend is implemented.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import sys
 import threading
@@ -17,6 +18,7 @@ from typing import Protocol
 DECISION_CREDENTIAL_TARGET = "CtrlSpeak/Gemini/Decision2"
 OPENAI_CREDENTIAL_TARGET = "CtrlSpeak/OpenAI/APIKey"
 AGENT_GEMINI_FREE_TARGET = "CtrlSpeak/Agent/GeminiFree/APIKey"
+GEMINI_PLAN_TARGET = "CtrlSpeak/Agent/GeminiFree/ConfirmedProject"
 AGENT_GEMINI_PAID_TARGET = "CtrlSpeak/Agent/GeminiPaid/APIKey"
 AGENT_OPENAI_PAID_TARGET = "CtrlSpeak/Agent/OpenAIPaid/APIKey"
 AGENT_CREDENTIAL_TARGETS = {
@@ -252,8 +254,43 @@ def delete_agent_api_key(route_id: str) -> None:
     backend = _get_backend()
     if backend is not None:
         backend.delete(target)
+    if route_id == "gemini_free":
+        set_gemini_free_confirmation("", False)
     with _session_agent_lock:
         _session_agent_keys.pop(route_id, None)
+
+
+def set_gemini_free_confirmation(key: str, confirmed: bool) -> None:
+    """Remember a user's AI Studio plan check for this key, never as a provider assertion."""
+    if confirmed and not key:
+        raise CredentialStorageError("Save a Gemini key first.")
+    if confirmed and key == load_agent_api_key("gemini_paid"):
+        raise CredentialStorageError("This key is also saved for Gemini Paid. Use a separate Free Tier project.")
+    marker = hashlib.sha256(key.encode()).hexdigest() if confirmed else ""
+    backend = _get_backend()
+    if backend is not None:
+        if confirmed:
+            backend.write(GEMINI_PLAN_TARGET, marker)
+        else:
+            backend.delete(GEMINI_PLAN_TARGET)
+    else:
+        with _session_agent_lock:
+            _session_agent_keys[GEMINI_PLAN_TARGET] = marker
+
+
+def gemini_free_confirmed(key: str) -> bool:
+    if not key:
+        return False
+    try:
+        backend = _get_backend()
+        if backend is not None:
+            marker = backend.read(GEMINI_PLAN_TARGET)
+        else:
+            with _session_agent_lock:
+                marker = _session_agent_keys.get(GEMINI_PLAN_TARGET)
+        return marker == hashlib.sha256(key.encode()).hexdigest() and key != load_agent_api_key("gemini_paid")
+    except CredentialStorageError:
+        return False
 
 
 def has_agent_api_key(route_id: str) -> bool:

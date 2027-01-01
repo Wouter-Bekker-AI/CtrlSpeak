@@ -123,7 +123,7 @@ class _GeminiKeepAlivePool:
                     except OSError:
                         pass
                     self._conn = None
-                    if reused and reuse_attempt == 0:
+                    if method == "GET" and reused and reuse_attempt == 0:
                         continue
                     raise
         raise http.client.HTTPException("Connection failed")
@@ -199,6 +199,20 @@ def resolve_gemini_key(route_id: str, commands=None) -> str:
     return key.strip() if isinstance(key, str) and key.strip() else ""
 
 
+def active_free_key(commands) -> str:
+    key = resolve_gemini_key("gemini_free", commands)
+    decision = getattr(commands, "decision", None)
+    if not key and getattr(decision, "enabled", False):
+        key = str(getattr(decision, "_key", "") or "").strip()
+    return key
+
+
+def require_free_confirmation(key: str) -> None:
+    if not credential_store.gemini_free_confirmed(key):
+        raise ProviderError("gemini_free", "tier_unconfirmed",
+                            "Confirm this key’s Free Tier project under AI Providers first.", failover_allowed=False)
+
+
 def normalize_model(route_id: str, model: str | None) -> str:
     value = str(model or "").strip()
     if value in supported_model_ids(route_id):
@@ -253,25 +267,62 @@ def test_connection(
             meta = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
         except ValueError:
             meta = {}
-        if isinstance(meta, dict):
-            methods = meta.get("supportedGenerationMethods")
-            if isinstance(methods, list) and "generateContent" not in methods:
-                raise ProviderError(
-                    route_id,
-                    "unavailable",
-                    f"Model {chosen_model} does not support generateContent. Choose a current Gemini model.",
-                )
-            desc = str(meta.get("description") or "").casefold()
-            if meta.get("deprecated") is True or "deprecated" in desc or "discontinued" in desc:
-                raise ProviderError(
-                    route_id,
-                    "unavailable",
-                    f"Model {chosen_model} is deprecated. Choose a current Gemini model.",
-                )
-        return True, f"Verified · {elapsed_ms} ms", elapsed_ms
+        if not isinstance(meta, dict) or meta.get("name") != "models/" + chosen_model:
+            raise ProviderError(route_id, "invalid_response", "Google did not identify the selected model.")
+        methods = meta.get("supportedGenerationMethods")
+        if not isinstance(methods, list) or "generateContent" not in methods:
+            raise ProviderError(
+                route_id,
+                "unavailable",
+                f"Model {chosen_model} does not support generateContent. Choose a current Gemini model.",
+            )
+        desc = str(meta.get("description") or "").casefold()
+        if meta.get("deprecated") is True or "deprecated" in desc or "discontinued" in desc:
+            raise ProviderError(
+                route_id,
+                "unavailable",
+                f"Model {chosen_model} is deprecated. Choose a current Gemini model.",
+            )
+        return True, f"Model listed · {elapsed_ms} ms", elapsed_ms
     if status == 404:
         raise ProviderError(route_id, "unavailable", f"Model {chosen_model} not accessible on this Gemini key.")
     raise classify_gemini_error(status, raw, headers, route_id=route_id)
+
+
+def test_generation(key, model, *, route_id, ledger, config, valid):
+    """One explicit, bounded text generation. No screen, task, credentials or history in the body."""
+    if route_id not in ("gemini_free", "gemini_paid") or not key:
+        raise ProviderError(route_id, "auth_failed", "Gemini key needed.")
+    if route_id == "gemini_free":
+        require_free_confirmation(key)
+    if not valid():
+        raise Unavailable("The route changed. Test the new settings.")
+    chosen = normalize_model(route_id, model)
+    payload = json.dumps({
+        "contents": [{"role": "user", "parts": [{"text": "Reply with exactly OK."}]}],
+        "generationConfig": {"maxOutputTokens": 64},
+    }).encode()
+    started = time.perf_counter()
+
+    def send():
+        return _post_generate(key, chosen, payload, route_id=route_id, timeout=15.0)
+
+    if route_id == "gemini_paid":
+        reply = ledger.paid_request(route_id, chosen, config, send, extract_usage, valid=valid)
+    else:
+        reply = send()
+        usage = extract_usage(reply)
+        ledger.record_usage(route_id, chosen, usage["input_tokens"], usage["output_tokens"], config)
+    elapsed = max(1, int(round((time.perf_counter() - started) * 1000)))
+    try:
+        candidate = reply["candidates"][0]
+        parts = candidate["content"]["parts"]
+        answer = "".join(part["text"] for part in parts if not part.get("thought"))
+        if candidate.get("finishReason") != "STOP" or answer.strip().casefold() != "ok":
+            raise ValueError
+    except (TypeError, KeyError, IndexError, AttributeError, ValueError):
+        raise ProviderError(route_id, "invalid_response", "No complete OK reply. Check the model and quota.") from None
+    return True, f"Generated OK · {elapsed} ms", elapsed
 
 
 def _build_body(parts: list[dict[str, Any]], *, thinking_config: dict[str, Any] | None) -> bytes:
@@ -291,6 +342,24 @@ def _build_body(parts: list[dict[str, Any]], *, thinking_config: dict[str, Any] 
         },
         ensure_ascii=False,
     ).encode("utf-8")
+
+
+def extract_usage(result):
+    """Include thinking tokens, even when candidatesTokenCount is present."""
+    meta = result.get("usageMetadata") if isinstance(result, dict) else None
+    meta = meta if isinstance(meta, dict) else {}
+    incoming = meta.get("promptTokenCount")
+    total = meta.get("totalTokenCount")
+    candidates = meta.get("candidatesTokenCount")
+    thoughts = meta.get("thoughtsTokenCount", 0)
+    if type(incoming) is not int or incoming <= 0:
+        return {"input_tokens": 0, "output_tokens": 0}
+    outgoing = total - incoming if type(total) is int and total >= incoming else -1
+    if type(candidates) is int and candidates >= 0 and type(thoughts) is int and thoughts >= 0:
+        outgoing = max(outgoing, candidates + thoughts)
+    if outgoing < 0:
+        return {"input_tokens": 0, "output_tokens": 0}
+    return {"input_tokens": incoming, "output_tokens": outgoing}
 
 
 def next_action(
@@ -356,18 +425,7 @@ def next_action(
                 raise
         if not valid():
             raise Unavailable("Task interrupted.")
-        usage_raw = result.get("usageMetadata") if isinstance(result, dict) else None
-        in_tok = 0
-        out_tok = 0
-        if isinstance(usage_raw, dict):
-            prompt_tok = int(usage_raw.get("promptTokenCount") or 0)
-            cand_tok = usage_raw.get("candidatesTokenCount")
-            total_tok = int(usage_raw.get("totalTokenCount") or 0)
-            in_tok = max(0, prompt_tok)
-            if isinstance(cand_tok, int) and cand_tok >= 0:
-                out_tok = cand_tok
-            else:
-                out_tok = max(0, total_tok - in_tok)
+        usage = extract_usage(result)
         candidates = result.get("candidates") or []
         if not candidates or not isinstance(candidates[0], dict):
             raise ValueError("Missing candidates in Gemini response")
@@ -386,7 +444,7 @@ def next_action(
         parsed = json.loads(raw_text)
         if not isinstance(parsed, dict):
             raise ValueError("Expected JSON object")
-        return parsed, {"input_tokens": in_tok, "output_tokens": out_tok}
+        return parsed, usage
     except (ProviderError, Unavailable):
         raise
     except (KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:

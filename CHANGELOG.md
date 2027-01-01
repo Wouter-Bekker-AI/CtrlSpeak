@@ -4,6 +4,14 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.16.5 — 2027-01-01
+
+- Gemini Free, Gemini Paid and legacy Decision 2 task planning now respect the session’s **Text only**, **Active window** or **All screens** choice, including after failover.
+- Paid requests require working spend tracking before sending. CtrlSpeak records reported usage even if a task stops or the response fails validation. Unresolved charges pause further requests on that route.
+- Task completion checks bind identifiers and states to the same visible result and reject conflicting or negated evidence.
+- **Check** reads Gemini model details. **Test live** sends a short text-only request. Gemini Free requires a project-tier confirmation tied to the key. Neither check can establish Google billing status.
+- [Update instructions and details](docs/release-notes/v0.16.5.md)
+
 ## 0.16.4 — 2026-12-31
 
 - **Lightweight-Model Agent Resilience (`utils/task_model.py`, `utils/desktop_tasks.py`, `utils/task_desktop.py`, `utils/task_openai.py`):**

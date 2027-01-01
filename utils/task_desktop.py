@@ -210,15 +210,15 @@ _CORROBORATE_STOPWORDS = frozenset({
     "and", "or", "but", "now", "has", "have", "had", "that", "this", "it", "its",
     "both", "shows", "showing", "shown", "contains", "containing", "contained",
     "displays", "displaying", "displayed", "visible", "verified", "matching",
-    "matches", "matched", "successfully", "confirmed", "currently",
+    "matches", "matched", "successfully", "currently",
 })
 # Neutral action/layout narration words used when models paraphrase completion
 # evidence (e.g. "Clicked Item 26 Billing Alerts in right detail pane"). Never
 # enough on their own, and never includes state claims like fullscreen/archived.
 _CORROBORATE_FRAMING_WORDS = frozenset({
-    "clicked", "click", "selected", "select", "opened", "open", "renamed", "rename",
+    "clicked", "click", "select", "opened",
     "scrolled", "scroll", "navigated", "typed", "entered", "filled", "found", "located",
-    "switched", "moved", "changed", "updated", "completed", "finished", "done",
+    "switched", "moved",
     "appears", "appeared", "appear", "reads", "read", "says", "saying",
     "pane", "panel", "sidebar", "section", "banner", "header", "heading", "area",
     "right", "left", "top", "bottom", "main", "detail", "details", "content",
@@ -271,7 +271,7 @@ _HARD_TOKEN_RE = re.compile(
     r"[A-Za-z0-9]+(?:[-_/][A-Za-z0-9]+)+"
     r"|[A-Za-z]+\d[A-Za-z0-9]*"
     r"|\d+[A-Za-z][A-Za-z0-9]*"
-    r"|\d+(?:[.,]\d+)*"
+    r"|[-−+]?\d+(?:[.,]\d+)*"
     r")"
     r"(?![A-Za-z0-9])"
 )
@@ -311,9 +311,9 @@ def _canonical_numeric_forms(token: str) -> set[str]:
     return forms
 
 
-def _extract_hard_tokens(text: str) -> list[tuple[str, set[str], bool]]:
+def _extract_hard_tokens(text: str) -> list[tuple[str, set[str]]]:
     """Extract numbers, locale decimals, and alphanumeric codes (e.g. 437.6, 7842-K)."""
-    results: list[tuple[str, set[str], bool]] = []
+    results: list[tuple[str, set[str]]] = []
     seen: set[str] = set()
     for match in _HARD_TOKEN_RE.finditer(text or ""):
         raw = match.group(0)
@@ -323,13 +323,12 @@ def _extract_hard_tokens(text: str) -> list[tuple[str, set[str], bool]]:
         if key in seen:
             continue
         seen.add(key)
-        if re.fullmatch(r"\d+(?:[.,]\d+)*", raw):
-            forms = _canonical_numeric_forms(raw)
-            strong = (len(raw) >= 3) or ("." in raw) or ("," in raw)
+        if re.fullmatch(r"[-−+]?\d+(?:[.,]\d+)*", raw):
+            sign = "-" if raw[0] in "-−" else ""
+            forms = {sign + value for value in _canonical_numeric_forms(raw.lstrip("+-−"))}
         else:
             forms = {key}
-            strong = True
-        results.append((raw, forms, strong))
+        results.append((raw, forms))
     return results
 
 
@@ -603,7 +602,8 @@ class View:
         locale-decimal matching (e.g. '437,6' <-> '437.6', '7842-K').
         """
         def words(text):
-            return " ".join(re.findall(r"[^\W_]+", str(text or "").casefold()))
+            normalized = re.sub(r"\b\w+n['’]t\b", "not", str(text or "").casefold())
+            return " ".join(re.findall(r"[^\W_]+", normalized))
 
         needle = words(evidence)
         if not needle:
@@ -636,61 +636,68 @@ class View:
         elif state == "maximized":
             labels.append("maximized")
 
-        ev_hard = _extract_hard_tokens(evidence)
-        ev_words = needle.split()
-        hard_word_pieces = set()
-        for raw_tok, _forms, _strong in ev_hard:
-            hard_word_pieces.update(words(raw_tok).split())
-        salient_words = [
-            w for w in ev_words
-            if w not in _CORROBORATE_STOPWORDS and w not in hard_word_pieces and not w.isdigit()
-        ]
-        core_words = [w for w in salient_words if w not in _CORROBORATE_FRAMING_WORDS]
-        mentioned_apps = [w for w in ev_words if w in _SINGLE_WORD_KNOWN_APPS]
-
-        def _matches_chunks(chunks, *, allow_joined_exact=False):
-            padded_needle = " " + needle + " "
-            if any(padded_needle in (" " + words(c) + " ") for c in chunks):
-                return True
-            joined_text = " ".join(str(c or "") for c in chunks)
-            joined_words_str = " " + words(joined_text) + " "
-            if allow_joined_exact and padded_needle in joined_words_str:
-                return True
-            corpus_words = set(joined_words_str.split())
-            if mentioned_apps and not all(app in corpus_words for app in mentioned_apps):
+        # Numbers and state must belong to the same result, not merely coexist
+        # somewhere in the window. Preserve the original UIA/OCR row boundaries.
+        def _matches_chunks(chunks):
+            rows = []
+            for chunk in chunks:
+                for row in re.split(r"[\n;|]", str(chunk or "")):
+                    if not row:
+                        continue
+                    # OCR can put two separate numbered results on one line.
+                    parts = re.split(r",\s+|\s+and\s+", row, flags=re.I)
+                    if len(parts) > 1 and all(_extract_hard_tokens(part) for part in parts):
+                        rows.extend(parts)
+                    else:
+                        rows.append(row)
+            available = set(words(" ".join(rows)).split())
+            if not named_apps <= available:
                 return False
-            if ev_hard:
-                corpus_hard: set[str] = set()
-                for _raw, forms, _strong in _extract_hard_tokens(joined_text):
-                    corpus_hard.update(forms)
-                for raw_tok, forms, _strong in ev_hard:
-                    if forms & corpus_hard:
-                        continue
-                    tok_words = words(raw_tok)
-                    if tok_words and (" " + tok_words + " ") in joined_words_str:
-                        continue
-                    return False
-                has_strong = any(strong for _raw, _forms, strong in ev_hard)
-                if salient_words:
-                    if has_strong:
-                        return any(w in corpus_words for w in salient_words)
-                    check_words = core_words or salient_words
-                    if all(w in corpus_words for w in check_words):
-                        return True
-                    matched_salient = sum(1 for w in salient_words if w in corpus_words)
-                    return matched_salient >= 2
-                return True
-            # Pure descriptive / multi-clause evidence without numbers or codes:
-            # require every salient non-stopword token (or every non-framing core
-            # identifier token when >= 2 core identifiers exist) to appear on screen.
-            if len(ev_words) >= 2 and salient_words:
-                if all(w in corpus_words for w in salient_words):
-                    return True
-                if len(core_words) >= 2 and all(w in corpus_words for w in core_words):
-                    return True
-            return False
 
-        if _matches_chunks(labels, allow_joined_exact=bool(self.prompt.get("local_ocr"))):
+            def matches(claim):
+                hard = _extract_hard_tokens(claim)
+                plain = words(claim)
+                tokens = set(plain.split())
+                negative = {"not", "never", "no", "without", "cannot"}
+                polarity = tokens & negative
+                possible = [r for r in rows if (set(words(r).split()) & negative) == polarity]
+                if hard:
+                    # A code may be followed by its descriptive name rather
+                    # than a second visible value ("..., matching the ... code").
+                    text = re.sub(r",\s*matching the verified (?:\w+ ){0,4}(?:code|identifier)\.?$",
+                                  "", claim, flags=re.I)
+                    pieces = {w for raw, _ in hard for w in words(raw).split()}
+                    salient = set(words(text).split()) - pieces - _CORROBORATE_STOPWORDS - named_apps
+                    required = salient - _CORROBORATE_FRAMING_WORDS
+                    if not required and not named_apps:
+                        required = salient
+                    for row in possible:
+                        if not required <= set(words(row).split()):
+                            continue
+                        forms = {f for _, variants in _extract_hard_tokens(row) for f in variants}
+                        if all(variants & forms for _, variants in hard):
+                            return True
+                    return False
+
+                if any(" " + plain + " " in " " + words(row) + " " for row in possible):
+                    return True
+                salient = tokens - _CORROBORATE_STOPWORDS
+                core = salient - _CORROBORATE_FRAMING_WORDS
+                for row in possible:
+                    present = set(words(row).split())
+                    if len(tokens) >= 2 and salient and salient <= present:
+                        return True
+                    if len(core) >= 2 and core <= present:
+                        return True
+                return False
+
+            # Independent, numbered claims may describe two separate results.
+            clauses = re.split(r";|,?\s+and\s+", evidence, flags=re.I)
+            if len(clauses) > 1 and all(_extract_hard_tokens(part) for part in clauses):
+                return all(matches(part) for part in clauses)
+            return matches(evidence)
+
+        if _matches_chunks(labels):
             return True
         if self.image is not None and self.prompt.get("image_size"):
             ocr_targets = []
@@ -706,7 +713,7 @@ class View:
                 try:
                     ocr_lines = [" ".join(w["text"] for w in line) for line in screen_vision.read_text(candidate)]
                     accumulated.extend(ocr_lines)
-                    if _matches_chunks(ocr_lines, allow_joined_exact=True) or _matches_chunks(accumulated, allow_joined_exact=True):
+                    if _matches_chunks(accumulated):
                         return True
                 except Unavailable:
                     pass

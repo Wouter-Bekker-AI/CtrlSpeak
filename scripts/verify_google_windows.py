@@ -197,12 +197,28 @@ def main():
         raise SystemExit("Use the isolated Windows CI runner.")
     from utils import credential_store as store
 
-    if len(sys.argv) > 1:
-        store.DECISION_CREDENTIAL_TARGET = "CtrlSpeak/Tests/" + str(uuid.UUID(sys.argv[2]))
-        verify(sys.argv[1], Path(os.environ["LOCALAPPDATA"]), store)
-        return
-    token = str(uuid.uuid4())
+    token = str(uuid.UUID(sys.argv[2])) if len(sys.argv) > 1 else str(uuid.uuid4())
     store.DECISION_CREDENTIAL_TARGET = "CtrlSpeak/Tests/" + token
+    store.GEMINI_PLAN_TARGET = store.DECISION_CREDENTIAL_TARGET + "/ConfirmedProject"
+    store.AGENT_CREDENTIAL_TARGETS = {
+        rid: store.DECISION_CREDENTIAL_TARGET + "/" + rid for rid in store.AGENT_CREDENTIAL_TARGETS
+    }
+    if len(sys.argv) > 1:
+        step = sys.argv[1]
+        # Use a separate synthetic project so the legacy Google panel tests
+        # below still exercise an unconfirmed Decision 2 key.
+        free_key = KEY + "-free-project"
+        if step == "save":
+            assert not store.gemini_free_confirmed(free_key)
+            store.set_gemini_free_confirmation(free_key, True)
+        elif step == "restore":
+            assert store.gemini_free_confirmed(free_key) and not store.gemini_free_confirmed(KEY)
+            store.set_gemini_free_confirmation(free_key, False)
+            print("Free Tier confirmation restored for the matching key only", flush=True)
+        else:
+            assert not store.gemini_free_confirmed(free_key)
+        verify(step, Path(os.environ["LOCALAPPDATA"]), store)
+        return
     with tempfile.TemporaryDirectory(prefix="CtrlSpeak Google ") as folder:
         root = Path(folder)
         binary = root / "fixture.exe"
@@ -217,6 +233,7 @@ def main():
                 subprocess.run([sys.executable, __file__, step, token], env=env, check=True, timeout=35)
         finally:
             store.delete_decision()
+            store.set_gemini_free_confirmation("", False)
 
 
 if __name__ == "__main__":

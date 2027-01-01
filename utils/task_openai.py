@@ -29,7 +29,7 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-5.4",
     "gpt-5.4-mini",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v10"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v11"
 _PACE_JPEG = {
     "quick": (74, 2),
     "balanced": (80, 2),
@@ -109,7 +109,7 @@ class _KeepAlivePool:
                     except OSError:
                         pass
                     self._conn = None
-                    if reused and reuse_attempt == 0:
+                    if method == "GET" and reused and reuse_attempt == 0:
                         continue
                     raise
         raise http.client.HTTPException("Connection failed")
@@ -145,16 +145,19 @@ SAFETY AND TRUST BOUNDARY:
   Ordinary navigation, searches, drafting, and reversible edits do not require review.
 
 DUAL-MONITOR SCREEN AND COORDINATE SYSTEM:
-- Unless current_screen.zoomed is true, the image is the ENTIRE Windows virtual desktop stitched
-  across all monitors (see current_screen.monitors for each display's pixel and 0-1000 bounds,
-  and current_screen.open_windows for each window's screen number and 0-1000 grid bounds).
+- Follow the top-level image_scope. In text mode you have no image. Use only current control
+  IDs, labels, local OCR and keyboard actions. Do not guess coordinates or request inspect.
+- In window mode all coordinates refer to the active window image alone. Use open or window
+  to switch windows before targeting another app. Do not request monitor crops.
+- In desktop mode the image covers the virtual desktop across all monitors, with bounds in
+  current_screen.monitors and current_screen.open_windows. Only desktop and zoom modes
+  allow inspect or visual targeting across different windows.
 - Coordinates X Y are on a 0 to 1000 grid over the CURRENT image (0 0 = top-left, 1000 1000 =
   bottom-right). Never click inside a black dead-zone outside every monitor rectangle.
 - When current_screen.zoomed is true, the image is a crisp 1:1 native-pixel close-up crop and
   0 to 1000 coordinates refer directly to that zoomed crop so you can click tiny targets accurately.
 - Prefer active-window element IDs (#N) when a matching control is listed in current_screen.controls
-  and clearly corresponds to the target. Use visual X Y clicks freely to click anything across
-  either monitor, including switching directly to a visible window on Display 1 or Display 2.
+  and clearly corresponds to the target. Only click X Y within the supplied image.
 - If even one detail is hard to see in the overview, prefer inspect to guessing. The overview
   can be compact. The target's native pixels are still available for closer inspection.
 - Use inspect "monitor 1" / inspect "monitor 2" for a full crisp view of one display, or
@@ -437,10 +440,9 @@ def _extract_usage(response: dict) -> dict[str, int]:
     out_tok = usage.get("output_tokens")
     if not isinstance(out_tok, int):
         out_tok = usage.get("completion_tokens")
-    return {
-        "input_tokens": max(0, int(in_tok or 0)),
-        "output_tokens": max(0, int(out_tok or 0)),
-    }
+    if type(in_tok) is not int or in_tok <= 0 or type(out_tok) is not int or out_tok < 0:
+        return {"input_tokens": 0, "output_tokens": 0}
+    return {"input_tokens": in_tok, "output_tokens": out_tok}
 
 
 def test_connection(

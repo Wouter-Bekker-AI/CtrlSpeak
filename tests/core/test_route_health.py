@@ -304,3 +304,86 @@ def test_v0163_spend_ledger_80pct_budget_warning_and_7day_promo_expiry_alerts(tm
     # 6. Free route never triggers budgetWarning or promoExpiringSoon
     snap_free = ledger.snapshot("gemini_free", cfg_promo_soon, today=today)
     assert snap_free["budgetUsagePct"] == 0 and snap_free["budgetWarning"] is False
+
+
+@pytest.mark.parametrize("fault", ["corrupt", "locked", "bad_total", "bad_path", "write_blocked"])
+def test_unavailable_spend_store_never_authorizes_a_paid_request(tmp_path, fault):
+    import sqlite3
+    from contextlib import closing
+    path = tmp_path / "ledger.db"
+    ledger = rh.SpendLedger(path)
+    tracker = rh.RouteHealthTracker(ledger=ledger)
+    rid, model = "gemini_paid", "gemini-helium"
+    cfg = dict(routing.default_route_config(rid), enabled=True, paid_opt_in=True, promo_credit_usd=100)
+    ledger.record_usage(rid, model, 90, 120, cfg)
+    if fault == "corrupt":
+        path.write_bytes(b"not a sqlite database")
+    if fault == "bad_path":
+        ledger = rh.SpendLedger(path / "impossible.db")
+        tracker = rh.RouteHealthTracker(ledger=ledger)
+    with closing(sqlite3.connect(path)) as db:
+        if fault == "locked":
+            db.execute("BEGIN EXCLUSIVE")
+        elif fault == "bad_total":
+            db.execute("UPDATE route_spend SET billed_used_usd='broken'")
+            db.commit()
+        elif fault == "write_blocked":
+            db.execute("CREATE TRIGGER block BEFORE INSERT ON route_pending BEGIN SELECT RAISE(ABORT, 'blocked'); END")
+        if fault != "write_blocked":
+            assert ledger.snapshot(rid, cfg)["ledgerAvailable"] is False
+            assert tracker.effective_status(rid, cfg)["status"] == "ledger_unavailable"
+            with pytest.raises(rh.ProviderError, match="Spend tracking"):
+                tracker.preflight_budget(rid, cfg)
+        with pytest.raises(rh.ProviderError, match="Spend tracking"):
+            ledger.paid_request(rid, model, cfg, lambda: pytest.fail("must not send"), lambda r: r)
+        if fault in ("locked", "bad_path", "corrupt"):
+            with pytest.raises(rh.ProviderError):
+                tracker.reset_spend(rid)
+        assert ledger.check_budget("openai_sub", {})[0]  # unrelated subscription unaffected
+    if fault == "locked":
+        assert tracker.effective_status(rid, cfg)["status"] == "ready"
+        assert ledger.snapshot(rid, cfg)["calls"] == 1
+
+
+@pytest.mark.parametrize("fault", ["failed_write", "missing_usage", "interrupted", "parallel", "rejected"])
+def test_paid_spend_ticket_survives_crash_and_settles_once(tmp_path, monkeypatch, fault):
+    import sqlite3
+    path = tmp_path / "spend.db"
+    ledger = rh.SpendLedger(path)
+    rid, model = "openai_paid", "gpt-6.1-terra"
+    cfg = dict(routing.default_route_config(rid), enabled=True, paid_opt_in=True)
+    sent = []
+    def send():
+        sent.append(1)
+        if fault == "failed_write":
+            def fail(*args):
+                raise sqlite3.OperationalError("disk full")
+            monkeypatch.setattr(ledger, "_book", fail)
+        if fault == "interrupted":
+            raise OSError("lost response")
+        if fault == "missing_usage":
+            return {}
+        if fault == "rejected":
+            raise rh.ProviderError(rid, "rate_limited", "Busy")
+        with pytest.raises(rh.ProviderError):
+            ledger.reset_spend(rid)
+        with pytest.raises(rh.ProviderError):
+            rh.SpendLedger(path).paid_request(rid, model, cfg, send, lambda x: x)
+        return dict(input_tokens=4000, output_tokens=500)
+    if fault == "parallel":
+        ledger.paid_request(rid, model, cfg, send, lambda x: x)
+    else:
+        with pytest.raises((rh.ProviderError, OSError)):
+            ledger.paid_request(rid, model, cfg, send, lambda x: x)
+    assert sent == [1]
+    reopened = rh.SpendLedger(path)
+    ok, state = reopened.check_budget(rid, cfg)
+    assert ok == (fault in ("parallel", "rejected"))
+    assert state["pendingSpend"] == (not ok)
+    if not ok:
+        with pytest.raises(rh.ProviderError):
+            reopened.paid_request(rid, model, cfg, lambda: pytest.fail("sent twice"), lambda x: x)
+        reopened.reset_spend(rid)
+        assert reopened.check_budget(rid, cfg)[0]
+    assert state["calls"] == (1 if fault == "parallel" else 0)
+    assert state["billedSpendUsd"] == (0.01 if fault == "parallel" else 0.0)

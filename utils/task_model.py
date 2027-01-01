@@ -10,7 +10,7 @@ import tempfile
 from utils import agent_routing, command_planner as cli, screen_vision, task_codex, task_gemini, task_openai
 from utils.command_ai import RESERVE
 from utils.command_intents import Unavailable
-from utils.route_health import ProviderError, classify_agy_error
+from utils.route_health import ProviderError, classify_agy_error, estimate_cost_usd, PREFLIGHT_RESERVE_USD
 from utils.screen_privacy import scrub
 from utils.freefall.gate import encode_jpeg
 
@@ -200,8 +200,10 @@ def _validate_answer(answer) -> dict:
     return answer
 
 
-def _build_context(commands, goal, history, view, *, notes=()) -> str:
+def _build_context(commands, goal, history, view, *, notes=(), image_scope=None) -> str:
     payload = {"goal": goal, "previous_steps": history, "current_screen": view.prompt}
+    if image_scope:
+        payload["image_scope"] = image_scope
     if notes:
         payload["notes"] = list(notes)
     request = getattr(commands, "request", None)
@@ -214,6 +216,35 @@ def _build_context(commands, goal, history, view, *, notes=()) -> str:
     if conv:
         payload["conversation"] = conv
     return json.dumps(scrub(payload), ensure_ascii=False)
+
+
+def _gemini_frame(commands, view):
+    """Local OCR also keeps a frame. Only an explicitly granted view may leave the PC."""
+    assistant = commands.assistant
+    if not assistant.vision or not view.prompt.get("image_size"):
+        return None
+    scope = getattr(view, "scope", None)
+    if scope != "window" and (scope not in ("desktop", "zoom") or getattr(assistant, "gemini_scope", "") != "desktop"):
+        raise Unavailable("Screen sharing changed. Please repeat the request.")
+    return view.image
+
+
+def _paid_poster(commands, route, model, context, frame, valid, post, extract):
+    # Allow for the text, schema, image patches and maximum generated answer.
+    # This is a local estimate, not a provider-side billing limit.
+    image_allowance = 0 if frame is None else 2 * ((frame.width + 31) // 32) * ((frame.height + 31) // 32)
+    incoming = len(context.encode("utf-8")) + 16384 + image_allowance
+    reserve = max(PREFLIGHT_RESERVE_USD, estimate_cost_usd(model, incoming, 1536))
+
+    def send(*args, **kwargs):
+        if not valid():
+            raise Unavailable("Task interrupted.")
+        config = commands.agent_routing["routes"][route]
+        return commands.route_health.ledger.paid_request(
+            route, model, config, lambda: post(*args, **kwargs), extract,
+            reserve_usd=reserve, valid=valid,
+        )
+    return send
 
 
 def next_turn_for_route(
@@ -229,7 +260,14 @@ def next_turn_for_route(
     pace: str = "balanced",
 ) -> tuple[dict, dict[str, int]]:
     """Dispatch one turn to a specific route ID (5-route or legacy), returning (answer, usage)."""
-    context = _build_context(commands, goal, history, view, notes=notes)
+    if route_id in agent_routing.GEMINI_ROUTES or route_id == "gemini":
+        frame = _gemini_frame(commands, view)
+    elif route_id in ("openai", "openai_sub", "openai_paid"):
+        frame = view.image
+    else:
+        frame = None
+    scope = getattr(view, "scope", "desktop") if frame is not None else "text"
+    context = _build_context(commands, goal, history, view, notes=notes, image_scope=scope)
     if not valid():
         raise Unavailable("Task interrupted.")
     usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
@@ -251,25 +289,37 @@ def next_turn_for_route(
         key = task_gemini.resolve_gemini_key(route_id, commands)
         dec = getattr(commands, "decision", None)
         dec_key = str(getattr(dec, "_key", "") or "").strip() if getattr(dec, "enabled", False) else ""
-        if not key and route_id == "gemini_free" and dec_key:
-            # Preserve legacy monkeypatched screen_vision._generate tests (regardless of import order!)
-            # while giving real Decision 2 users full dual-monitor vision via task_gemini.next_action.
-            if screen_vision._generate is not screen_vision._ORIG_GENERATE:
-                answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
-            elif task_gemini.next_action is _ORIG_GEMINI_NEXT_ACTION:
-                answer, usage = task_gemini.next_action(
-                    dec_key, model, context, view.image, valid, route_id=route_id, pace=pace
-                )
+        legacy = route_id == "gemini_free" and not key and bool(dec_key)
+        if route_id == "gemini_free":
+            key = key or dec_key
+            task_gemini.require_free_confirmation(key)
+        if task_gemini.next_action is _ORIG_GEMINI_NEXT_ACTION:
+            if route_id == "gemini_paid":
+                poster = _paid_poster(commands, route_id, model, context, frame, valid,
+                                      task_gemini._post_generate, task_gemini.extract_usage)
             else:
-                answer, usage = task_gemini.next_action(dec_key, model, context, view.image, valid, route_id=route_id)
-        elif not key and route_id == "gemini_free" and getattr(dec, "enabled", False):
-            answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
-        elif task_gemini.next_action is _ORIG_GEMINI_NEXT_ACTION:
+                def poster(key, model, body, **kwargs):
+                    task_gemini.require_free_confirmation(key)
+                    if not valid() or (legacy and dec._key != key):
+                        raise Unavailable("Task interrupted.")
+                    month = dec.usage.reserve(dec.cap) if legacy else None
+                    if not valid():
+                        if month:
+                            dec.usage._change(month, -RESERVE, -1)
+                        raise Unavailable("Task interrupted.")
+                    result = task_gemini._post_generate(key, model, body, **kwargs)
+                    if month:
+                        tokens = task_gemini.extract_usage(result)
+                        dec.usage.settle(month, 3 * tokens["input_tokens"] + 25 * tokens["output_tokens"])
+                    return result
+
             answer, usage = task_gemini.next_action(
-                key, model, context, view.image, valid, route_id=route_id, pace=pace
+                key, model, context, frame, valid, route_id=route_id, pace=pace, poster=poster
             )
+            if route_id == "gemini_paid":
+                usage["metered"] = 1
         else:
-            answer, usage = task_gemini.next_action(key, model, context, view.image, valid, route_id=route_id)
+            answer, usage = task_gemini.next_action(key, model, context, frame, valid, route_id=route_id)
     elif route_id in ("openai_paid", "openai"):
         key = task_openai.resolve_openai_key(commands)
         chosen = model or getattr(commands, "task_model", task_openai.DEFAULT_OPENAI_TASK_MODEL)
@@ -277,11 +327,19 @@ def next_turn_for_route(
             answer = task_openai.next_action(key, chosen, context, view.image, valid)
             usage = {"input_tokens": 0, "output_tokens": 0}
         elif task_openai.next_action_with_usage is _ORIG_OPENAI_NEXT_ACTION_WITH_USAGE:
-            answer, usage = task_openai.next_action_with_usage(key, chosen, context, view.image, valid, pace=pace)
+            poster = _paid_poster(commands, "openai_paid", chosen, context, view.image, valid,
+                                  task_openai._post_responses, task_openai._extract_usage)
+            answer, usage = task_openai.next_action_with_usage(
+                key, chosen, context, view.image, valid, pace=pace, poster=poster
+            )
+            usage["metered"] = 1
         else:
             answer, usage = task_openai.next_action_with_usage(key, chosen, context, view.image, valid)
+    elif route_id == "gemini":
+        task_gemini.require_free_confirmation(getattr(commands.decision, "_key", ""))
+        answer = _api(commands.decision, context, frame, valid)
     else:
-        answer = _api(commands.decision, context, view.image if commands.assistant.vision else None, valid)
+        raise Unavailable("Unknown task route. Choose an engine under AI Providers.")
 
     if not valid():
         raise Unavailable("Window changed while planning.")
@@ -293,7 +351,6 @@ _ORIG_CODEX_NEXT_ACTION = task_codex.next_action
 _ORIG_GEMINI_NEXT_ACTION = task_gemini.next_action
 _ORIG_OPENAI_NEXT_ACTION = task_openai.next_action
 _ORIG_OPENAI_NEXT_ACTION_WITH_USAGE = task_openai.next_action_with_usage
-_ORIG_SCREEN_VISION_GENERATE = screen_vision._ORIG_GENERATE
 
 
 def next_turn(commands, goal, history, view, valid, *, notes=(), pace: str = "balanced"):

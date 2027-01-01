@@ -15,7 +15,7 @@ ScrollView {
     readonly property var routing: (s && s.agentRouting && typeof s.agentRouting === "object") ? s.agentRouting : ({})
     readonly property bool hasAgentRouting: !!(routing.routes && routing.routes.length > 0)
     readonly property string routingModeLabel: String(routing.mode || "auto") === "pinned" ? "Pinned route" : "Auto (Ranked)"
-    readonly property string activeRouteId: String(c.agentRouteId || routing.activeRoute || "")
+    readonly property string activeRouteId: c.agentRouteId !== undefined ? String(c.agentRouteId || "") : String(routing.activeRoute || "")
     readonly property string activeRouteSummary: {
         if (!activeRouteId) return ""
         var rLabel = String(c.agentRouteLabel || routing.activeRouteLabel || "")
@@ -32,6 +32,9 @@ ScrollView {
     readonly property string selectedProvider: {
         // Explicit choices still matter when the selected engine is unavailable.
         // A previous Auto snapshot must never advertise a different engine.
+        if (activeRouteId === "gemini_free" || activeRouteId === "gemini_paid") return "gemini"
+        if (activeRouteId === "openai_sub" || activeRouteId === "openai_paid") return "openai"
+        if (activeRouteId === "antigravity_sub") return "helium"
         if (configuredProvider !== "") return configuredProvider
         var eff = c.effectiveTaskProvider !== undefined ? c.effectiveTaskProvider : s.effectiveTaskProvider
         if (eff === "openai" || eff === "gemini" || eff === "helium") return eff
@@ -56,7 +59,11 @@ ScrollView {
                                          ? s.taskModels
                                          : ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"])
     readonly property bool openaiReady: c.openaiTasksReady === undefined ? !!s.openaiTasksReady : !!c.openaiTasksReady
+    readonly property string geminiScope: String(c.geminiScope || (c.vision ? "window" : "text"))
     readonly property bool geminiReady: !!(c.ai && c.ai.connected)
+    readonly property bool geminiConfigured: geminiReady || (routing.routes || []).some(function(r) {
+        return (r.id === "gemini_free" || r.id === "gemini_paid") && r.hasCredential
+    })
     readonly property bool heliumReady: !!c.helium
     readonly property var agentBarHotkeyChoices: (s.agentBarHotkeyChoices && s.agentBarHotkeyChoices.length)
                                                  ? s.agentBarHotkeyChoices
@@ -78,7 +85,9 @@ ScrollView {
     }
     readonly property bool available: s.commandsSupported === true && s.clientEnabled === true
     readonly property string configuredProvider: c.taskProvider !== undefined ? String(c.taskProvider || "") : String(s.taskProvider || "")
-    readonly property bool engineReady: selectedProvider === "openai" ? openaiReady
+    readonly property bool engineReady: hasAgentRouting && c.agentRouteId !== undefined
+                                          ? activeRouteId.length > 0
+                                          : selectedProvider === "openai" ? openaiReady
                                           : selectedProvider === "helium" ? heliumReady : geminiReady
     readonly property bool restoring: !!s.heliumSaved && !!s.googleBusy
     readonly property bool canArmTasks: engineReady && !(restoring && (configuredProvider === "" || configuredProvider === "helium"))
@@ -99,6 +108,8 @@ ScrollView {
         if (!s.clientEnabled) return "Start the desktop client to use screen controls and voice commands."
         if (restoring && !canArmTasks) return "Checking Helium. Commands are available while you wait."
         if (!engineReady && !activeRouteId) {
+            if ((routing.routes || []).some(function(r) { return r.id === "gemini_free" && r.enabled && r.status === "tier_unconfirmed" }))
+                return "Check your project in Google AI Studio, then confirm Free Tier under AI Providers to use Gemini Free."
             if (selectedProvider === "helium") return s.heliumSaved
                     ? "Start assistant to reconnect your saved Helium account." : "Sign in and enable Helium under AI Providers."
             if (selectedProvider === "gemini") return "Start assistant and activate your Gemini key under AI Providers."
@@ -106,8 +117,9 @@ ScrollView {
         }
         if (selectedProvider === "openai") return "Vision tasks share all screens with OpenAI. API charges may apply."
         if (selectedProvider === "helium") return "Helium uses your Antigravity quota and receives text and control labels only."
-        return c.vision ? "Gemini receives an active-window image and control labels. API charges may apply."
-                        : "Gemini receives control labels only. API charges may apply."
+        if (geminiScope === "desktop") return "Gemini receives images of all screens and screen text. API charges may apply."
+        if (geminiScope === "window") return "Gemini receives an image of the active window and screen text. API charges may apply."
+        return "Gemini receives screen text, including local OCR and window titles. No images. API charges may apply."
     }
 
     component EngineChoice: GlassButton {
@@ -123,6 +135,22 @@ ScrollView {
         Accessible.checked: primary
         enabled: page.s.commandsSupported === true && !page.c.busy
         onClicked: page.backend.setTaskProvider(engine)
+    }
+
+    component SharingChoice: GlassButton {
+        required property string scope
+        primary: page.geminiScope === scope
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.minimumWidth: 100
+        implicitHeight: 34
+        font.pixelSize: 12
+        leftPadding: 5; rightPadding: 5; topPadding: 4; bottomPadding: 4
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: "Gemini screen sharing · " + text
+        Accessible.checked: primary
+        enabled: !page.c.busy || scope === "text" || (scope === "window" && page.geminiScope === "desktop")
+        onClicked: page.backend.setGeminiScope(scope)
     }
 
     component PaceChoice: AbstractButton {
@@ -600,6 +628,22 @@ ScrollView {
 
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#DFE6F8" }
                 RowLayout {
+                    objectName: "visionOptIn"
+                    visible: page.assistant && (page.geminiConfigured || page.selectedProvider === "gemini" || page.c.vision)
+                    Layout.fillWidth: true
+                    spacing: 7
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 115
+                        spacing: 2
+                        Label { text: "Gemini screen sharing"; color: Theme.text; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        Label { text: "This session · Both Gemini API routes"; wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.muted; font.pixelSize: 11 }
+                    }
+                    SharingChoice { objectName: "geminiText"; scope: "text"; text: "Text only" }
+                    SharingChoice { objectName: "geminiWindow"; scope: "window"; text: "Active window" }
+                    SharingChoice { objectName: "geminiDesktop"; scope: "desktop"; text: "All screens" }
+                }
+                RowLayout {
                     objectName: "agentRoutingOverviewRow"
                     visible: page.hasAgentRouting
                     Layout.fillWidth: true
@@ -903,14 +947,6 @@ ScrollView {
                             checked: !!(page.c.ai && page.c.ai.share)
                             text: "Let Decision 2 resolve unclear requests using filtered control and group labels (Google AI)."
                             onClicked: page.backend.configureDecision("", page.c.ai.cap, checked, false)
-                        }
-                        GlassCheck {
-                            visible: page.assistant; Layout.fillWidth: true
-                            objectName: "visionOptIn"
-                            checked: !!page.c.vision
-                            enabled: !!page.c.vision || (page.geminiReady && !page.c.busy)
-                            text: "Gemini vision · Share the active window area on local misses and Gemini API task steps."
-                            onClicked: page.backend.shareAssistantScreen(checked)
                         }
                     }
 

@@ -78,7 +78,9 @@ def rig(monkeypatch, tmp_path):
 
     monkeypatch.setattr(desk, "observe", observe)
     monkeypatch.setattr(tasks.Runner, "settle", settle)
-    monkeypatch.setattr(task_model.screen_vision, "_generate", model)
+    monkeypatch.setattr(credential_store, "gemini_free_confirmed", lambda key: key == "synthetic-key-for-tasks")
+    monkeypatch.setattr(task_model.task_gemini, "_post_generate",
+                        lambda key, selected_model, body, **kw: model(key, body))
     monkeypatch.setattr(win, "dispatch", dispatch)
     monkeypatch.setattr(win, "protect", lambda *_: None)
     def run(goal=GOAL):
@@ -253,10 +255,10 @@ def test_domain_must_match_spoken_brand_or_be_reviewed():
 def test_vision_sends_one_frame_only_when_chosen(rig, monkeypatch):
     view = screen(1, "Help", image=Image.new("RGB", (160, 80)))
     calls = []
-    def collect(selector, context, frame, valid):
+    def collect(key, model, context, frame, valid, **kwargs):
         calls.append(frame)
-        return answer('done "Help"')
-    monkeypatch.setattr(task_model, "_api", collect)
+        return answer('done "Help"'), {}
+    monkeypatch.setattr(task_model.task_gemini, "next_action", collect)
     for enabled in (False, True):
         rig.cmd.assistant.vision = enabled
         task_model.next_turn(rig.cmd, GOAL, [], view, lambda: True)
@@ -1564,7 +1566,7 @@ def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema
     assert "steps" in task_openai.RESPONSE_SCHEMA["required"]
     assert task_openai.RESPONSE_SCHEMA["additionalProperties"] is False
     assert task_openai.ANNOTATION_ITEM_SCHEMA["additionalProperties"] is False
-    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v10"
+    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v11"
     assert {"circle", "step", "erase"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["properties"]["kind"]["enum"])
     assert {"stepNumber", "spotlight", "pin"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["required"])
 
@@ -2941,6 +2943,7 @@ def test_v0160_ranked_failover_cross_modality_reobserve_paid_lock_and_zero_dupli
     c3 = _build_routed_cmd(now3)
     c3.codex_binary = "codex.exe"
     c3._codex_signed_in = True
+    monkeypatch.setattr(voice.credential_store, "gemini_free_confirmed", lambda key: key == "AIza-free")
     c3.agent_keys = {"gemini_free": "AIza-free"}
     monkeypatch.setattr(voice.credential_store, "has_agent_api_key", lambda rid: rid == "gemini_free")
     dispatched_clicks = []
@@ -2970,6 +2973,7 @@ def test_v0160_ranked_failover_cross_modality_reobserve_paid_lock_and_zero_dupli
     assert plan_routes == ["openai_sub"]        # Never failed over to gemini_free after dispatch!
 
     # 4. Ask-only and Guide-only stay strictly read-only across automatic failover!
+    monkeypatch.setattr(desk, "observe", fake_observe)
     now4 = [400.0]
     c4 = _build_routed_cmd(now4)
     c4.codex_binary = "codex.exe"
@@ -2981,6 +2985,7 @@ def test_v0160_ranked_failover_cross_modality_reobserve_paid_lock_and_zero_dupli
         ask_routes.append(route_id)
         if route_id == "openai_sub":
             raise route_health.ProviderError("openai_sub", "rate_limited", "Busy", retry_after_s=30.0)
+        assert view.scope == "window" and task_model._gemini_frame(commands, view) is None
         return answer('reply "Read-only explanation from Gemini Free"'), {"input_tokens": 0, "output_tokens": 0}
 
     monkeypatch.setattr(task_model, "next_turn_for_route", ask_failover)
@@ -3000,6 +3005,7 @@ def test_v0160_ranked_failover_cross_modality_reobserve_paid_lock_and_zero_dupli
         guide_routes.append(route_id)
         if route_id == "openai_sub":
             raise route_health.ProviderError("openai_sub", "rate_limited", "Busy", retry_after_s=30.0)
+        assert view.scope == "window" and task_model._gemini_frame(commands, view) is None
         return answer('reply "Click the File menu first."'), {"input_tokens": 0, "output_tokens": 0}
 
     monkeypatch.setattr(task_model, "next_turn_for_route", guide_failover)
@@ -3178,12 +3184,18 @@ def test_v0162_antigravity_steps_batching_spatial_ocr_and_stage_b_vision_promoti
     c.assistant.enabled = c.assistant.tasks = True
     c.planner = "agy.exe"
     c.agent_keys = {"gemini_free": "AIza-free-vision"}
+    monkeypatch.setattr(voice.credential_store, "gemini_free_confirmed",
+                        lambda key: key in ("AIza-free-vision", "AIza-legacy-d2-test-key"))
     cfg = agent_routing.default_agent_routing()
     cfg["route_order"] = ["antigravity_sub", "gemini_free", "openai_sub", "gemini_paid", "openai_paid"]
     c.set_agent_routing(cfg)
     monkeypatch.setattr(voice.credential_store, "has_agent_api_key", lambda rid: rid == "gemini_free")
 
-    # Stage-B triggers because Chrome has <= 4 controls -> promotes to gemini_free and re-observes full desktop!
+    # A Gemini key alone never promotes the active-window view to a desktop capture.
+    assert not c._route_uses_full_desktop("gemini_free")
+    assert c.effective_agent_route_for_goal("What's on my screen?")[0] == "antigravity_sub"
+    assert c.set_gemini_scope("desktop")
+    # Stage-B triggers because Chrome has <= 4 controls and desktop sharing is allowed.
     scopes = []
     def fake_obs(seq, target, goal, share_image, valid, *, full_desktop=False, **kw):
         scopes.append(full_desktop)
@@ -3203,7 +3215,7 @@ def test_v0162_antigravity_steps_batching_spatial_ocr_and_stage_b_vision_promoti
     assert c.snapshot()["visionNotice"] == ""
     assert c.snapshot()["recentRuns"][0]["visionPreferred"] is True
 
-    # 4. Active Decision 2 session key gives gemini_free full-desktop vision (when _generate is unpatched)
+    # 4. A legacy Decision 2 session key must respect exactly the same image grant.
     c2 = voice.Commands(host, SimpleNamespace(foreground=lambda: TARGET))
     c2.configure(True, True, True, "f8")
     c2.assistant.enabled = c2.assistant.tasks = True
@@ -3212,7 +3224,13 @@ def test_v0162_antigravity_steps_batching_spatial_ocr_and_stage_b_vision_promoti
     monkeypatch.setattr(voice.credential_store, "has_agent_api_key", lambda rid: False)
     job2 = voice.Request(1, 0.0, TARGET)
     runner2 = tasks.Runner(c2, job2, "Check the dashboard")
-    assert runner2.route_id == "gemini_free" and runner2.full_desktop is True and runner2.autonomous is True
+    assert runner2.route_id == "gemini_free" and not runner2.full_desktop and not runner2.share_image
+    assert c2.set_gemini_scope("window")
+    runner2 = tasks.Runner(c2, job2, "Check the dashboard")
+    assert runner2.share_image and not runner2.full_desktop
+    assert c2.set_gemini_scope("desktop")
+    runner2 = tasks.Runner(c2, job2, "Check the dashboard")
+    assert runner2.full_desktop and runner2.autonomous
 
 
 def test_v0162_try_sendinput_paste_preserves_concurrent_clipboard_change(monkeypatch):
@@ -3640,3 +3658,131 @@ def test_v0164_paraphrased_multi_token_corroborates_and_explorer_hidden_ext_hint
     monkeypatch.setattr(desktop, "foreground", lambda: chrome_target)
     v_ch = desk.observe(3, chrome_target, "Submit form", True, lambda: True, full_desktop=True)
     assert "explorer_hint" not in v_ch.prompt
+
+
+@pytest.mark.parametrize("source", ["gemini_free", "gemini_paid", "decision"])
+def test_gemini_scope_applies_to_real_payload_and_prefetch(source, monkeypatch, tmp_path):
+    from utils import credential_store, task_gemini, voice_commands as voice
+    host = SimpleNamespace(settings={}, client_enabled=True, _transcription_state_lock=threading.RLock(),
+                           is_transcription_busy=lambda: False)
+    c = Commands(host, SimpleNamespace(foreground=lambda: TARGET))
+    c.configure(True, True, True, "f8")
+    c.assistant.enabled = c.assistant.tasks = True
+    monkeypatch.setattr(credential_store, "load_agent_api_key", lambda rid: None)
+    monkeypatch.setattr(credential_store, "has_agent_api_key", lambda rid: False)
+    monkeypatch.setattr(credential_store, "gemini_free_confirmed",
+                        lambda key: key in ("test-decision-key", "test-agent-key"))
+    route = "gemini_free" if source == "decision" else source
+    from utils.route_health import SpendLedger
+    c.route_health.ledger = SpendLedger(tmp_path / "gemini.db")
+    if route == "gemini_paid":
+        c.agent_routing["routes"][route].update(enabled=True, paid_opt_in=True)
+    if source == "decision":
+        c.decision = command_ai.Decision(command_ai.Usage(tmp_path / "decision.db"))
+        c.set_decision("test-decision-key", 5, False)
+    else:
+        c.agent_keys = {route: "test-agent-key"}
+    monkeypatch.setattr(c, "effective_agent_route", lambda: route)
+    monkeypatch.setattr(c, "effective_agent_route_for_goal", lambda goal: (route, "", True))
+    captures, sent = [], []
+    monkeypatch.setattr(desk, "prefetch_desktop", lambda *a, **kw: captures.append(1) or True)
+
+    def post(key, path, body, **kwargs):
+        assert path.endswith(":generateContent")
+        sent.append(json.loads(body)["contents"][0]["parts"])
+        result = {"usageMetadata": {"promptTokenCount": 12, "totalTokenCount": 25},
+                  "candidates": [{"finishReason": "STOP", "content": {"parts": [
+                      {"text": json.dumps(answer('reply "OK"'))}]}}]}
+        return 200, json.dumps(result).encode(), {}
+
+    monkeypatch.setattr(task_gemini._POOL, "post", post)
+    window = screen(1, "Save", image=Image.new("RGB", (24, 16), "red"))
+    desktop_view = _desktop_view(2)
+    for mode, expected in [("text", False), ("window", True), ("desktop", True), ("text", False)]:
+        assert c.set_gemini_scope(mode)
+        assert c.prepare_capture() == (mode == "desktop")
+        r = tasks.Runner(c, voice.Request(1, 0., TARGET), "Read the screen")
+        assert (r.full_desktop, r.share_image) == (mode == "desktop", expected)
+        view = desktop_view if r.full_desktop else window
+        task_model.next_turn_for_route(c, route, r.model, "Read the screen", [], view, lambda: True)
+        assert any("inlineData" in item for item in sent[-1]) == expected
+        assert json.loads(sent[-1][0]["text"])["image_scope"] == mode
+        if mode == "window":
+            with pytest.raises(Unavailable, match="sharing changed"):
+                task_model.next_turn_for_route(c, route, r.model, "Read", [], desktop_view, lambda: True)
+    assert len(captures) == 1 and len(sent) == 4
+    if route == "gemini_paid":
+        assert c.route_health.ledger.snapshot(route, c.agent_routing["routes"][route])["calls"] == 4
+    assert c.set_gemini_scope("window")
+    c.request = request = voice.Request(2, 0., TARGET)
+    assert not c.set_gemini_scope("desktop") and not request.cancelled.is_set()
+    assert c.set_gemini_scope("text") and request.cancelled.is_set()
+    assert c.set_gemini_scope("desktop")
+    c.assistant.off()
+    assert not c.assistant.vision and c.assistant.gemini_scope == "text"
+
+
+@pytest.mark.parametrize("rows,claim,ok", [
+    (["Invoice 123 pending"], "Invoice 123 archived", False),
+    (["Invoice 123 pending", "Invoice 124 archived"], "Invoice 123 archived", False),
+    (["Invoice 123 pending", "Archived"], "Invoice 123 archived", False),
+    (["Invoice 123 not archived"], "Invoice 123 archived", False),
+    (["Invoice 123 isn't archived"], "Invoice 123 archived", False),
+    (["Invoice 123 pending, invoice 124 archived"], "Invoice 123 archived", False),
+    (["Invoice 123 pending and invoice 124 archived"], "Invoice 123 archived", False),
+    (["Invoice 123 closed"], "Invoice 123 open", False),
+    (["Invoice 123 unchanged"], "Invoice 123 updated", False),
+    (["Balance −123.50"], "Balance 123.50", False),
+    (["Balance -123,50"], "Balance −123.50", True),
+    (["Balance 123.50"], "Balance -123,50", False),
+    (["Invoice 123 is archived"], "Invoice 123 archived", True),
+    (["Invoice 123.25 pending"], "Invoice 123", False),
+    (["Order A-723 pending"], "Order A-723 shipped", False),
+    (["Item 26 Billing Alerts", "Item 27 Profile"], "Clicked Item 27 Billing Alerts", False),
+    (["Order 12 pending"], "Order 12 pending payment confirmed", False),
+    (["Invoice 12 pending"], "Invoice 12 pending", True),
+    (["Invoice has not been archived"], "Invoice archived", False),
+    (["Invoice 123 archived", "Order 456 delivered"], "Invoice 123 archived and Order 456 delivered", True),
+    (["Invoice 123 archived", "Order 456 pending"], "Invoice 123 archived and Order 456 delivered", False),
+])
+def test_completion_binds_identifiers_and_states_to_the_same_result(rows, claim, ok):
+    view = screen(1, *rows)
+    assert view.corroborates(claim) is ok
+    view.prompt.update(controls=[], local_ocr=rows)
+    assert view.corroborates(claim) is ok
+
+
+@pytest.mark.parametrize("rid", ["openai_paid", "gemini_paid"])
+@pytest.mark.parametrize("case", ["cancelled", "invalid", "unavailable"])
+def test_real_paid_request_is_accounted_before_cancellation_or_action_validation(monkeypatch, tmp_path, rid, case):
+    from utils import route_health, task_openai, task_gemini
+    cmd = Commands(SimpleNamespace(settings={}), None)
+    db = tmp_path / "spend.db"
+    if case == "unavailable":
+        db.mkdir()
+    cmd.route_health.ledger = route_health.SpendLedger(db)
+    cmd.agent_keys = {rid: "AIza-synthetic"}
+    cmd.openai_key = "sk-synthetic"
+    cfg = cmd.agent_routing["routes"][rid]
+    cfg.update(enabled=True, paid_opt_in=True, spending_limit_usd=10)
+    sent = []
+    valid = lambda: not sent or case != "cancelled"
+
+    def post(*args, **kwargs):
+        sent.append(1)
+        data = ({"usage": {"input_tokens": 100, "output_tokens": 12}, "output_text": "bad response"}
+                if rid == "openai_paid" else
+                {"usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 4, "thoughtsTokenCount": 8},
+                 "candidates": [{"content": {"parts": [{"text": "bad response"}]}}]})
+        return 200, json.dumps(data).encode(), {}
+
+    monkeypatch.setattr(task_openai._POOL, "post", post)
+    monkeypatch.setattr(task_gemini._POOL, "post", post)
+    with pytest.raises((Unavailable, route_health.ProviderError)) as exc:
+        task_model.next_turn_for_route(cmd, rid, cfg["model"], "Read", [], screen(1, "Hi"), valid)
+    if case == "unavailable":
+        assert not sent and exc.value.kind == "ledger_unavailable"
+    else:
+        ledger = route_health.SpendLedger(db).snapshot(rid, cfg)
+        assert len(sent) == ledger["calls"] == 1 and ledger["ledgerAvailable"]
+        assert (ledger["inputTokens"], ledger["outputTokens"]) == (100, 12)

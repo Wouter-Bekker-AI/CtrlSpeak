@@ -7,7 +7,7 @@ tracks content-free estimated spend in ``agent-spend.sqlite3``.
 from __future__ import annotations
 
 from collections import deque
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+from uuid import uuid4
 import time
 from typing import Any, Mapping
 
@@ -28,6 +29,10 @@ MIN_COOLDOWN_S = 15
 MAX_COOLDOWN_S = 300
 DEFAULT_COOLDOWN_BASE_S = 30
 PREFLIGHT_RESERVE_USD = 0.02
+LEDGER_ERROR = "Spend tracking unavailable. Paid requests are paused until the local database works again."
+PENDING_ERROR = "Unconfirmed paid usage. Check your provider balance before resetting local spend."
+BUDGET_ERROR = "Local promotional credit and spending limit reached."
+_DB_ERRORS = (OSError, sqlite3.Error, ValueError, TypeError, OverflowError)
 
 _RETRY_IN_RE = re.compile(r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds|m|min|minutes)?", re.I)
 _ISO_TS_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\b")
@@ -410,7 +415,8 @@ class SpendLedger:
 
     def __init__(self, path: Path | str | None = None) -> None:
         self._path = Path(path) if path is not None else None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._active: set[str] = set()
 
     def _db_path(self) -> Path:
         return self._path if self._path is not None else (get_config_dir() / "agent-spend.sqlite3")
@@ -430,25 +436,45 @@ class SpendLedger:
             """
         )
 
-    def _read_row(self, route_id: str) -> tuple[float, float, int, int, int]:
+        # One outstanding request per paid route. A crash or failed settlement
+        # leaves the ticket in SQLite, so a restart cannot silently lose usage.
+        db.execute("CREATE TABLE IF NOT EXISTS route_pending (route_id TEXT PRIMARY KEY, ticket TEXT NOT NULL)")
+
+    @contextmanager
+    def _connection(self, *, write=False):
         path = self._db_path()
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with self._lock, closing(sqlite3.connect(path, timeout=1)) as db:
-                self._ensure_table(db)
-                row = db.execute(
-                    "SELECT promo_used_usd, billed_used_usd, input_tokens, output_tokens, calls "
-                    "FROM route_spend WHERE route_id = ?",
-                    (route_id,),
-                ).fetchone()
-                if not row:
-                    return 0.0, 0.0, 0, 0, 0
-                return float(row[0]), float(row[1]), int(row[2]), int(row[3]), int(row[4])
-        except (OSError, sqlite3.Error, ValueError, TypeError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock, closing(sqlite3.connect(path, timeout=0.05)) as db, db:
+            if write:
+                db.execute("BEGIN IMMEDIATE")
+            self._ensure_table(db)
+            yield db
+
+    @staticmethod
+    def _totals(db, route_id):
+        row = db.execute(
+            "SELECT promo_used_usd, billed_used_usd, input_tokens, output_tokens, calls "
+            "FROM route_spend WHERE route_id = ?", (route_id,),
+        ).fetchone()
+        if row is None:
             return 0.0, 0.0, 0, 0, 0
+        if not all(type(x) in (int, float) and math.isfinite(x) and x >= 0 for x in row):
+            raise ValueError("Invalid spend totals")
+        if any(type(x) is not int for x in row[2:]):
+            raise ValueError("Invalid usage counters")
+        return row
 
     def snapshot(self, route_id: str, route_cfg: Mapping[str, Any], *, today: date | None = None) -> dict[str, Any]:
-        promo_used, billed_used, in_tok, out_tok, calls = self._read_row(route_id)
+        error = ""
+        try:
+            with self._connection() as db:
+                promo_used, billed_used, in_tok, out_tok, calls = self._totals(db, route_id)
+                pending = db.execute("SELECT ticket FROM route_pending WHERE route_id=?", (route_id,)).fetchone()
+                if pending and pending[0] not in self._active:
+                    error = PENDING_ERROR
+        except _DB_ERRORS:
+            error = LEDGER_ERROR
+            promo_used, billed_used, in_tok, out_tok, calls = (0.0, 0.0, 0, 0, 0)
         promo_credit = float(route_cfg.get("promo_credit_usd") or 0.0)
         promo_expiry = str(route_cfg.get("promo_expiry") or "")
         promo_rem = promo_remaining_usd(promo_credit, promo_expiry, promo_used, today=today)
@@ -470,9 +496,12 @@ class SpendLedger:
                 promo_days_left = -1
         promo_expiring_soon = bool(promo_rem > 0.01 and 0 <= promo_days_left <= 7)
         return {
-            "promoRemainingUsd": round(promo_rem, 4),
+            "ledgerAvailable": not error,
+            "ledgerError": error,
+            "pendingSpend": error == PENDING_ERROR,
+            "promoRemainingUsd": round(promo_rem, 6) if not error else 0.0,
             "promoUsedUsd": round(promo_used, 4),
-            "billedSpendUsd": round(billed_used, 4),
+            "billedSpendUsd": round(billed_used, 6),
             "estimatedSpendUsd": round(promo_used + billed_used, 4),
             "calls": calls,
             "inputTokens": in_tok,
@@ -494,6 +523,8 @@ class SpendLedger:
         summary = self.snapshot(route_id, route_cfg, today=today)
         if not is_paid_route(route_id):
             return True, summary
+        if not summary["ledgerAvailable"]:
+            return False, summary
         promo_rem = float(summary["promoRemainingUsd"])
         billed_used = float(summary["billedSpendUsd"])
         limit = max(0.0, float(route_cfg.get("spending_limit_usd") or 0.0))
@@ -504,64 +535,98 @@ class SpendLedger:
             return False, summary
         return True, summary
 
-    def record_usage(
-        self,
-        route_id: str,
-        model: str,
-        input_tokens: int,
-        output_tokens: int,
-        route_cfg: Mapping[str, Any],
-        *,
-        today: date | None = None,
-    ) -> dict[str, Any]:
-        in_tok = max(0, int(input_tokens or 0))
-        out_tok = max(0, int(output_tokens or 0))
+    def _book(self, db, route_id, model, in_tok, out_tok, route_cfg, today):
         cost = estimate_cost_usd(model, in_tok, out_tok) if is_paid_route(route_id) else 0.0
-        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        path = self._db_path()
+        promo, billed, inputs, outputs, calls = self._totals(db, route_id)
+        remaining = promo_remaining_usd(route_cfg.get("promo_credit_usd", 0.0),
+                                        route_cfg.get("promo_expiry", ""), promo, today=today)
+        from_promo = min(cost, remaining)
+        db.execute(
+            "INSERT OR REPLACE INTO route_spend "
+            "(route_id, promo_used_usd, billed_used_usd, input_tokens, output_tokens, calls, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (route_id, round(promo + from_promo, 6), round(billed + cost - from_promo, 6),
+             inputs + in_tok, outputs + out_tok, calls + 1, datetime.now(timezone.utc).isoformat()),
+        )
+
+    def record_usage(self, route_id, model, input_tokens, output_tokens, route_cfg, *, today=None):
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with self._lock, closing(sqlite3.connect(path, timeout=1)) as db, db:
-                db.execute("BEGIN IMMEDIATE")
-                self._ensure_table(db)
-                db.execute("INSERT OR IGNORE INTO route_spend (route_id) VALUES (?)", (route_id,))
-                row = db.execute(
-                    "SELECT promo_used_usd, billed_used_usd, input_tokens, output_tokens, calls "
-                    "FROM route_spend WHERE route_id = ?",
-                    (route_id,),
-                ).fetchone()
-                promo_used, billed_used, prev_in, prev_out, prev_calls = (
-                    float(row[0]), float(row[1]), int(row[2]), int(row[3]), int(row[4])
-                )
-                promo_rem = promo_remaining_usd(
-                    float(route_cfg.get("promo_credit_usd") or 0.0),
-                    str(route_cfg.get("promo_expiry") or ""),
-                    promo_used,
-                    today=today,
-                )
-                from_promo = min(cost, promo_rem)
-                from_billed = max(0.0, cost - from_promo)
-                new_promo = round(promo_used + from_promo, 6)
-                new_billed = round(billed_used + from_billed, 6)
-                db.execute(
-                    "UPDATE route_spend SET promo_used_usd=?, billed_used_usd=?, "
-                    "input_tokens=?, output_tokens=?, calls=?, updated_at=? WHERE route_id=?",
-                    (new_promo, new_billed, prev_in + in_tok, prev_out + out_tok, prev_calls + 1, now_iso, route_id),
-                )
-        except (OSError, sqlite3.Error, ValueError, TypeError):
-            pass
+            with self._connection(write=True) as db:
+                self._book(db, route_id, model, max(0, int(input_tokens)), max(0, int(output_tokens)), route_cfg, today)
+        except _DB_ERRORS:
+            if is_paid_route(route_id):
+                raise ProviderError(route_id, "ledger_unavailable", LEDGER_ERROR, failover_allowed=False) from None
         return self.snapshot(route_id, route_cfg, today=today)
 
-    def reset_spend(self, route_id: str) -> None:
-        path = self._db_path()
+    def paid_request(self, route_id, model, route_cfg, send, extract_usage, *,
+                     reserve_usd=PREFLIGHT_RESERVE_USD, valid=None):
+        """Authorize and settle one HTTP request, before parsing or acting on its answer."""
+        if not is_paid_route(route_id) or not route_cfg.get("paid_opt_in"):
+            raise ProviderError(route_id, "auth_failed", "Enable Paid Opt-In before sending.", failover_allowed=False)
+        ticket = uuid4().hex
+        today = datetime.now(timezone.utc).date()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with self._lock, closing(sqlite3.connect(path, timeout=1)) as db, db:
-                db.execute("BEGIN IMMEDIATE")
-                self._ensure_table(db)
+            with self._lock:
+                with self._connection(write=True) as db:
+                    if db.execute("SELECT 1 FROM route_pending WHERE route_id=?", (route_id,)).fetchone():
+                        raise ProviderError(route_id, "ledger_unavailable", PENDING_ERROR)
+                    promo, billed, *_ = self._totals(db, route_id)
+                    remaining = promo_remaining_usd(route_cfg.get("promo_credit_usd", 0),
+                                                    route_cfg.get("promo_expiry", ""), promo, today=today)
+                    limit = float(route_cfg.get("spending_limit_usd") or 0.0)
+                    if not math.isfinite(limit) or limit < 0 or not math.isfinite(reserve_usd) or reserve_usd <= 0:
+                        raise ValueError("Invalid spending limit")
+                    if max(0.0, limit - billed) + remaining + 1e-9 < reserve_usd:
+                        raise ProviderError(route_id, "budget_reached", BUDGET_ERROR)
+                    db.execute("INSERT INTO route_pending VALUES (?, ?)", (route_id, ticket))
+                self._active.add(ticket)
+        except _DB_ERRORS:
+            raise ProviderError(route_id, "ledger_unavailable", LEDGER_ERROR) from None
+
+        def settle(usage=None):
+            try:
+                with self._connection(write=True) as db:
+                    removed = db.execute("DELETE FROM route_pending WHERE route_id=? AND ticket=?", (route_id, ticket))
+                    if removed.rowcount != 1:
+                        raise ValueError("Missing spending ticket")
+                    if usage is not None:
+                        incoming, outgoing = usage.get("input_tokens"), usage.get("output_tokens")
+                        if type(incoming) is not int or type(outgoing) is not int or incoming <= 0 or outgoing < 0:
+                            raise ValueError("Incomplete provider usage")
+                        self._book(db, route_id, model, incoming, outgoing, route_cfg, today)
+            except _DB_ERRORS:
+                raise ProviderError(route_id, "ledger_unavailable", PENDING_ERROR, failover_allowed=False) from None
+
+        # Never keep the SQLite transaction or a UI lock open during network I/O.
+        try:
+            if valid is not None and not valid():
+                settle()
+                raise Unavailable("Task interrupted.")
+            try:
+                response = send()
+            except Exception as error:
+                # An explicit rejection costs nothing. A lost connection can leave
+                # billing unknown, so its durable ticket must survive the exception.
+                if (getattr(error, "http_status", 0) or getattr(error, "status", 0) == 400
+                        or getattr(error, "kind", "") in ("auth_failed", "rate_limited", "credit_exhausted")):
+                    settle()
+                raise
+            settle(extract_usage(response))
+            return response
+        finally:
+            with self._lock:
+                self._active.discard(ticket)
+
+    def reset_spend(self, route_id: str) -> None:
+        try:
+            with self._connection(write=True) as db:
+                row = db.execute("SELECT ticket FROM route_pending WHERE route_id=?", (route_id,)).fetchone()
+                if row and row[0] in self._active:
+                    raise ProviderError(route_id, "ledger_unavailable", "Finish the current request before resetting.")
+                db.execute("DELETE FROM route_pending WHERE route_id = ?", (route_id,))
                 db.execute("DELETE FROM route_spend WHERE route_id = ?", (route_id,))
-        except (OSError, sqlite3.Error):
-            pass
+        except _DB_ERRORS:
+            raise ProviderError(route_id, "ledger_unavailable", LEDGER_ERROR, failover_allowed=False) from None
 
 
 @dataclass
@@ -660,8 +725,8 @@ class RouteHealthTracker:
                 st.cooldown_until = 0.0
                 return 0
 
-            if error.kind == "budget_reached":
-                st.status = "budget_reached"
+            if error.kind in ("budget_reached", "ledger_unavailable"):
+                st.status = error.kind
                 st.cooldown_until = 0.0
                 return 0
 
@@ -678,12 +743,12 @@ class RouteHealthTracker:
     def preflight_budget(self, route_id: str, route_cfg: Mapping[str, Any], *, today: date | None = None) -> None:
         if not is_paid_route(route_id):
             return
-        ok, _ = self.ledger.check_budget(route_id, route_cfg, today=today)
+        ok, summary = self.ledger.check_budget(route_id, route_cfg, today=today)
         if not ok:
             err = ProviderError(
                 route_id,
-                "budget_reached",
-                "Local promotional credit and spending limit reached. Raise limit or reset spend.",
+                "ledger_unavailable" if summary["ledgerError"] else "budget_reached",
+                summary["ledgerError"] or BUDGET_ERROR,
             )
             self.record_error(route_id, err)
             raise err
@@ -700,7 +765,7 @@ class RouteHealthTracker:
         self.ledger.reset_spend(route_id)
         with self._lock:
             st = self._state(route_id)
-            if st.status == "budget_reached":
+            if st.status in ("budget_reached", "ledger_unavailable"):
                 st.status = "ready"
                 st.last_error = ""
 
@@ -732,21 +797,18 @@ class RouteHealthTracker:
             recent_failures = total_outcomes - recent_successes
             success_rate_pct = -1 if total_outcomes == 0 else int(round(100.0 * recent_successes / total_outcomes))
 
-        if is_paid_route(route_id) and route_cfg.get("paid_opt_in") and has_credential and status == "ready":
-            ok, _ = self.ledger.check_budget(route_id, route_cfg, today=today)
+        if (is_paid_route(route_id) and route_cfg.get("paid_opt_in") and has_credential
+                and status in ("ready", "budget_reached", "ledger_unavailable")):
+            ok, summary = self.ledger.check_budget(route_id, route_cfg, today=today)
             if not ok:
-                status = "budget_reached"
-                last_error = "Local promotional credit and spending limit reached."
-        elif status == "budget_reached" and is_paid_route(route_id):
-            ok, _ = self.ledger.check_budget(route_id, route_cfg, today=today)
-            if ok:
+                status = "ledger_unavailable" if summary["ledgerError"] else "budget_reached"
+                last_error = summary["ledgerError"] or BUDGET_ERROR
+            elif status != "ready":
                 with self._lock:
                     st = self._state(route_id)
-                    if st.status == "budget_reached":
-                        st.status = "ready"
-                        st.last_error = ""
-                status = "ready"
-                last_error = ""
+                    if st.status == status:
+                        st.status, st.last_error = "ready", ""
+                status, last_error = "ready", ""
 
         return {
             "status": status,
@@ -792,6 +854,10 @@ def status_display_label(
         return "Credits exhausted"
     if status == "quota_exhausted":
         return "Quota exhausted"
+    if status == "tier_unconfirmed":
+        return "Check free tier"
+    if status == "ledger_unavailable":
+        return "Spend tracking blocked"
     if status == "budget_reached":
         return "Spend limit reached"
     if status == "auth_failed":

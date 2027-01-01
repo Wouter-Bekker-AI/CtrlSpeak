@@ -961,7 +961,11 @@ class AuroraBridge(QObject):
             return False
         commands = getattr(self.system, "commands", None)
         if commands is not None and hasattr(commands, "route_health"):
-            commands.route_health.reset_spend(rid)
+            try:
+                commands.route_health.reset_spend(rid)
+            except Unavailable as error:
+                self._publish(agentRouting=self._agent_routing_state(), commandError=str(error))
+                return False
             self._publish(agentRouting=self._agent_routing_state(), commandError="")
             self.poll()
             return True
@@ -995,7 +999,7 @@ class AuroraBridge(QObject):
             commands = getattr(self.system, "commands", None)
             if commands is not None:
                 if hasattr(commands, "invalidate_route_key_cache"):
-                    commands.invalidate_route_key_cache()
+                    commands.invalidate_route_key_cache(rid)
                 if hasattr(commands, "route_health"):
                     commands.route_health.reset_cooldown(rid)
             self._publish(
@@ -1021,7 +1025,7 @@ class AuroraBridge(QObject):
             credential_store.delete_agent_api_key(rid)
             commands = getattr(self.system, "commands", None)
             if commands is not None and hasattr(commands, "invalidate_route_key_cache"):
-                commands.invalidate_route_key_cache()
+                commands.invalidate_route_key_cache(rid)
             self._publish(
                 agentRouting=self._agent_routing_state(force_keys=True),
                 openaiTasksReady=self._openai_tasks_ready(force=True),
@@ -1046,7 +1050,7 @@ class AuroraBridge(QObject):
             commands = getattr(self.system, "commands", None)
             if commands is not None:
                 if hasattr(commands, "invalidate_route_key_cache"):
-                    commands.invalidate_route_key_cache()
+                    commands.invalidate_route_key_cache("openai_paid")
                 if hasattr(commands, "route_health"):
                     commands.route_health.reset_cooldown("openai_paid")
             self._publish(
@@ -1073,7 +1077,7 @@ class AuroraBridge(QObject):
             commands = getattr(self.system, "commands", None)
             if commands is not None:
                 if hasattr(commands, "invalidate_route_key_cache"):
-                    commands.invalidate_route_key_cache()
+                    commands.invalidate_route_key_cache(rid)
                 if hasattr(commands, "route_health"):
                     commands.route_health.reset_cooldown(rid)
             self._publish(agentRouting=self._agent_routing_state(force_keys=True), commandError="")
@@ -1127,8 +1131,30 @@ class AuroraBridge(QObject):
     def refreshAgentRoutesIfStale(self):
         self._start_cli_probe(force=False, min_interval_s=60.0)
 
+    @Slot(bool, result=bool)
+    def confirmGeminiFreeTier(self, checked):
+        if self._offline:
+            return False
+        try:
+            self.system.commands.confirm_gemini_free_tier(checked)
+            self._publish(commandError="")
+            self._on_agent_probed()
+            return True
+        except (credential_store.CredentialStorageError, Unavailable) as error:
+            self._publish(commandError=str(error))
+            return False
+
     @Slot(str, result=bool)
     def testAgentRoute(self, routeId):
+        return self._start_agent_test(routeId, generate=False)
+
+    @Slot(str, result=bool)
+    def testGeminiGeneration(self, routeId):
+        if routeId not in agent_routing.GEMINI_ROUTES:
+            return False
+        return self._start_agent_test(routeId, generate=True)
+
+    def _start_agent_test(self, routeId, *, generate):
         if self._offline:
             return False
         rid = str(routeId or "").strip().lower()
@@ -1145,13 +1171,18 @@ class AuroraBridge(QObject):
                 commands.set_route_test_result(rid, False, msg, 0)
             self._publish(agentRouting=self._agent_routing_state(), commandError=msg)
             return False
+        if generate and rid == "gemini_free":
+            from utils.task_gemini import active_free_key
+            if not credential_store.gemini_free_confirmed(active_free_key(commands)):
+                self._publish(commandError="Check the project in AI Studio and confirm Free Tier first.")
+                return False
         if hasattr(commands, "begin_route_test") and not commands.begin_route_test(rid):
             return False
         self._publish(agentRouting=self._agent_routing_state(), commandError="")
 
         def _worker():
             try:
-                commands.test_agent_route(rid)
+                commands.test_agent_route(rid, generate=generate)
             except Exception:
                 if hasattr(commands, "set_route_test_result"):
                     commands.set_route_test_result(rid, False, "Route test failed.", 0)
@@ -1555,12 +1586,15 @@ class AuroraBridge(QObject):
     def shareAssistantScreen(self, enabled):
         if not self._state["commandsSupported"]:
             return
-        c = self.system.commands
-        with c.lock:
-            if not enabled:
-                c.cancel()
-            c.assistant.vision = bool(enabled and c.assistant.enabled and c.decision.enabled and not c.busy())
+        self.setGeminiScope("window" if enabled else "text")
+
+    @Slot(str, result=bool)
+    def setGeminiScope(self, scope):
+        if not self._state["commandsSupported"]:
+            return False
+        changed = self.system.commands.set_gemini_scope(scope)
         self.poll()
+        return changed
 
     def _read_decision(self, *, activate):
         # Read once for the saved indicator. Only explicit command activation
