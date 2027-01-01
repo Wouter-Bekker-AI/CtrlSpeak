@@ -319,6 +319,25 @@ _RESULT_QUALIFIERS = frozenset({
 })
 
 
+def _result_rows(text):
+    """Keep a qualifier in one numbered record from changing its neighbour."""
+    for row in re.split(r"[\n;|]|[.!?]\s+", str(text or "")):
+        if not row:
+            continue
+        # OCR sometimes merges adjacent records, e.g. "Order A-17 paid
+        # Order A-18 awaiting payment". Split only on repeated field names.
+        seen = set()
+        start = 0
+        for match in re.finditer(r"\b([^\W\d_]+)\s+#?(?=[\w/-]*\d)", row):
+            name = match[1].casefold()
+            if name in seen:
+                yield row[start:match.start()]
+                start = match.start()
+                seen.clear()
+            seen.add(name)
+        yield row[start:]
+
+
 def _result_terms(text: str, ignore: frozenset[str]):
     """Keep the order and multiplicity of values and words within a result."""
     for match in _EVIDENCE_TERMS.finditer(text.casefold()):
@@ -650,8 +669,7 @@ class View:
         # Numbers and state must belong to the same result, not merely coexist
         # somewhere in the window. Preserve the original UIA/OCR row boundaries.
         def _matches_chunks(chunks):
-            rows = [row for chunk in chunks
-                    for row in re.split(r"[\n;|]|[.!?]\s+", str(chunk or "")) if row]
+            rows = [row for chunk in chunks for row in _result_rows(chunk)]
             if not named_apps <= set(words(" ".join(rows)).split()):
                 return False
 
