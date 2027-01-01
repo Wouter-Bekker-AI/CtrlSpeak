@@ -311,25 +311,36 @@ def _canonical_numeric_forms(token: str) -> set[str]:
     return forms
 
 
-def _extract_hard_tokens(text: str) -> list[tuple[str, set[str]]]:
-    """Extract numbers, locale decimals, and alphanumeric codes (e.g. 437.6, 7842-K)."""
-    results: list[tuple[str, set[str]]] = []
-    seen: set[str] = set()
-    for match in _HARD_TOKEN_RE.finditer(text or ""):
-        raw = match.group(0)
-        if not any(ch.isdigit() for ch in raw):
-            continue
-        key = raw.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        if re.fullmatch(r"[-−+]?\d+(?:[.,]\d+)*", raw):
-            sign = "-" if raw[0] in "-−" else ""
-            forms = {sign + value for value in _canonical_numeric_forms(raw.lstrip("+-−"))}
+_EVIDENCE_TERMS = re.compile(_HARD_TOKEN_RE.pattern + r"|[^\W_]+")
+_RESULT_QUALIFIERS = frozenset({
+    "not", "never", "no", "without", "cannot", "unable", "failed", "failure",
+    "unsuccessful", "scheduled", "queued", "planned", "will", "might", "would",
+    "could", "should", "awaiting", "blocked", "denied", "unconfirmed",
+})
+
+
+def _result_terms(text: str, ignore: frozenset[str]):
+    """Keep the order and multiplicity of values and words within a result."""
+    for match in _EVIDENCE_TERMS.finditer(text.casefold()):
+        token = match.group()
+        if re.fullmatch(r"[-−+]?\d+(?:[.,]\d+)*", token):
+            sign = "-" if token[0] in "-−" else ""
+            yield {sign + value for value in _canonical_numeric_forms(token.lstrip("+-−"))}
+        elif any(ch.isdigit() for ch in token):
+            yield {token}  # An alphanumeric identifier is one indivisible value.
         else:
-            forms = {key}
-        results.append((raw, forms))
-    return results
+            for part in re.findall(r"[^\W_]+", token):
+                if part not in ignore:
+                    yield {part}
+
+
+def _contains_result(row, wanted, ignore):
+    """Require one contiguous phrase after removing only neutral narration."""
+    visible = list(_result_terms(row, ignore))
+    return any(
+        all(term & visible[start + i] for i, term in enumerate(wanted))
+        for start in range(len(visible) - len(wanted) + 1)
+    )
 
 
 def _inventory_for_observe(target):
@@ -639,61 +650,42 @@ class View:
         # Numbers and state must belong to the same result, not merely coexist
         # somewhere in the window. Preserve the original UIA/OCR row boundaries.
         def _matches_chunks(chunks):
-            rows = []
-            for chunk in chunks:
-                for row in re.split(r"[\n;|]", str(chunk or "")):
-                    if not row:
-                        continue
-                    # OCR can put two separate numbered results on one line.
-                    parts = re.split(r",\s+|\s+and\s+", row, flags=re.I)
-                    if len(parts) > 1 and all(_extract_hard_tokens(part) for part in parts):
-                        rows.extend(parts)
-                    else:
-                        rows.append(row)
-            available = set(words(" ".join(rows)).split())
-            if not named_apps <= available:
+            rows = [row for chunk in chunks
+                    for row in re.split(r"[\n;|]|[.!?]\s+", str(chunk or "")) if row]
+            if not named_apps <= set(words(" ".join(rows)).split()):
                 return False
 
             def matches(claim):
-                hard = _extract_hard_tokens(claim)
+                # Ignore a trailing description of a code, never a separate state or value.
+                if re.search(r"\d", claim):
+                    claim = re.sub(r",\s*matching the verified (?:[a-z]+ ){0,4}(?:code|identifier)\.?$",
+                                   "", claim, flags=re.I)
                 plain = words(claim)
-                tokens = set(plain.split())
-                negative = {"not", "never", "no", "without", "cannot"}
-                polarity = tokens & negative
-                possible = [r for r in rows if (set(words(r).split()) & negative) == polarity]
-                if hard:
-                    # A code may be followed by its descriptive name rather
-                    # than a second visible value ("..., matching the ... code").
-                    text = re.sub(r",\s*matching the verified (?:\w+ ){0,4}(?:code|identifier)\.?$",
-                                  "", claim, flags=re.I)
-                    pieces = {w for raw, _ in hard for w in words(raw).split()}
-                    salient = set(words(text).split()) - pieces - _CORROBORATE_STOPWORDS - named_apps
-                    required = salient - _CORROBORATE_FRAMING_WORDS
-                    if not required and not named_apps:
-                        required = salient
-                    for row in possible:
-                        if not required <= set(words(row).split()):
-                            continue
-                        forms = {f for _, variants in _extract_hard_tokens(row) for f in variants}
-                        if all(variants & forms for _, variants in hard):
-                            return True
+                if not plain:
                     return False
-
-                if any(" " + plain + " " in " " + words(row) + " " for row in possible):
-                    return True
-                salient = tokens - _CORROBORATE_STOPWORDS
-                core = salient - _CORROBORATE_FRAMING_WORDS
-                for row in possible:
-                    present = set(words(row).split())
-                    if len(tokens) >= 2 and salient and salient <= present:
+                tokens = set(plain.split())
+                qualifiers = tokens & _RESULT_QUALIFIERS
+                ignore = _CORROBORATE_STOPWORDS | _CORROBORATE_FRAMING_WORDS
+                numbered = bool(re.search(r"\d", claim))
+                if numbered:
+                    ignore = ignore | named_apps
+                    # "Row 108" still needs a row, even though "row" is often narration.
+                    if not named_apps and not any(w.isalpha() for w in tokens - ignore):
+                        ignore = _CORROBORATE_STOPWORDS
+                wanted = list(_result_terms(claim, ignore))
+                for row in rows:
+                    label = words(row)
+                    if (set(label.split()) & _RESULT_QUALIFIERS) != qualifiers:
+                        continue
+                    if not numbered and " " + plain + " " in " " + label + " ":
                         return True
-                    if len(core) >= 2 and core <= present:
+                    if wanted and (numbered or len(wanted) >= 2) and _contains_result(row, wanted, ignore):
                         return True
                 return False
 
             # Independent, numbered claims may describe two separate results.
             clauses = re.split(r";|,?\s+and\s+", evidence, flags=re.I)
-            if len(clauses) > 1 and all(_extract_hard_tokens(part) for part in clauses):
+            if len(clauses) > 1 and all(re.search(r"\d", part) for part in clauses):
                 return all(matches(part) for part in clauses)
             return matches(evidence)
 
