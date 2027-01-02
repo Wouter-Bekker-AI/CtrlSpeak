@@ -1451,3 +1451,35 @@ def test_v0166_startup_auto_arms_tasks_and_listening_without_helium_race_or_stal
         assert cmd.assistant.live is True
     finally:
         booted.close()
+
+
+def test_v0166_manual_set_assistant_clears_pending_auto_enable_during_helium_restore(google, monkeypatch):
+    from utils import command_planner as planner
+
+    b, _values, _ = google
+    b.system.client_enabled = True
+    c = b.system.commands
+    fake_cli = "C:/Fake/agy.exe"
+    monkeypatch.setattr(planner, "executable", lambda: fake_cli)
+    b._saved_planner = fake_cli
+    b._pending_auto_enable = True
+    b._publish(heliumSaved=True, googleBusy=True, cliPath=fake_cli)
+    c.codex_binary = ""
+    c._codex_signed_in = False
+    c._agy_signed_in = False
+    c.planner = ""
+
+    # User manually clicks Start Assistant while saved Helium is restoring:
+    # _pending_auto_enable must be cleared so finishing Helium login never
+    # retroactively flips autonomous tasks or hands-free listening ON.
+    b.setAssistant(True)
+    assert b._pending_auto_enable is False
+    assert b.state["commands"]["assistant"] is True
+    assert b.state["commands"]["tasks"] is False
+    assert b.state["commands"]["handsFree"] is False
+
+    b._generation["google"] += 1
+    b._finish_job(("google", b._generation["google"], None, (fake_cli, ""), None))
+    assert b.state["commands"]["helium"] is True
+    assert b.state["commands"]["tasks"] is False
+    assert b.state["commands"]["handsFree"] is False

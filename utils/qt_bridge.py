@@ -1572,6 +1572,7 @@ class AuroraBridge(QObject):
         if enabled and (c.busy() or not self.system.client_enabled):
             self._publish(commandError="Start the client and finish the current request first.")
             return
+        self._pending_auto_enable = False
         self.setCommands(enabled, enabled, enabled, c.key)
         if not self._state["commandError"]:
             with c.lock:
