@@ -218,6 +218,8 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
     assert loaded["task_model"] == "gpt-6.1-terra"
     assert loaded["agent_bar_hotkey"] == "ctrl+space"
     assert loaded["assistant_auto_enable"] is True
+    assert loaded["assistant_autonomous_tasks"] is True
+    assert loaded["assistant_start_listening"] is True
 
     # Valid values persist and reload cleanly
     with config_paths.settings_lock:
@@ -225,6 +227,8 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
         config_paths.settings["task_model"] = "gpt-6.3-astra"
         config_paths.settings["agent_bar_hotkey"] = "alt+space"
         config_paths.settings["assistant_auto_enable"] = False
+        config_paths.settings["assistant_autonomous_tasks"] = False
+        config_paths.settings["assistant_start_listening"] = False
     assert config_paths.save_settings() is True
 
     reloaded = config_paths.load_settings()
@@ -232,6 +236,8 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
     assert reloaded["task_model"] == "gpt-6.3-astra"
     assert reloaded["agent_bar_hotkey"] == "alt+space"
     assert reloaded["assistant_auto_enable"] is False
+    assert reloaded["assistant_autonomous_tasks"] is False
+    assert reloaded["assistant_start_listening"] is False
 
     # Invalid values fall back independently to safe defaults without corrupting valid keys
     settings_file.write_text(
@@ -243,6 +249,8 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
                 "task_model": "gpt-999",
                 "agent_bar_hotkey": "ctrl_r",
                 "assistant_auto_enable": "yes",
+                "assistant_autonomous_tasks": "no",
+                "assistant_start_listening": 1,
             }
         ),
         encoding="utf-8",
@@ -253,6 +261,8 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
     assert salvaged["task_model"] == "gpt-6.1-terra"
     assert salvaged["agent_bar_hotkey"] == "ctrl+space"
     assert salvaged["assistant_auto_enable"] is True
+    assert salvaged["assistant_autonomous_tasks"] is True
+    assert salvaged["assistant_start_listening"] is True
 
 
 def test_key_phrases_settings_defaults_round_trip_and_strict_validation(tmp_path, monkeypatch):

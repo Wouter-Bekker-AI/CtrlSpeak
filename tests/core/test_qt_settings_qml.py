@@ -520,6 +520,10 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
             calls.append(("copy_diagnostics",))
             return True
 
+        @Slot(bool)
+        def setAssistantStartListening(self, enabled):
+            calls.append(("start_listening", enabled))
+
     bridge = RoutingSpyBridge(offline=True, start_timer=False)
     sample_routing = {
         "mode": "auto",
@@ -603,6 +607,8 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
     bridge._publish(
         commandsSupported=True,
         clientEnabled=True,
+        assistantAutoEnable=True,
+        assistantStartListening=True,
         agentRouting=sample_routing,
         commands={
             "enabled": True,
@@ -716,7 +722,13 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
                                   "agentRouteId": "antigravity_sub", "agentRouteLabel": "Antigravity Sub"})
         QTest.qWait(30)
 
-        # Controls tab shows 5-route AI Providers summary & Configure link (replacing ambiguous 4-button Engine row).
+        # Controls tab shows 5-route AI Providers summary, startup listening switch & Configure link.
+        start_listen_sw = visual_child(window.contentItem(), "assistantStartListeningCheck")
+        assert start_listen_sw is not None and start_listen_sw.isVisible()
+        assert start_listen_sw.property("checked") is True
+        assert QMetaObject.invokeMethod(start_listen_sw, "click")
+        QTest.qWait(20)
+        assert ("start_listening", False) in calls
         assert visual_child(window.contentItem(), "agentRoutingOverviewRow").isVisible()
         assert visual_child(window.contentItem(), "commandsActiveRoutingPill").isVisible()
         cfg_btn = visual_child(window.contentItem(), "configureAiProvidersButton")

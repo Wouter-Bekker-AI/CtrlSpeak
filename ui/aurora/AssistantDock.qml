@@ -917,12 +917,16 @@ Item {
                     hoverEnabled: true
                     readonly property bool isStop: dock.runningTask || (dock.working && !dock.hearing)
                     readonly property bool canSteer: dock.runningTask && !!dock.info.canSteer
+                    readonly property bool isMicPause: !canSteer && !isStop && (!!dock.info.handsFree || dock.hearing)
                     property int pressedRequest: -1
-                    text: canSteer ? "Pause · Esc" : isStop ? "Stop · Esc" : dock.info.handsFree ? "Pause · Esc" : "Cancel"
-                    Accessible.name: canSteer ? "Pause task and keep context, Escape" : text
-                    ToolTip.visible: hovered && canSteer
+                    text: canSteer ? "Pause · Esc" : isStop ? "Stop · Esc" : dock.info.handsFree ? "Pause mic" : "Cancel"
+                    Accessible.name: canSteer ? "Pause task and keep context, Escape"
+                                     : isMicPause ? "Pause hands-free microphone" : text
+                    ToolTip.visible: hovered && (canSteer || isMicPause)
                     ToolTip.delay: 480
-                    ToolTip.text: "Pause and give a new instruction. Press Esc to pause anywhere."
+                    ToolTip.text: canSteer
+                                  ? "Pause and give a new instruction. Press Esc to pause anywhere."
+                                  : "Pause hands-free listening. Click Listen anytime to resume."
                     background: Rectangle {
                         radius: 17
                         border.width: 1

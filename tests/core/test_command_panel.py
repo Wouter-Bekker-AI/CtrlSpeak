@@ -172,3 +172,87 @@ def test_v0163_panel_prepare_capture_passes_external_foreground_and_injects_dock
         panel.dispose()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
+
+
+def test_v0166_dock_stays_visible_during_review_and_never_overlaps_review_panel(qt_app, monkeypatch):
+    from utils.command_panel import HIDE_DOCK_PHASES, _position_review_panel
+
+    assert "review" not in HIDE_DOCK_PHASES
+    assert "verify" not in HIDE_DOCK_PHASES
+    assert "choose" not in HIDE_DOCK_PHASES
+
+    # Pure non-overlap geometry check across typical monitor sizes
+    area = QRect(0, 0, 1920, 1040)
+    dock_geo = QRect(616, 948, 688, 76)
+    px, py = _position_review_panel(area, 430, 248, QRect(), dock_geo)
+    assert not QRect(px, py, 430, 248).intersects(dock_geo)
+
+    fixture = _base_fixture(phase="idle", visible=False)
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture), approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None, key="f8", task_detail="", heard="",
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        assert panel.dock.isVisible()
+
+        # Review phase MUST keep Agent Bar visible AND position review card without colliding with dock
+        fixture.update(
+            phase="review", visible=True, runningTask=True,
+            title="Review task step", message="Click · Send", seconds=20, number=12,
+        )
+        panel.refresh()
+        assert panel.dock.isVisible()
+        assert panel.panel.isVisible()
+        assert not panel.panel.geometry().intersects(panel.dock.geometry())
+
+        # Aiming hides dock briefly, then result & listening MUST restore dock cleanly
+        fixture.update(phase="aiming", visible=True)
+        panel.refresh()
+        assert not panel.dock.isVisible()
+
+        fixture.update(phase="result", visible=True, runningTask=False, message="Done")
+        panel.refresh()
+        assert panel.dock.isVisible()
+        assert not panel.panel.isVisible()
+
+        fixture.update(phase="listening", visible=True, handsFree=True, message="Listening")
+        panel.refresh()
+        assert panel.dock.isVisible()
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+
+
+def test_v0166_ensure_command_panel_auto_shows_dock_when_assistant_enabled(qt_app):
+    from PySide6.QtCore import Qt
+    from utils import qt_gui
+
+    fixture = _base_fixture(phase="listening", visible=True, handsFree=True)
+    commands = SimpleNamespace(
+        enabled=False,
+        assistant=SimpleNamespace(enabled=True),
+        snapshot=lambda: dict(fixture),
+        approve=lambda _n: False,
+        cancel=lambda: None,
+        listen=lambda: None,
+        configure=lambda *_a: None,
+        key="f8",
+        task_detail="",
+        heard="",
+    )
+    orig_panel = qt_gui._command_panel
+    qt_gui._command_panel = None
+    try:
+        assert qt_gui._ensure_command_panel(commands) is True
+        assert qt_gui._command_panel is not None
+        assert qt_gui._command_panel.dock.isVisible()
+        assert qt_gui._command_panel.dock.flags() & Qt.WindowDoesNotAcceptFocus
+    finally:
+        if qt_gui._command_panel is not None:
+            qt_gui._command_panel.dispose()
+        qt_gui._command_panel = orig_panel
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()

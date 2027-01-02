@@ -1374,3 +1374,80 @@ def test_gemini_live_test_and_sharing_through_aurora_bridge(google, monkeypatch,
     assert not row()["freeTierConfirmed"] and not row()["lastTestLabel"]
     assert not b.testGeminiGeneration("gemini_free") and len(requests) == 1
     assert b.clearAgentRouteKey("gemini_free") and store.GEMINI_PLAN_TARGET not in values
+
+
+def test_v0166_startup_auto_arms_tasks_and_listening_without_helium_race_or_stale_provider(bridge, monkeypatch):
+    from utils import agent_routing, credential_store as store
+    from utils.voice_commands import Commands
+
+    monkeypatch.setattr(store, "has_agent_api_key", lambda rid: False)
+    monkeypatch.setattr(store, "load_agent_api_key", lambda rid: None)
+    monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
+    monkeypatch.setattr(module.sys, "platform", "win32")
+
+    # Seed settings with Auto routing + stale legacy task_provider="helium" + saved Helium path
+    routing_cfg = agent_routing.default_agent_routing()
+    assert routing_cfg["mode"] == "auto"
+    with config_paths.settings_lock:
+        config_paths.settings["task_provider"] = "helium"
+        config_paths.settings["helium_cli_path"] = "C:/Fake/agy.exe"
+        config_paths.settings["agent_routing"] = routing_cfg
+        config_paths.settings["assistant_auto_enable"] = True
+        config_paths.settings["assistant_autonomous_tasks"] = True
+        config_paths.settings["assistant_start_listening"] = True
+        config_paths.save_settings()
+
+    sysmod = bridge.system
+    sysmod.client_enabled = True
+    sysmod.settings = config_paths.settings
+    sysmod._transcription_state_lock = threading.RLock()
+    cmd = Commands(sysmod, SimpleNamespace(foreground=lambda: None))
+    cmd.codex_binary = "codex.exe"
+    cmd._codex_signed_in = True
+    sysmod.commands = cmd
+
+    booted = module.AuroraBridge(system_module=sysmod, coordinator=Coordinator(), start_timer=False)
+    try:
+        # 1. Auto mode MUST NOT replay stale legacy task_provider="helium" into pinned mode!
+        assert booted.state["agentRouting"]["mode"] == "auto"
+        assert booted.state["agentRouting"]["activeRoute"] == "openai_sub"
+        # 2. Boot auto-armed Assistant + Autonomous tasks + continuous listening (handsFree) with ZERO clicks!
+        assert booted.state["assistantAutoEnable"] is True
+        assert booted.state["assistantAutonomousTasks"] is True
+        assert booted.state["assistantStartListening"] is True
+        assert booted.state["commands"]["assistant"] is True
+        assert booted.state["commands"]["tasks"] is True
+        assert booted.state["commands"]["handsFree"] is True
+
+        # 3. Even while Helium reconnect probe runs (_start_google -> set_planner("") -> _on_job -> set_planner(binary)),
+        #    assistant.tasks AND assistant.live MUST BOTH stay True!
+        monkeypatch.setattr("utils.command_planner.executable", lambda: "C:/Fake/agy.exe")
+        booted._publish(heliumSaved=True, googleBusy=True)
+        booted.setDesktopTasks(True)
+        assert cmd.assistant.tasks is True
+        cmd.set_planner("")
+        assert cmd.assistant.tasks is True and cmd.assistant.live is True
+        booted._generation["google"] += 1
+        booted._finish_job(("google", booted._generation["google"], None, ("C:/Fake/agy.exe", ""), None))
+        assert cmd.planner == "C:/Fake/agy.exe"
+        assert cmd.assistant.tasks is True and cmd.assistant.live is True
+        assert booted.state["commands"]["tasks"] is True
+        assert booted.state["commands"]["handsFree"] is True
+
+        # 4. Persisting toggles updates settings.json and bridge state cleanly
+        booted.setDesktopTasks(False)
+        assert booted.state["assistantAutonomousTasks"] is False
+        assert config_paths.load_settings()["assistant_autonomous_tasks"] is False
+        assert cmd.assistant.tasks is False
+
+        booted.setAssistantStartListening(False)
+        assert booted.state["assistantStartListening"] is False
+        assert config_paths.load_settings()["assistant_start_listening"] is False
+        assert cmd.assistant.live is False
+
+        booted.setAssistantStartListening(True)
+        assert booted.state["assistantStartListening"] is True
+        assert config_paths.load_settings()["assistant_start_listening"] is True
+        assert cmd.assistant.live is True
+    finally:
+        booted.close()

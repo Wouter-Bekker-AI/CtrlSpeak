@@ -779,6 +779,8 @@ def main() -> int:
                 dry.refresh()
                 QTest.qWait(220)
                 assert dry.panel.isVisible()
+                assert dry.dock.isVisible()
+                assert not dry.panel.geometry().intersects(dry.dock.geometry())
                 approve_step = dry.panel.rootObject().findChild(QQuickItem, "approveStepButton")
                 assert approve_step and approve_step.property("text") == "Allow once"
                 if output:

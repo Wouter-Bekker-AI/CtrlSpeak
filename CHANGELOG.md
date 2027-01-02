@@ -4,6 +4,14 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.16.6 — 2027-01-02
+
+- **Eliminate Bogus Review Popups on Non-`.com` Public Sites (`utils/desktop_tasks.py`):** Expanded spoken public-site auto-approval in `review_needed()` beyond `.com` to clean public TLDs (`.org`, `.net`, `.io`, `.ai`, `.dev`, `.edu`, `.gov`, `.app`, `.co`, `.wiki`, common country TLDs) and harmless `www.`/`en.`/`m.` subdomains for both `open` and `type` URL actions while preserving all credential, IP/port, query/path, unrelated-domain, and consequential-action review gates.
+- **Faster 1-Turn Browser Navigation & Codex CLI (`utils/desktop_tasks.py`, `utils/task_codex.py`, `utils/task_openai.py`, `utils/task_model.py`, `utils/task_desktop.py`):** Added `0.15s` post-`ctrl+t` focus settle and interruptible `1.0s` post-navigation settle for `ctrl+t`/`ctrl+l`/`alt+d` + `type` + `enter` batches; added 1-turn new-tab guidance (`PROMPT_CACHE_KEY` bumped to `v12`); cached static schema JSON per process, tuned 4:2:0 JPEG encoding, and switched Codex `quick` pace to native `--effort none` (`balanced`: `low`); and tightened fail-closed quoted/location completion corroboration.
+- **Fix Startup Race & Always-Ready Zero-Click Boot (`utils/config_paths.py`, `utils/voice_commands.py`, `utils/qt_bridge.py`, `utils/qt_gui.py`, `utils/dictation_integration.py`):** Persisted `assistant_autonomous_tasks` (default `True`) and `assistant_start_listening` (default `True`); fixed saved Helium reconnect so `set_planner()` never wipes `assistant.tasks` or `assistant.live` when another route is ready and Auto mode never replays stale `task_provider="helium"`; silently bootstrapped `AuroraBridge` + passive floating Agent Bar on startup with zero clicks; kept hands-free listening alive across task completions and 90-second idle recycles while cleanly yielding to and resuming after dictation.
+- **Always-Visible Agent Bar & Listening Controls (`utils/command_panel.py`, `ui/aurora/CommandsPage.qml`, `ui/aurora/AssistantDock.qml`):** Narrowed `HIDE_DOCK_PHASES` to `{"aiming"}` so the Agent Bar never disappears on review/verify/choose/pause/result, prevented review cards from overlapping the Agent Bar, added **Open Agent Bar & listen on startup** in **Commands**, and added a clear **Pause mic** / **Listen** control on the Agent Bar.
+- [Update instructions and details](docs/release-notes/v0.16.6.md)
+
 ## 0.16.5 — 2027-01-01
 
 - Gemini Free, Gemini Paid and legacy Decision 2 task planning now respect the session’s **Text only**, **Active window** or **All screens** choice, including after failover.

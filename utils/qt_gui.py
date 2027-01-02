@@ -123,22 +123,46 @@ def is_management_ui_thread():
     return _management_thread_ident == threading.get_ident()
 
 
-def _process_management_queue():
+def _ensure_command_panel(commands=None):
+    """Create and refresh the passive floating Agent Bar as soon as Commands or Assistant is enabled."""
     global _command_panel
-    from utils import system
-    commands = getattr(system, "commands", None)
-    if commands and (_command_panel or commands.enabled):
+    if commands is None:
+        from utils import system
+        commands = getattr(system, "commands", None)
+    assistant_on = bool(getattr(getattr(commands, "assistant", None), "enabled", False))
+    if commands and (_command_panel or commands.enabled or assistant_on):
         try:
             if _command_panel is None:
                 from utils.command_panel import CommandPanel
                 _command_panel = CommandPanel(commands)
             _command_panel.refresh()
+            return True
         except Exception:
             logger.exception("Commands disabled after presentation failure")
             commands.configure(False, False, False, commands.key)
             if _command_panel:
                 _command_panel.dispose()
                 _command_panel = None
+    return False
+
+
+def _bootstrap_startup_surfaces():
+    """Initialize AuroraBridge silently on startup so Assistant & floating Agent Bar appear with zero clicks."""
+    global management_window
+    from utils import system
+    try:
+        with system.settings_lock:
+            auto_enable = bool(system.settings.get("assistant_auto_enable", True))
+        if auto_enable and (management_window is None or management_window._disposed):
+            management_window = ManagementWindow(getattr(system, "_tray_icon", None), show=False)
+    except Exception:
+        logger.debug("Silent startup AuroraBridge bootstrap skipped", exc_info=True)
+    _ensure_command_panel(getattr(system, "commands", None))
+
+
+def _process_management_queue():
+    from utils import system
+    _ensure_command_panel(getattr(system, "commands", None))
     if _windows_power_monitor is not None and _windows_power_monitor.edge.take():
         system.request_windows_listener_recovery()
     # Bound each turn so an active worker cannot starve input/rendering.
@@ -169,7 +193,9 @@ def pump_management_events_once():
 
 
 def run_management_ui_loop():
+    from PySide6.QtCore import QTimer
     ensure_management_ui_thread()
+    QTimer.singleShot(0, _bootstrap_startup_surfaces)
     try:
         application.exec()
     finally:
@@ -259,7 +285,7 @@ def confirm_live_dictation(parent=None):
 
 
 class ManagementWindow:
-    def __init__(self, icon=None, *, offline=False):
+    def __init__(self, icon=None, *, offline=False, show=True):
         from PySide6.QtCore import QUrl
         from PySide6.QtQml import QQmlApplicationEngine
         from utils.qt_bridge import AuroraBridge
@@ -303,7 +329,8 @@ class ManagementWindow:
                 available.top() + max(0, (available.height() - height - frame.top() - frame.bottom()) // 2),
             ))
         self._disposed = False
-        self.window.show()
+        if show:
+            self.window.show()
 
     def is_open(self):
         return not self._disposed and self.window.isVisible()
@@ -402,8 +429,7 @@ class QtTrayFlyout:
         ensure_management_ui_thread()
         self.owner = None
         if bridge is None:
-            self.owner = ManagementWindow(icon)
-            self.owner.close()
+            self.owner = ManagementWindow(icon, show=False)
             bridge = self.owner.bridge
         self.bridge = bridge
         self.window = QQuickView()
@@ -464,9 +490,8 @@ def _show_management_page(icon, page_name):
 
 def _show_tray_flyout(icon=None):
     global tray_flyout, management_window
-    if management_window is None:
-        management_window = ManagementWindow(icon)
-        management_window.close()
+    if management_window is None or management_window._disposed:
+        management_window = ManagementWindow(icon, show=False)
     if tray_flyout is None:
         tray_flyout = QtTrayFlyout(icon, management_window.bridge)
     tray_flyout.toggle()

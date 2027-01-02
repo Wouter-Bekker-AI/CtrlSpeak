@@ -14,7 +14,7 @@ from utils import annotations as marks_layout
 from utils.config_paths import get_app_base_dir
 
 WORKING_PHASES = frozenset({"listening", "recognizing", "checking", "aiming", "running", "review", "verify", "choose"})
-HIDE_DOCK_PHASES = frozenset({"choose", "review", "aiming", "verify"})
+HIDE_DOCK_PHASES = frozenset({"aiming"})
 WDA_EXCLUDEFROMCAPTURE = 0x11
 _IGNORED_FOREGROUND_CLASSES = frozenset({
     "Shell_TrayWnd",
@@ -29,6 +29,54 @@ _WS_EX_TOOLWINDOW = 0x00000080
 _WS_EX_LAYERED = 0x00080000
 _WS_EX_NOACTIVATE = 0x08000000
 _DWMWA_CLOAKED = 14
+
+
+def _position_review_panel(area, w, h, target_rect, dock_rect):
+    """Place the review/choice card inside `area` without overlapping `dock_rect` or `target_rect`."""
+    margin = 18
+    gap = 14
+    max_x = max(area.left(), area.right() - w + 1)
+    max_y = max(area.top(), area.bottom() - h + 1)
+
+    def _clamp(cx, cy):
+        return (
+            max(area.left(), min(max_x, int(cx))),
+            max(area.top(), min(max_y, int(cy))),
+        )
+
+    right_x = area.right() - w - margin
+    left_x = area.left() + margin
+    bottom_y = area.bottom() - h - margin
+    top_y = area.top() + margin
+
+    candidates = [_clamp(right_x, bottom_y)]
+    if dock_rect is not None and dock_rect.isValid():
+        if dock_rect.top() - h - gap >= area.top() + 8:
+            candidates.append(_clamp(right_x, dock_rect.top() - h - gap))
+            candidates.append(_clamp(left_x, dock_rect.top() - h - gap))
+        if dock_rect.bottom() + gap + h <= area.bottom() - 8:
+            candidates.append(_clamp(right_x, dock_rect.bottom() + gap))
+    candidates.extend([
+        _clamp(right_x, top_y),
+        _clamp(left_x, top_y),
+        _clamp(left_x, bottom_y),
+    ])
+
+    has_dock = dock_rect is not None and dock_rect.isValid()
+    has_target = target_rect is not None and target_rect.isValid()
+    best = candidates[0]
+    best_score = (2, 2)
+    for cx, cy in candidates:
+        cand = QRect(cx, cy, w, h)
+        hits_dock = 1 if (has_dock and cand.adjusted(-6, -6, 6, 6).intersects(dock_rect)) else 0
+        hits_target = 1 if (has_target and cand.intersects(target_rect)) else 0
+        score = (hits_dock, hits_target)
+        if score == (0, 0):
+            return cx, cy
+        if score < best_score:
+            best_score = score
+            best = (cx, cy)
+    return best
 
 
 def _ensure_click_through(window):
@@ -1167,6 +1215,12 @@ class CommandPanel:
         if toggled:
             self._last_toggle_seq = toggle_seq
         if info == self.last:
+            if (info.get("assistant") and info.get("phase") not in HIDE_DOCK_PHASES
+                    and not self.dock.isVisible()):
+                self._reposition_dock()
+                self.dock.show()
+                _exclude_from_capture(self.dock)
+                self._reposition_dock()
             if toggled:
                 self.toggle_agent_bar()
             return
@@ -1211,9 +1265,12 @@ class CommandPanel:
             review = True
             h = 144 + 47 * len(info["choices"])
         rect = display_bounds(info["rect"]) if info["rect"] else QRect()
-        x, y = area.right() - w - 18, area.bottom() - h - 18
-        if rect.isValid() and rect.intersects(QRect(x, y, w, h)):
-            y = area.top() + 18
+        dock_rect = (
+            self.dock.geometry()
+            if (self.dock.isVisible() and self.dock.screen() == self.screen)
+            else QRect()
+        )
+        x, y = _position_review_panel(area, w, h, rect, dock_rect)
         panel_info = dict(info)
         for field in ("agentReply", "earlierReplies", "heard", "promptHistory", "lastPrompt"):
             panel_info.pop(field, None)

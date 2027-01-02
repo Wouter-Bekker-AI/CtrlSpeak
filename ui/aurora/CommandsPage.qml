@@ -594,6 +594,18 @@ ScrollView {
                 }
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: 12
+                    GlassSwitch {
+                        objectName: "assistantStartListeningCheck"
+                        checked: page.s.assistantStartListening !== undefined ? !!page.s.assistantStartListening : true
+                        enabled: page.s.commandsSupported === true && !page.c.busy
+                        text: "Open Agent Bar & listen on startup"
+                        onClicked: if (typeof page.backend.setAssistantStartListening === "function") page.backend.setAssistantStartListening(checked)
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
                     spacing: 9
                     Image {
                         Layout.preferredWidth: 18

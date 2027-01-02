@@ -670,7 +670,8 @@ class View:
         # somewhere in the window. Preserve the original UIA/OCR row boundaries.
         def _matches_chunks(chunks):
             rows = [row for chunk in chunks for row in _result_rows(chunk)]
-            if not named_apps <= set(words(" ".join(rows)).split()):
+            all_row_words = set(words(" ".join(rows)).split())
+            if not named_apps <= all_row_words:
                 return False
 
             def matches(claim):
@@ -698,6 +699,48 @@ class View:
                     if not numbered and " " + plain + " " in " " + label + " ":
                         return True
                     if wanted and (numbered or len(wanted) >= 2) and _contains_result(row, wanted, ignore):
+                        return True
+                # Fail-closed support for a verbatim quoted screen label plus neutral
+                # location/context narration (e.g. '"Wikipedia The Free Encyclopedia"
+                # is visible in the selected Wikipedia tab.'), requiring zero outer
+                # qualifiers, zero outer digits, and every remaining outer word on screen.
+                _loc_containers = frozenset({"tab", "window", "pane", "panel", "page", "screen"})
+                _loc_modifiers = frozenset({"selected", "active", "current", "new", "open", "loaded", "browser"})
+                quoted_spans = re.findall(r'"([^"\r\n]{2,})"', claim)
+                if len(quoted_spans) == 1:
+                    quoted = quoted_spans[0].strip()
+                    outer = claim.replace(f'"{quoted_spans[0]}"', " ")
+                    outer_tokens = set(words(outer).split())
+                    outer_ignore = (ignore | _loc_modifiers) if (outer_tokens & _loc_containers) else ignore
+                    if (
+                        quoted
+                        and quoted != claim.strip()
+                        and not (outer_tokens & _RESULT_QUALIFIERS)
+                        and not re.search(r"\d", outer)
+                        and (outer_tokens - outer_ignore) <= all_row_words
+                        and matches(quoted)
+                    ):
+                        return True
+                # Same fail-closed check for an unquoted trailing location clause
+                # ("... is visible in the selected Wikipedia tab.").
+                loc_match = re.search(
+                    r"\s+(?:is\s+|are\s+)?(?:now\s+)?(?:visible\s+|shown\s+|displayed\s+|loaded\s+|open(?:ed)?\s+)?"
+                    r"(?:in|on)\s+(?:the\s+)?(?:active\s+|current\s+|selected\s+|new\s+|opened\s+)?"
+                    r"[^.!?;,\r\n]{1,40}?\b(?:tab|window|pane|panel|page|screen)\.?$",
+                    claim,
+                    re.I,
+                )
+                if loc_match:
+                    head = claim[:loc_match.start()].strip()
+                    tail = loc_match.group(0)
+                    tail_tokens = set(words(tail).split())
+                    if (
+                        head
+                        and not (tail_tokens & _RESULT_QUALIFIERS)
+                        and not re.search(r"\d", tail)
+                        and (tail_tokens - (ignore | _loc_modifiers)) <= all_row_words
+                        and matches(head)
+                    ):
                         return True
                 return False
 

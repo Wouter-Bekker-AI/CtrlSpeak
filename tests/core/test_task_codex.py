@@ -150,21 +150,28 @@ def test_codex_passes_approval_policy_never_pace_effort_and_cached_minimal_fallb
         return 0, b"", b""
 
     frame = Image.new("RGB", (320, 180), "white")
-    for pace, expected_effort in (("quick", "minimal"), ("balanced", "low"), ("precise", "medium")):
+    assert task_codex._jpeg_params_for_pace("quick") == (72, 2)
+    assert task_codex._jpeg_params_for_pace("balanced") == (78, 2)
+    for pace, expected_effort in (("quick", "none"), ("balanced", "low"), ("precise", "medium")):
         task_codex.next_action("codex.exe", "gpt-6.1-terra", '{"goal":"hi"}', frame, lambda: True, pace=pace, runner=ok_runner)
         args = seen_calls[-1]
         assert args[args.index("--effort") + 1] == expected_effort
         assert 'approval_policy="never"' in args
         assert args[args.index("--sandbox") + 1] == "read-only"
 
-    # When Codex rejects --effort minimal, retry once with low AND cache so subsequent quick turns skip minimal!
+    # Process-level static schema file is reused across turns instead of rewritten every turn
+    schema_paths = [call[call.index("--output-schema") + 1] for call in seen_calls]
+    assert len(set(schema_paths)) == 1
+    assert Path(schema_paths[0]).is_file()
+
+    # When Codex rejects --effort none, retry once with low AND cache so subsequent quick turns skip none!
     fallback_efforts = []
 
-    def reject_minimal_runner(binary, args, cwd, valid, timeout, stdin_bytes):
+    def reject_none_runner(binary, args, cwd, valid, timeout, stdin_bytes):
         eff = args[args.index("--effort") + 1]
         fallback_efforts.append(eff)
-        if eff == "minimal":
-            return 2, b"", b"error: invalid value 'minimal' for '--effort <EFFORT>': possible values: low, medium, high"
+        if eff == "none":
+            return 2, b"", b"error: invalid value 'none' for '--effort <EFFORT>': possible values: low, medium, high"
         out_path = Path(args[args.index("-o") + 1])
         out_path.write_text(json.dumps({
             "action": 'reply "fallback ok"', "steps": [], "expect": "ok", "review": False, "annotations": [],
@@ -172,14 +179,14 @@ def test_codex_passes_approval_policy_never_pace_effort_and_cached_minimal_fallb
         return 0, b"", b""
 
     ans1, _ = task_codex.next_action(
-        "codex.exe", "gpt-6.2-sol", '{"goal":"hi"}', None, lambda: True, pace="quick", runner=reject_minimal_runner
+        "codex.exe", "gpt-6.2-sol", '{"goal":"hi"}', None, lambda: True, pace="quick", runner=reject_none_runner
     )
     assert ans1["action"] == 'reply "fallback ok"'
-    assert fallback_efforts == ["minimal", "low"]
+    assert fallback_efforts == ["none", "low"]
 
     # Second quick call on the same model goes straight to "low" (no wasted retry!)
     ans2, _ = task_codex.next_action(
-        "codex.exe", "gpt-6.2-sol", '{"goal":"hi"}', None, lambda: True, pace="quick", runner=reject_minimal_runner
+        "codex.exe", "gpt-6.2-sol", '{"goal":"hi"}', None, lambda: True, pace="quick", runner=reject_none_runner
     )
     assert ans2["action"] == 'reply "fallback ok"'
-    assert fallback_efforts == ["minimal", "low", "low"]
+    assert fallback_efforts == ["none", "low", "low"]

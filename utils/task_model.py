@@ -37,6 +37,8 @@ control IDs are valid. A guide ends only through the application.
 
 Use these single-line actions, with straight double quotes around strings:
 open "app name" to switch or launch, open "https://example.com" for a site.
+To open a website in a new browser tab, do it in ONE turn: use open "https://..." directly
+(opens a new tab in the default browser in 1 step) OR batch press ctrl+t with steps ['type "https://..."', "press enter"].
 window "Move Notepad to screen 2" (or Maximize/Minimize/Restore/Snap) arranges open windows listed in open_windows.
 Use a named browser first if requested. Navigate to the site, then use its own search.
 Controls have numbered IDs. center_percent describes position from the top left of

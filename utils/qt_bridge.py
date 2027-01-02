@@ -172,7 +172,8 @@ class AuroraBridge(QObject):
                            agentRouting=self._offline_agent_routing_state(),
                            agentBarHotkey=str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]),
                            agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
-                           assistantAutoEnable=True, assistantVoiceFollowups=False, assistantSpeakReplies=False,
+                           assistantAutoEnable=True, assistantAutonomousTasks=True, assistantStartListening=True,
+                           assistantVoiceFollowups=False, assistantSpeakReplies=False,
                            awaitingReply=False, pausedTask=False, replyKind="",
                            persistentCard=False, hasConversation=False,
                            keyPhrasesSupported=not offline,
@@ -368,6 +369,16 @@ class AuroraBridge(QObject):
         self._pending_auto_enable = False
         if not commands.assistant.enabled:
             self.setAssistant(True)
+        elif self._state.get("assistantAutonomousTasks", True) and not commands.assistant.tasks:
+            self.setDesktopTasks(True)
+        if (commands.assistant.enabled
+                and self._state.get("assistantStartListening", True)
+                and not commands.busy()
+                and not commands.ask_only
+                and not commands.guide):
+            with commands.lock:
+                commands.assistant.live = True
+            self.poll()
 
     def _read_preferences(self):
         with config_paths.settings_lock:
@@ -383,6 +394,8 @@ class AuroraBridge(QObject):
         if hotkey not in config_paths.SUPPORTED_AGENT_BAR_HOTKEYS:
             hotkey = str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"])
         auto_enable = saved.get("assistant_auto_enable", True) is True
+        autonomous_tasks = saved.get("assistant_autonomous_tasks", True) is True
+        start_listening = saved.get("assistant_start_listening", True) is True
         routing_cfg = agent_routing.normalize_agent_routing(saved.get("agent_routing"))
         if not self._offline and hasattr(self.system, "commands"):
             commands = self.system.commands
@@ -392,7 +405,7 @@ class AuroraBridge(QObject):
                 except Unavailable:
                     pass
             if hasattr(commands, "set_task_provider") and not commands.busy():
-                if provider and (commands.task_provider != provider or commands.task_model != model):
+                if routing_cfg.get("mode") != "auto" and provider and (commands.task_provider != provider or commands.task_model != model):
                     try:
                         commands.set_task_provider(provider, model)
                     except (Unavailable, ValueError):
@@ -420,6 +433,8 @@ class AuroraBridge(QObject):
             agentBarHotkey=hotkey,
             agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
             assistantAutoEnable=auto_enable,
+            assistantAutonomousTasks=autonomous_tasks,
+            assistantStartListening=start_listening,
             assistantVoiceFollowups=saved.get("assistant_voice_followups") is True,
             assistantSpeakReplies=saved.get("assistant_speak_replies") is True,
             **self._read_key_phrases_fields(saved),
@@ -1501,6 +1516,26 @@ class AuroraBridge(QObject):
             self._status(str(error))
 
     @Slot(bool)
+    def setAssistantStartListening(self, enabled):
+        if self._offline or not isinstance(enabled, bool):
+            return
+        try:
+            self._persist({"assistant_start_listening": enabled})
+            self._publish(assistantStartListening=enabled, commandError="")
+            c = getattr(self.system, "commands", None)
+            if c is not None and c.enabled and c.assistant.enabled and not c.busy():
+                if enabled and not c.ask_only and not c.guide:
+                    with c.lock:
+                        c.assistant.live = True
+                elif not enabled:
+                    c.pause_listening()
+            self._status("Assistant listening preference saved.")
+        except ValueError as error:
+            self._publish(commandError=str(error))
+            self._status(str(error))
+        self.poll()
+
+    @Slot(bool)
     def setAssistantVoiceFollowups(self, enabled):
         if self._offline or not self._state["commandsSupported"] or not isinstance(enabled, bool):
             return
@@ -1542,7 +1577,10 @@ class AuroraBridge(QObject):
             with c.lock:
                 c.assistant.enabled = bool(enabled and c.enabled)
             if enabled and c.assistant.enabled:
-                self.setDesktopTasks(True)
+                if self._state.get("assistantAutonomousTasks", True):
+                    self.setDesktopTasks(True)
+                else:
+                    self.poll()
             else:
                 self.poll()
 
@@ -1565,7 +1603,10 @@ class AuroraBridge(QObject):
                 c.cancel()
             restoring = self._state["heliumSaved"] and self._state["googleBusy"]
             if hasattr(c, "effective_agent_route"):
-                provider_ok = (not restoring) and bool(c.effective_agent_route(force=True))
+                resolved_route = c.effective_agent_route(force=True)
+                provider_ok = bool(resolved_route) and (
+                    not restoring or resolved_route != "antigravity_sub" or bool(c.planner)
+                )
             else:
                 provider = getattr(c, "task_provider", "") or ""
                 if provider == "openai":
@@ -1580,6 +1621,12 @@ class AuroraBridge(QObject):
                     )
             c.assistant.tasks = bool(enabled and c.assistant.enabled and c.actions
                                      and not c.busy() and provider_ok)
+        if not self._offline and isinstance(enabled, bool):
+            try:
+                self._persist({"assistant_autonomous_tasks": enabled})
+                self._publish(assistantAutonomousTasks=enabled)
+            except ValueError:
+                pass
         self.poll()
 
     @Slot(bool)
@@ -1679,10 +1726,17 @@ class AuroraBridge(QObject):
             # Silent status check only. Never install or open a browser here.
             self._start_google()
 
+    def _commands_has_active_work(self) -> bool:
+        commands = getattr(self.system, "commands", None)
+        if commands is None or not commands.busy():
+            return False
+        passive_fn = getattr(commands, "_is_passive_listening_only", None)
+        return not (callable(passive_fn) and passive_fn())
+
     @Slot()
     def rescanGoogle(self):
         from utils.command_planner import executable
-        if not self._state["commandsSupported"] or self._state["googleBusy"] or self.system.commands.busy():
+        if not self._state["commandsSupported"] or self._state["googleBusy"] or self._commands_has_active_work():
             return
         path = executable()
         if path != self._state["cliPath"]:
@@ -1708,7 +1762,7 @@ class AuroraBridge(QObject):
     def _start_google(self, *, setup=False, interactive=False):
         from utils import antigravity_setup
         if (self._closed or not self._state["commandsSupported"]
-                or self._state["googleBusy"] or self.system.commands.busy()):
+                or self._state["googleBusy"] or self._commands_has_active_work()):
             return
         previous = self._state["cliPath"]
         self.rescanGoogle()
@@ -2056,7 +2110,7 @@ class AuroraBridge(QObject):
                 if binary != self._saved_planner:
                     message = "CLI location changed. Disable Helium and enable it again for this installation."
                 elif self.system.commands.enabled:
-                    if self.system.commands.busy():
+                    if self._commands_has_active_work():
                         self._resume_planner = True
                         message = "Helium will reconnect after the current command."
                     else:

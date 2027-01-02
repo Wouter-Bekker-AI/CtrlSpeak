@@ -1440,3 +1440,48 @@ def test_v0163_dock_prompt_history_recall_retry_and_followup(qt_app):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
         qInstallMessageHandler(prev_handler)
+
+
+def test_v0166_hands_free_listening_shows_pause_mic_and_resumes_listen(qt_app):
+    from PySide6.QtCore import QCoreApplication, QEvent, qInstallMessageHandler
+    from PySide6.QtQuick import QQuickItem
+
+    fixture = dict(
+        number=92, assistant=True, enabled=True, key="f8", rect=None, visible=True,
+        phase="listening", title="Listening", message="", steps=[], seconds=0,
+        taskProvider="openai", taskModel="gpt-6.1-terra", taskModels=["gpt-6.1-terra"],
+        openaiTasksReady=True, tasks=True, runningTask=False, step=0, maxSteps=24,
+        handsFree=True, numbers=[], choices=[], annotations=[],
+    )
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture), approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None, key="f8", task_detail="", heard="",
+    )
+    qml_errors = []
+    prev_handler = qInstallMessageHandler(
+        lambda _kind, _ctx, msg: qml_errors.append(str(msg))
+        if (".qml:" in str(msg) or "Binding loop" in str(msg)) else None
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        QTest.qWait(50)
+        dock_root = panel.dock.rootObject()
+        stop_btn = dock_root.findChild(QQuickItem, "dockStopButton")
+        listen_btn = dock_root.findChild(QQuickItem, "listenAssistant")
+        assert stop_btn is not None and stop_btn.isVisible()
+        assert stop_btn.property("text") == "Pause mic"
+        assert listen_btn is not None and not listen_btn.isVisible()
+
+        # Pausing continuous listening shows clear "Listen" button cleanly.
+        fixture.update(phase="idle", visible=False, handsFree=False)
+        panel.refresh()
+        QTest.qWait(40)
+        assert listen_btn.isVisible() and listen_btn.property("text") == "Listen"
+        assert not stop_btn.isVisible()
+        assert not qml_errors, qml_errors
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()
+        qInstallMessageHandler(prev_handler)

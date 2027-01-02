@@ -151,3 +151,19 @@ def test_v0163_consecutive_identical_scroll_batch_limits_and_safety():
     # Coordinate scroll after non-scroll layout mutator remains forbidden
     with pytest.raises(Unavailable, match="pre-batch coordinates"):
         _validate(["click 100 100", "scroll 500 500 0 -10"])
+
+
+def test_v0166_ctrl_t_and_ctrl_l_wikipedia_navigation_batches_pass_without_review():
+    goal = "Open up a new tab and go to Wikipedia"
+    cmds_t = _validate(["press ctrl+t", 'type "https://www.wikipedia.org"', "press enter"], goal=goal)
+    assert [c.verb for c in cmds_t] == ["press", "type", "press"]
+
+    cmds_www = _validate(["press ctrl+t", 'type "www.wikipedia.org"', "press enter"], goal=goal)
+    assert [c.verb for c in cmds_www] == ["press", "type", "press"]
+
+    cmds_l = _validate(["press ctrl+l", 'type "https://en.wikipedia.org"', "press enter"], goal=goal)
+    assert [c.verb for c in cmds_l] == ["press", "type", "press"]
+
+    # Unrequested domain in ctrl+t batch MUST still require review!
+    with pytest.raises(Unavailable, match="requires review"):
+        _validate(["press ctrl+t", 'type "https://evil.org"', "press enter"], goal=goal)

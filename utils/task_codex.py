@@ -6,9 +6,11 @@ with shell/apps/multi-agent/web-search disabled and rejects any JSONL tool event
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,17 +24,48 @@ from utils.command_intents import Unavailable
 from utils.route_health import ProviderError, classify_codex_error
 
 _PACE_JPEG = {
-    "quick": (74, 2),
-    "balanced": (80, 2),
+    "quick": (72, 2),
+    "balanced": (78, 2),
     "precise": (86, 0),
 }
 _PACE_EFFORT = {
-    "quick": "minimal",
+    "quick": "none",
     "balanced": "low",
     "precise": "medium",
 }
 _UNSUPPORTED_EFFORTS: dict[str, set[str]] = {}
 _EFFORT_LOCK = threading.Lock()
+_SCHEMA_LOCK = threading.Lock()
+_SCHEMA_DIR: Path | None = None
+_SCHEMA_PATH: Path | None = None
+_SCHEMA_JSON = json.dumps(task_openai.RESPONSE_SCHEMA)
+
+
+def _cleanup_schema_dir() -> None:
+    global _SCHEMA_DIR, _SCHEMA_PATH
+    with _SCHEMA_LOCK:
+        folder = _SCHEMA_DIR
+        _SCHEMA_DIR = None
+        _SCHEMA_PATH = None
+    if folder is not None:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+atexit.register(_cleanup_schema_dir)
+
+
+def _cached_schema_path() -> Path:
+    """Reuse one static JSON schema file per process instead of rewriting every turn."""
+    global _SCHEMA_DIR, _SCHEMA_PATH
+    with _SCHEMA_LOCK:
+        if _SCHEMA_PATH is not None and _SCHEMA_PATH.is_file():
+            return _SCHEMA_PATH
+        folder = Path(tempfile.mkdtemp(prefix="ctrlspeak-codex-schema-"))
+        schema_path = folder / "schema.json"
+        schema_path.write_text(_SCHEMA_JSON, encoding="utf-8")
+        _SCHEMA_DIR = folder
+        _SCHEMA_PATH = schema_path
+        return schema_path
 
 _FORBIDDEN_ITEM_TYPES = frozenset({
     "command_execution",
@@ -242,7 +275,7 @@ def _inspect_jsonl_events(stdout_bytes: bytes) -> tuple[dict[str, int], str]:
 def _is_unsupported_effort_error(detail: str) -> bool:
     low = str(detail or "").casefold()
     return (
-        ("effort" in low or "minimal" in low)
+        ("effort" in low or "minimal" in low or "none" in low)
         and any(tok in low for tok in ("invalid", "unsupported", "unknown", "not supported", "expected", "possible values"))
     )
 
@@ -253,9 +286,9 @@ def _jpeg_params_for_pace(pace: str) -> tuple[int, int]:
 
 def _effort_for_pace(chosen_model: str, pace: str) -> str:
     desired = _PACE_EFFORT.get(str(pace or "balanced").strip().lower(), "low")
-    if desired == "minimal":
+    if desired in ("none", "minimal"):
         with _EFFORT_LOCK:
-            if "minimal" in _UNSUPPORTED_EFFORTS.get(chosen_model, ()):
+            if desired in _UNSUPPORTED_EFFORTS.get(chosen_model, ()):
                 return "low"
     return desired
 
@@ -278,12 +311,11 @@ def next_action(
     chosen_model = normalize_model(model)
     exec_fn = runner or _run_subprocess
     quality, subsampling = _jpeg_params_for_pace(pace)
+    schema_path = _cached_schema_path()
 
     with tempfile.TemporaryDirectory(prefix="ctrlspeak-codex-", ignore_cleanup_errors=True) as folder:
         tmp = Path(folder)
-        schema_path = tmp / "schema.json"
         out_path = tmp / "out.json"
-        schema_path.write_text(json.dumps(task_openai.RESPONSE_SCHEMA), encoding="utf-8")
 
         frame_path: Path | None = None
         if frame is not None:
@@ -341,9 +373,9 @@ def next_action(
             usage, event_err = _inspect_jsonl_events(stdout_bytes)
             if rc != 0:
                 err_text = event_err or stderr_bytes.decode("utf-8", errors="replace").strip()
-                if attempt == 0 and effort == "minimal" and _is_unsupported_effort_error(err_text):
+                if attempt == 0 and effort in ("none", "minimal") and _is_unsupported_effort_error(err_text):
                     with _EFFORT_LOCK:
-                        _UNSUPPORTED_EFFORTS.setdefault(chosen_model, set()).add("minimal")
+                        _UNSUPPORTED_EFFORTS.setdefault(chosen_model, set()).add(effort)
                     effort = "low"
                     continue
                 raise classify_codex_error(rc, err_text)

@@ -61,6 +61,12 @@ _SHELL_EXPLORER_APPS = frozenset({"explorer", "file explorer"})
 _POPUP_ROLES = frozenset({"listitem", "menuitem", "list", "menu", "combobox", "treeitem", "option"})
 _POPUP_WINDOW_CLASSES = frozenset({"#32768", "chrome_widgetwin_2", "mozilladropdownwindowclass"})
 _DESKTOP_WALLPAPER_APPS = frozenset({"explorer", "progman", "workerw", "shellexperiencehost", "desktop"})
+_PUBLIC_SITE_TLDS = frozenset({
+    "com", "org", "net", "io", "ai", "dev", "edu", "gov", "app", "co",
+    "tv", "gg", "me", "info", "news", "wiki",
+    "co.uk", "co.za", "org.uk", "com.au", "de", "fr", "nl", "jp", "ca",
+})
+_HARMLESS_SUBDOMAINS = frozenset({"www", "en", "m"})
 _ORIG_NEXT_TURN = task_model.next_turn
 _ORIG_NEXT_TURN_FOR_ROUTE = task_model.next_turn_for_route
 
@@ -230,6 +236,29 @@ def contains_words(goal, value):
     return bool(requested_words) and requested_words <= words
 
 
+def _spoken_public_domain_matches_goal(hostname: str, goal: str) -> bool:
+    """True when a clean public hostname's brand label (len >= 3) is spoken in goal."""
+    host = str(hostname or "").casefold().rstrip(".")
+    if not host or ":" in host or re.fullmatch(r"[\d.]+", host):
+        return False
+    domain = host.removeprefix("www.")
+    goal_low = str(goal or "").casefold()
+    if re.search(r"(?<![\w.-])(?:www\.)?" + re.escape(domain) + r"(?![\w.-])", goal_low):
+        return True
+    labels = host.split(".")
+    if len(labels) >= 3 and labels[0] in _HARMLESS_SUBDOMAINS:
+        labels = labels[1:]
+    brand = ""
+    if len(labels) == 3 and f"{labels[1]}.{labels[2]}" in _PUBLIC_SITE_TLDS:
+        brand = labels[0]
+    elif len(labels) == 2 and labels[1] in _PUBLIC_SITE_TLDS:
+        brand = labels[0]
+    if len(brand) < 3 or not re.fullmatch(r"[a-z0-9-]+", brand):
+        return False
+    spoken = r"\s*".join(re.escape(ch) for ch in brand)
+    return bool(re.search(r"(?<![\w.-])" + spoken + r"(?![\w.-])", goal_low))
+
+
 def review_needed(cmd, goal, hit, previous, *, autonomous=False):
     if cmd.verb == "move":
         return False
@@ -261,20 +290,16 @@ def review_needed(cmd, goal, hit, previous, *, autonomous=False):
         address = desk.link(name)
         if address:
             url = urlsplit(address)
-            domain = url.hostname.removeprefix("www.")
-            host = domain.partition(".")[0]
+            if url.username or url.password or not url.hostname:
+                return True
             literal = re.escape(address.casefold())
             if re.search(r"(?<![\w./])" + literal + r"(?=$|[\s,!?])", goal.casefold()):
                 return False
             if url.query or url.fragment or url.path not in ("", "/") or url.port:
                 return True
-            # A spoken brand only implies its exact .com host, never a substring.
-            if re.search(r"(?<![\w.-])(?:www\.)?" + re.escape(domain) + r"(?![\w.-])", goal.casefold()):
-                return False
-            if domain == host + ".com" and len(host) >= 3:
-                spoken = r"\s*".join(re.escape(ch) for ch in host)
-                return not re.search(r"(?<![\w.-])" + spoken + r"(?![\w.-])", goal.casefold())
-            return True
+            if permissions.consequential(goal) and not SEARCH.search(goal):
+                return True
+            return not _spoken_public_domain_matches_goal(url.hostname, goal)
         return not contains_words(goal, name)
     if cmd.verb in ("el_type", "type"):
         return not contains_words(goal, cmd.args["text"]) or bool(RISK.search(goal))
@@ -596,7 +621,7 @@ class Runner:
         self.begin()
         self.job.delivered = point
 
-    def settle(self, cmd, before):
+    def settle(self, cmd, before, *, extra_wait: float = 0.0):
         self.stage("checking", "Waiting for the window" if cmd.verb == "open" else "Checking the result",
                    activity="check")
         # Allow the action itself to change focus. Adopt only the new foreground,
@@ -617,6 +642,8 @@ class Runner:
             initial_wait = .12
         else:
             initial_wait = .16
+        if extra_wait > 0.0 and is_browser:
+            initial_wait = max(initial_wait, min(1.5, float(extra_wait)))
         until = time.monotonic() + (3.5 if cmd.verb == "open" else .65)
         opened_new = False
         while True:
@@ -1140,7 +1167,15 @@ class Runner:
         else:
             if verb in ("window", "click", "double", "el_press", "el_focus"):
                 wait(.12)
-            elif verb in ("press", "type", "el_type"):
+            elif verb == "press":
+                combo = tuple(previous.args.get("keys") or ())
+                if combo == ("control", "t"):
+                    wait(.15)
+                elif combo in (("control", "l"), ("option", "d")):
+                    wait(.08)
+                else:
+                    wait(.06)
+            elif verb in ("type", "el_type"):
                 wait(.06)
             if verb in ("click", "double") and view.scope in ("desktop", "zoom"):
                 expected = self._contact[:2] if self._contact else None
@@ -1271,7 +1306,19 @@ class Runner:
                                      observed=observed_text, screen_changed=False))
             return current
 
-        after = self.settle(settle_cmd, current)
+        nav_batch = (
+            any(c.verb == "press" and tuple(c.args.get("keys") or ()) in (("control", "t"), ("control", "l"), ("option", "d"))
+                for c in completed_cmds)
+            and any(c.verb in ("type", "el_type") for c in completed_cmds)
+            and any(c.verb == "press" and tuple(c.args.get("keys") or ()) == ("return",) for c in completed_cmds)
+        )
+        if nav_batch:
+            try:
+                after = self.settle(settle_cmd, current, extra_wait=1.0)
+            except TypeError:
+                after = self.settle(settle_cmd, current)
+        else:
+            after = self.settle(settle_cmd, current)
         return self._finalize_post_settle(
             current, after, settle_cmd.verb, action_text, answer["expect"], observed_text,
             verified=final_verified, owner=last_owner,

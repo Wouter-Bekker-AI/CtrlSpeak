@@ -184,6 +184,7 @@ class Commands:
         self._last_task_report = ""
         self._prompt_history = deque(maxlen=20)
         self._last_user_prompt = ""
+        self._resume_live_after_dictation = False
 
     def task_report(self):
         """Only serialized counters are eligible for the clipboard."""
@@ -258,6 +259,7 @@ class Commands:
             self.batch_label = ""
             self.elevated_notice = ""
             if not self.enabled:
+                self._resume_live_after_dictation = False
                 self.ask_only = False
                 self.ask_notice = ""
                 self.vision_notice = ""
@@ -285,13 +287,25 @@ class Commands:
                                     remember=remember)
             self.invalidate_route_key_cache("gemini_free")
 
+    def _is_passive_listening_only(self) -> bool:
+        if not (self.continuous_listening_enabled() and self.assistant.live and not self.followup_until):
+            return False
+        job = self.request
+        if job is None:
+            return True
+        return self.phase == "listening" and getattr(job, "task", None) is None
+
     def set_planner(self, binary):
         with self.lock:
-            if binary and (not self.enabled or self.busy() or binary != command_planner.executable()):
+            passive_live = self._is_passive_listening_only()
+            active_busy = self.busy() and not passive_live
+            if binary and (not self.enabled or active_busy or binary != command_planner.executable()):
                 raise Unavailable("Enable Commands and check your Google sign-in.")
-            self.cancel()
-            self.assistant.tasks = False
+            if not passive_live:
+                self.cancel()
             self.planner = binary
+            if not self.effective_agent_route(force=True):
+                self.assistant.tasks = False
 
     def _has_agent_key(self, route_id: str, *, force: bool = False) -> bool:
         if route_id == "openai_paid":
@@ -1325,9 +1339,45 @@ class Commands:
                 return False
             return self.cancel()
 
+    def continuous_listening_enabled(self) -> bool:
+        settings = getattr(self.host, "settings", None) or {}
+        return bool(self.enabled and self.assistant.enabled and settings.get("assistant_start_listening") is True)
+
+    def yield_listening_for_dictation(self) -> bool:
+        """Yield the microphone cleanly for dictation without permanently killing continuous listening."""
+        with self.lock:
+            job = self.request
+            if job and self.phase != "listening":
+                return False
+            was_continuous = bool(
+                self.assistant.live
+                and not self.followup_until
+                and self.continuous_listening_enabled()
+            )
+            self.pause_listening()
+            if was_continuous:
+                self._resume_live_after_dictation = True
+            return True
+
+    def _recycle_listening(self, job) -> None:
+        """Silently refresh an idle continuous-listening capture after 90s without uploading silence."""
+        if job is not self.request:
+            return
+        self.discard_capture()
+        self.request = None
+        job.cancelled.set()
+        job.stop.set()
+        self.level = 0.0
+        self.listen_after = self.clock() + 0.25
+        self.phase = "result" if self.conversation.persistent() else "idle"
+        self.title, self.message = "Ready", ""
+        self.until = 0
+        # Keep self.assistant.live = True so the controller tick re-arms cleanly.
+
     def pause_listening(self):
         """Discard unsubmitted microphone audio. Keep a previous reply available for typing."""
         with self.lock:
+            self._resume_live_after_dictation = False
             job = self.request
             if job and self.phase != "listening":
                 return False
@@ -1466,8 +1516,15 @@ class Commands:
             self.discard_capture()
             self.request = None
             self.followup_until = 0.
+            keep_continuous = bool(
+                self.assistant.live
+                and not job.timed_followup
+                and not job.cancelled.is_set()
+                and self.continuous_listening_enabled()
+                and self.phase != "listening"
+            )
             if (job.timed_followup or (self.phase == "listening" and not job.released)
-                    or self.phase == "recognizing"):
+                    or (self.phase == "recognizing" and not keep_continuous)):
                 self.assistant.live = False
             self.listen_after = self.clock() + .45
             spoke = job.voice and job.answer_kind in ("reply", "question") and not job.cancelled.is_set()
@@ -1526,6 +1583,7 @@ class Commands:
 
     def cancel(self, message="Cancelled", *, preserve_pause=True):
         with self.lock:
+            self._resume_live_after_dictation = False
             self.ask_notice = ""
             if self.ask_only:
                 preserve_pause = False
@@ -2051,7 +2109,11 @@ class Commands:
             if not healthy or not self._current(job) or age > 180:
                 self.cancel("Expired or interrupted. Try again.")
             elif self.phase == "listening" and self.assistant.live and age >= 90:
-                self.cancel("Hands-free paused after inactivity.")
+                if (self.continuous_listening_enabled() and not job.timed_followup
+                        and (not job.speaking or age >= 115)):
+                    self._recycle_listening(job)
+                elif not (self.continuous_listening_enabled() and not job.timed_followup and job.speaking):
+                    self.cancel("Hands-free paused after inactivity.")
             elif self.phase == "listening" and not self.assistant.live and age >= 10:
                 self.cancel("Recording limit reached. No audio submitted.")
 

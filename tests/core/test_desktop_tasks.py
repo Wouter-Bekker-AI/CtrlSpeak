@@ -1566,7 +1566,7 @@ def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema
     assert "steps" in task_openai.RESPONSE_SCHEMA["required"]
     assert task_openai.RESPONSE_SCHEMA["additionalProperties"] is False
     assert task_openai.ANNOTATION_ITEM_SCHEMA["additionalProperties"] is False
-    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v11"
+    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v12"
     assert {"circle", "step", "erase"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["properties"]["kind"]["enum"])
     assert {"stepNumber", "spotlight", "pin"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["required"])
 
@@ -3802,3 +3802,81 @@ def test_real_paid_request_is_accounted_before_cancellation_or_action_validation
         ledger = route_health.SpendLedger(db).snapshot(rid, cfg)
         assert len(sent) == ledger["calls"] == 1 and ledger["ledgerAvailable"]
         assert (ledger["inputTokens"], ledger["outputTokens"]) == (100, 12)
+
+
+def test_v0166_public_tlds_wikipedia_no_review_and_ctrl_t_url_batch_settle(monkeypatch):
+    from utils import task_openai
+    from utils.freefall.commands import Command
+
+    # 1. Prompt instructions include 1-turn new-tab guidance
+    assert "press ctrl+t" in task_openai.OPENAI_INSTRUCTIONS
+    assert "press ctrl+t" in task_model.INSTRUCTIONS
+
+    # 2. Clean public TLDs + harmless www./en. subdomains auto-approve when spoken in goal
+    wiki_goal = "Open up a new tab and go to Wikipedia"
+    for verb, txt in (
+        ("open", "https://www.wikipedia.org"),
+        ("open", "https://en.wikipedia.org"),
+        ("type", "www.wikipedia.org"),
+        ("type", "https://www.wikipedia.org"),
+    ):
+        cmd = Command(verb, {"text": txt}, f'{verb} "{txt}"')
+        assert tasks.review_needed(cmd, wiki_goal, None, None, autonomous=True) is False
+        assert tasks.review_needed(cmd, wiki_goal, None, None, autonomous=False) is False
+
+    for goal, url in (
+        ("Go to BBC", "https://www.bbc.co.uk"),
+        ("Open Python", "https://python.org"),
+        ("Visit News24", "https://www.news24.co.za"),
+        ("Open HuggingFace", "https://huggingface.co"),
+    ):
+        cmd = Command("open", {"text": url}, f'open "{url}"')
+        assert tasks.review_needed(cmd, goal, None, None, autonomous=True) is False
+
+    # 3. Safety gates remain strictly enforced (unrequested domain, IP, port, path/query, consequential)
+    for goal, url in (
+        (wiki_goal, "https://evil.org"),
+        (wiki_goal, "https://wikipedia.org/login?next=/admin"),
+        ("Delete my account on Wikipedia", "https://www.wikipedia.org"),
+        (wiki_goal, "https://wikipedia.org.attacker.org"),
+    ):
+        cmd = Command("open", {"text": url}, f'open "{url}"')
+        assert tasks.review_needed(cmd, goal, None, None, autonomous=True) is True
+
+    # 4. _batch_foreground waits 0.15s after press ctrl+t so Chrome's new-tab address bar settles
+    waits = []
+    fake_target = desktop.Target(55, 66, 77, "Chrome")
+    runner = object.__new__(tasks.Runner)
+    runner.c = SimpleNamespace(desktop=SimpleNamespace(foreground=lambda: fake_target))
+    runner.job = SimpleNamespace(cancelled=SimpleNamespace(wait=lambda d: waits.append(d) or False))
+    runner.valid = lambda: True
+    runner._contact = None
+    view = SimpleNamespace(target=fake_target, scope="desktop")
+    prev_ctrl_t = Command("press", {"keys": ["control", "t"]}, "press ctrl+t")
+    assert runner._batch_foreground(view, prev_ctrl_t) == fake_target
+    assert waits == [0.15]
+
+    # 5. Browser URL-navigation settle waits ~1.0s (interruptible) so the new page finishes loading before Turn 2
+    settle_waits = []
+    runner.autonomous = True
+    runner.full_desktop = True
+    runner.stage = lambda *a, **kw: None
+    runner.observe = lambda: view
+    runner.c = SimpleNamespace(desktop=SimpleNamespace(foreground=lambda: fake_target), lock=threading.RLock())
+    runner.job = SimpleNamespace(
+        cancelled=SimpleNamespace(wait=lambda d: settle_waits.append(d) or False),
+        delivered=None,
+        changing_window=False,
+        target=fake_target,
+    )
+    runner.settle(Command("press", {"keys": ["return"]}, "press enter"), view, extra_wait=1.0)
+    assert settle_waits and settle_waits[0] == 1.0
+
+    # 6. Quoted screen label + neutral location narration corroborates cleanly while staying fail-closed!
+    wiki_view = screen(1, "Wikipedia The Free Encyclopedia", "Wikipedia - Google Chrome")
+    assert wiki_view.corroborates('"Wikipedia The Free Encyclopedia" is visible in the selected Wikipedia tab.')
+    assert wiki_view.corroborates("Wikipedia The Free Encyclopedia is visible in the selected Wikipedia tab.")
+    assert not wiki_view.corroborates('"Wikipedia The Free Encyclopedia" is not visible in the selected Wikipedia tab.')
+    assert not wiki_view.corroborates('"Wikipedia The Free Encyclopedia" is archived in the Wikipedia tab.')
+    assert not wiki_view.corroborates('"Wikipedia The Free Encyclopedia" shows 999 in the Wikipedia tab.')
+    assert not screen(1, "EU-West").corroborates('"EU-West" is selected')

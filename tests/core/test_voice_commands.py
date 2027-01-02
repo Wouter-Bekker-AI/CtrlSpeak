@@ -1402,3 +1402,89 @@ def test_v0163_session_prompt_history_telemetry_snapshot_and_prepare_capture(rig
     # 4. configure(False, ...) wipes session prompt history completely
     c.configure(False, False, False, "f8")
     assert c.prompt_history_state() == {"promptHistory": [], "lastPrompt": ""}
+
+
+def test_v0166_set_planner_preserves_tasks_and_continuous_listening_survives_finish_90s_and_dictation(rig, monkeypatch):
+    from utils import credential_store
+
+    c = rig.cmd
+    monkeypatch.setattr(credential_store, "has_agent_api_key", lambda rid: False)
+    monkeypatch.setattr(credential_store, "load_agent_api_key", lambda rid: None)
+    monkeypatch.setattr(voice.command_planner, "executable", lambda: "fake-agy.exe")
+    c.configure(True, True, True, "f8")
+    c.assistant.enabled = True
+    c.codex_binary = "codex.exe"
+    c._codex_signed_in = True
+    c.assistant.tasks = True
+
+    # 1. Reconnecting saved Helium via set_planner() MUST NOT wipe assistant.tasks or passive assistant.live!
+    c.host.settings["assistant_start_listening"] = True
+    c.assistant.live = True
+    c.set_planner("")
+    assert c.assistant.tasks is True and c.assistant.live is True
+    c.set_planner("fake-agy.exe")
+    assert c.planner == "fake-agy.exe"
+    assert c.assistant.tasks is True and c.assistant.live is True
+
+    # Even when passive continuous listening is already in phase=="listening" (no task),
+    # set_planner() succeeds cleanly without interrupting or clearing assistant.live!
+    passive_job = c.request = voice.Request(10, rig.now, rig.target, voice=True)
+    c.phase = "listening"
+    c.set_planner("fake-agy.exe")
+    assert c.assistant.live is True and c.request is passive_job
+    c.request = None
+    c.phase = "idle"
+    c.host.settings["assistant_start_listening"] = False
+    c.assistant.live = False
+
+    # Clearing Helium when NO other route is ready DOES clear assistant.tasks safely
+    c._codex_signed_in = False
+    c.set_planner("")
+    assert c.assistant.tasks is False
+    c._codex_signed_in = True
+    c.assistant.tasks = True
+
+    # 2. Continuous listening (assistant_start_listening=True):
+    #    - survives _finish() even when speech wasn't recognized (phase=="recognizing")
+    c.host.settings["assistant_start_listening"] = True
+    c.assistant.live = True
+    job_rec = c.request = voice.Request(1, rig.now, rig.target, voice=True)
+    job_rec.released = rig.now
+    c.phase = "recognizing"
+    c._finish(job_rec, "No speech detected.")
+    assert c.assistant.live is True and c.request is None
+
+    # 3. At 90s idle silence in continuous mode, poll() silently recycles without killing assistant.live!
+    job_idle = c.request = voice.Request(2, rig.now, rig.target, voice=True)
+    c.phase = "listening"
+    c.assistant.live = True
+    rig.now += 91.0
+    c.poll(healthy=True)
+    assert job_idle.cancelled.is_set() and job_idle.stop.is_set()
+    assert c.request is None
+    assert c.assistant.live is True
+    assert c.listen_after > rig.now
+    assert "paused after inactivity" not in c.message.casefold()
+
+    # When assistant_start_listening=False, 90s inactivity still pauses hands-free as before
+    c.host.settings["assistant_start_listening"] = False
+    job_optout = c.request = voice.Request(3, rig.now, rig.target, voice=True)
+    c.phase = "listening"
+    c.assistant.live = True
+    rig.now += 91.0
+    c.poll(healthy=True)
+    assert c.assistant.live is False and "paused after inactivity" in c.message.casefold()
+
+    # 4. yield_listening_for_dictation() yields mic immediately & marks resume flag; explicit cancel clears both
+    c.host.settings["assistant_start_listening"] = True
+    c.assistant.live = True
+    job_mic = c.request = voice.Request(4, rig.now, rig.target, voice=True)
+    c.phase = "listening"
+    assert c.yield_listening_for_dictation() is True
+    assert job_mic.stop.is_set() and job_mic.cancelled.is_set()
+    assert c.request is None and c.assistant.live is False
+    assert c._resume_live_after_dictation is True
+
+    # Explicit pause_listening() / cancel() clears the resume flag permanently
+    c.pause_listening()
+    assert c._resume_live_after_dictation is False and c.assistant.live is False

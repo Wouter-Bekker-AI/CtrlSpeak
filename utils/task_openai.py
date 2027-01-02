@@ -29,7 +29,7 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-5.4",
     "gpt-5.4-mini",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v11"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v12"
 _PACE_JPEG = {
     "quick": (74, 2),
     "balanced": (80, 2),
@@ -173,6 +173,9 @@ PRACTICAL WINDOWS & BROWSER WORKFLOWS:
 - Before sending press KEY (especially single-letter or media shortcuts like f, k, m, or f11) to
   a window on another monitor or in the background, click or focus that window/player first so keys
   go to the right app.
+- To open a website in a new browser tab, do it in ONE turn: use open "https://..." directly
+  (opens a new tab in the default browser in 1 step) OR batch press ctrl+t + steps:
+  ['type "https://..."', "press enter"].
 - In Chrome/Edge, prefer press alt+d or ctrl+l followed by type "https://..." and press enter to
   navigate inside the CURRENT browser window/profile instead of launching a separate browser window.
 - Use note "..." to jot down data across scrolls or tabs before pasting/typing everything in one shot.

@@ -271,6 +271,20 @@ class DesktopDictationController:
                 return False
         return False
 
+    def _is_passive_continuous_listening(self) -> bool:
+        cmd = self.commands
+        if not cmd or not cmd.enabled:
+            return False
+        cont_fn = getattr(cmd, "continuous_listening_enabled", None)
+        if not (callable(cont_fn) and cont_fn()):
+            return False
+        if not getattr(cmd.assistant, "live", False) or getattr(cmd, "followup_until", 0.0):
+            return False
+        job = getattr(cmd, "request", None)
+        if job is None:
+            return True
+        return getattr(cmd, "phase", None) == "listening" and getattr(job, "task", None) is None
+
     def press(self, key):
         if self._closed or self.resume_requested.is_set() or self.keyboard_fault:
             return
@@ -285,17 +299,28 @@ class DesktopDictationController:
                     self._await_release.add(name)
                 return
             if self.commands and self.commands.enabled:
-                if name in (self.gestures.primary_key, self.gestures.secondary_key):
-                    speaker = getattr(self.commands, "speaker", None)
-                    if speaker is not None:
-                        if not self.commands.busy():
-                            self.commands.pause_listening()
-                        else:
-                            speaker.stop()
+                is_dictation_key = name in (self.gestures.primary_key, self.gestures.secondary_key)
+                passive_listen = self._is_passive_continuous_listening()
+                if is_dictation_key:
+                    yielder = getattr(self.commands, "yield_listening_for_dictation", None)
+                    if passive_listen and callable(yielder):
+                        yielder()
+                    else:
+                        speaker = getattr(self.commands, "speaker", None)
+                        if speaker is not None:
+                            if not self.commands.busy():
+                                self.commands.pause_listening()
+                            else:
+                                speaker.stop()
                 dock_focused = bool(getattr(self.commands, "dock_input_focused", False))
                 if not dock_focused and getattr(self.commands, "annotations", None):
                     self.commands.marks_after_input()
-                if name == "esc" or self.commands.busy() or (not dock_focused and not self._has_persistent_card()):
+                if name == "esc":
+                    self.commands.cancel()
+                elif is_dictation_key:
+                    if not passive_listen and (self.commands.busy() or (not dock_focused and not self._has_persistent_card())):
+                        self.commands.cancel()
+                elif not passive_listen and (self.commands.busy() or (not dock_focused and not self._has_persistent_card())):
                     self.commands.cancel()
             self.host._observe_pynput_press(key)
             actions = self.gestures.press(name, mode=self._mode())
@@ -403,7 +428,7 @@ class DesktopDictationController:
                                and callable(pause) and pause())
             if not in_dock and getattr(self.commands, "annotations", None):
                 self.commands.marks_after_input((x, y) if getattr(button, "name", "") == "left" else None)
-            if not in_dock and not self._has_persistent_card():
+            if not in_dock and not self._has_persistent_card() and not self._is_passive_continuous_listening():
                 self.commands.mouse(x, y, getattr(button, "name", "") == "left")
         if not self._closed and pressed and self.busy():
             self.session.physical_edit()
@@ -425,7 +450,7 @@ class DesktopDictationController:
                         expected_scroll = abs(a - args[0]) <= 4 and abs(b - args[1]) <= 4
                     else:
                         expected_scroll = True
-            if not self._has_persistent_card() and not expected_scroll:
+            if not self._has_persistent_card() and not expected_scroll and not self._is_passive_continuous_listening():
                 self.commands.cancel()
         if not self._closed and self.busy():
             self.session.physical_edit()
@@ -724,6 +749,18 @@ class DesktopDictationController:
                                        and self.host.listener and self.host.listener.is_alive())
                         cmd = self.commands
                         cmd.poll(healthy)
+                        if (healthy and getattr(cmd, "_resume_live_after_dictation", False)
+                                and not cmd.busy() and not self.gestures.keys_down
+                                and not self._command_down and not self.busy()
+                                and not self._await_release and not self.keyboard_fault
+                                and not self.pending_start):
+                            with self.host._transcription_state_lock:
+                                if not self.host.is_transcription_busy():
+                                    with cmd.lock:
+                                        cmd._resume_live_after_dictation = False
+                                        if cmd.continuous_listening_enabled() and not cmd.ask_only and not cmd.guide:
+                                            cmd.assistant.live = True
+                                            cmd.listen_after = max(cmd.listen_after, cmd.clock() + 0.45)
                         if (healthy and cmd.assistant.live and now >= cmd.listen_after and not cmd.busy()
                                 and not self.gestures.keys_down and not self._command_down and not self.busy()
                                 and not self._await_release and not self.keyboard_fault and not self.pending_start):
