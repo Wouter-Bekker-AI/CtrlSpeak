@@ -458,7 +458,8 @@ def main() -> int:
                 fixture.update(
                     phase="checking", visible=True, runningTask=True, step=3, maxSteps=24,
                     title="Task · Step 3 of 24", message="Inspecting your screens…",
-                    batchStep=2, batchTotal=3, batchLabel="Typing",
+                    batchStep=2, batchTotal=3, batchLabel="Typing", handsFree=True,
+                    queuedCount=1, queuedPrompts=["Check my calendar next"],
                     elevatedNotice="Task Manager is running as Administrator — click it yourself to continue.",
                 )
                 dry.refresh()
@@ -466,10 +467,12 @@ def main() -> int:
                 assert dry.dock.isVisible() and (dry.dock.flags() & Qt.WindowDoesNotAcceptFocus)
                 assert dry.dock.rootObject().findChild(QObject, "dockStatusLabel").property("text") == "Step 3 · Action 2/3 · Typing…"
                 assert dry.dock.rootObject().findChild(QObject, "dockElevatedNoticeCard").property("visible") is True
+                assert dry.dock.rootObject().findChild(QObject, "dockQueuedPromptsCard").property("visible") is True
+                assert dry.dock.rootObject().findChild(QObject, "dockListeningWhileWorkingRow").property("visible") is True
                 if output:
                     assert dry.dock.grabWindow().save(str(output / "assistant-working.png"))
                     screenshot_names.append("assistant-working.png")
-                fixture.update(elevatedNotice="", taskSeconds=7, taskPhase="act", canSteer=True, message="Typing · Display 2")
+                fixture.update(elevatedNotice="", handsFree=False, queuedCount=0, queuedPrompts=[], taskSeconds=7, taskPhase="act", canSteer=True, message="Typing · Display 2")
                 dry.refresh()
                 QTest.qWait(170)
                 dock_root = dry.dock.rootObject()

@@ -144,8 +144,8 @@ FocusScope {
                         }
                         GlassButton {
                             objectName: "openCommandsButton"
-                            text: "Commands"
-                            Accessible.name: "Open Commands and desktop agent settings"
+                            text: "Assistant"
+                            Accessible.name: "Open Assistant and desktop agent settings"
                             implicitWidth: 108
                             onClicked: backend.action("openCommands")
                         }

@@ -1488,3 +1488,65 @@ def test_v0166_set_planner_preserves_tasks_and_continuous_listening_survives_fin
     # Explicit pause_listening() / cancel() clears the resume flag permanently
     c.pause_listening()
     assert c._resume_live_after_dictation is False and c.assistant.live is False
+
+
+def test_v0167_approval_mode_pointer_events_gemini_all_alias_and_voice_queue(rig, monkeypatch):
+    c = rig.cmd
+    c.configure(True, True, True, "f8")
+    c.assistant.enabled = True
+
+    # 1. Approval mode + Gemini "all" alias + pointer event snapshot fields
+    assert c.set_approval_mode("none") == "none"
+    assert c.snapshot()["approvalMode"] == "none"
+    with pytest.raises(ValueError):
+        c.set_approval_mode("bogus")
+    assert c.set_gemini_scope("all") is True
+    assert c.assistant.gemini_scope == "desktop"
+    c.emit_pointer_event((640, 360), "rightclick")
+    snap = c.snapshot()
+    assert snap["pointerTarget"] == [640, 360]
+    assert snap["pointerKind"] == "rightclick"
+    assert snap["pointerEventSeq"] == 1
+
+    # 2. Voice prompt queue stays strictly outside snapshot()/diagnostic_bundle() (privacy!)
+    #    and auto-launches the next queued prompt as soon as the current task finishes cleanly!
+    launched = []
+    done_evt = threading.Event()
+
+    def fake_propose(job, text):
+        launched.append(text)
+        c._finish(job, "Completed")
+        if len(launched) >= 2:
+            done_evt.set()
+
+    monkeypatch.setattr(c, "propose", fake_propose)
+    active_job = c.request = voice.Request(1, rig.now, rig.target, voice=True)
+    assert c.enqueue_prompt("Open Notepad and write hello") is True
+    assert c.enqueue_prompt("Then maximize Notepad") is True
+    assert c.snapshot()["queuedCount"] == 2
+    assert c.queue_state()["queuedPrompts"] == ["Open Notepad and write hello", "Then maximize Notepad"]
+    assert "Open Notepad and write hello" not in repr(c.snapshot())
+    assert "Open Notepad and write hello" not in c.diagnostic_bundle()
+
+    assert c.remove_queued(1) is True
+    assert c.queue_state()["queuedPrompts"] == ["Open Notepad and write hello"]
+
+    # Enqueue a second item so chaining runs cleanly; finish active_job -> auto-launches queued prompts!
+    assert c.enqueue_prompt("Second queued command") is True
+    c._finish(active_job, "First done")
+    assert done_evt.wait(3.0)
+    assert launched == ["Open Notepad and write hello", "Second queued command"]
+    assert c.snapshot()["queuedCount"] == 0
+
+    # 3. Stop phrase while a task is running cancels immediately instead of queuing
+    busy_job = c.request = voice.Request(9, rig.now, rig.target, voice=True)
+    assert c.enqueue_prompt("stop that") is True
+    assert busy_job.cancelled.is_set()
+    assert c.snapshot()["queuedCount"] == 0
+
+    # 4. clear_queue() empties pending prompts cleanly
+    c.request = voice.Request(10, rig.now, rig.target, voice=True)
+    assert c.enqueue_prompt("Pending item") is True
+    assert c.clear_queue() == 1
+    assert c.snapshot()["queuedCount"] == 0
+    c.cancel()

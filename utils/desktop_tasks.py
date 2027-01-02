@@ -9,7 +9,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from utils import agent_routing, task_permissions as permissions
+from utils import agent_log, agent_routing, task_permissions as permissions
 from utils.route_health import ProviderError
 from utils.task_trace import RunTrace
 from utils import task_evidence
@@ -67,6 +67,24 @@ _PUBLIC_SITE_TLDS = frozenset({
     "co.uk", "co.za", "org.uk", "com.au", "de", "fr", "nl", "jp", "ca",
 })
 _HARMLESS_SUBDOMAINS = frozenset({"www", "en", "m"})
+_VISUAL_MEDIA_CLAIM = re.compile(
+    r"\b(?:image|photo|picture|enlarged|full[- ]?size|lightbox|viewer|zoomed|expanded|opened|"
+    r"preview|gallery|artwork|illustration|screenshot|video|player)\b",
+    re.I,
+)
+
+
+def _is_same_app_modal_dialog(live, expected) -> bool:
+    """True ONLY when a same-PID native Windows #32770 Save As / Open dialog took focus."""
+    if not live or not expected or live.pid != expected.pid or live.hwnd == expected.hwnd:
+        return False
+    if desk.BLOCKED.search(getattr(live, "app", "") or ""):
+        return False
+    try:
+        from utils.windows_input import get_class_name
+        return get_class_name(live.hwnd) == "#32770"
+    except Exception:
+        return False
 _ORIG_NEXT_TURN = task_model.next_turn
 _ORIG_NEXT_TURN_FOR_ROUTE = task_model.next_turn_for_route
 
@@ -335,6 +353,7 @@ class Runner:
         self.last_changed = False
         self.any_changed = False
         self.last_visual_delta = 0.0
+        self.max_visual_delta = 0.0
         self.last_structural_change = False
         self._contact = None
         self.last_owner = None
@@ -345,6 +364,19 @@ class Runner:
         self.batch_recoveries = 0
         self.ocr = False
         self.zoom_box = None
+        self._failover_count = 0
+        self._last_observe_ms = 0
+        self._last_plan_ms = 0
+        self._last_review_ms = 0
+        self._last_review_triggered = False
+        self._last_review_reason = ""
+        raw_mode = getattr(commands, "approval_mode", None)
+        if not raw_mode:
+            raw_mode = (getattr(getattr(commands, "host", None), "settings", None) or {}).get(
+                "assistant_approval_mode", "dangerous"
+            )
+        mode_norm = str(raw_mode or "dangerous").strip().lower()
+        self.approval_mode = mode_norm if mode_norm in ("none", "dangerous", "always") else "dangerous"
         # The observation scope and destination stay paired per turn; ranked failover
         # may only occur inside _plan_with_failover BEFORE any input is dispatched.
         self.vision_preferred = False
@@ -381,6 +413,22 @@ class Runner:
             model=self.model,
             vision_preferred=self.vision_preferred,
         )
+        self.run_log = agent_log.RunLogBuilder(
+            prompt=goal,
+            input_mode="voice" if getattr(job, "voice", False) else "text",
+            approval_mode=self.approval_mode,
+            route_id=self.route_id or self.provider,
+            model=self.model,
+            queued_count=len(getattr(commands, "_queued_prompts", ())),
+        )
+
+    def _emit_pointer(self, point, kind: str = "click") -> None:
+        emitter = getattr(self.c, "emit_pointer_event", None)
+        if callable(emitter) and point is not None:
+            try:
+                emitter(point, kind)
+            except Exception:
+                pass
 
     def _apply_route(self, route_id: str) -> None:
         commands = self.c
@@ -511,6 +559,7 @@ class Runner:
                             self.c, rid, model, self.goal, history, view, self.valid, **options
                         )
                 plan_ms = max(1, int(round((time.monotonic() - plan_t0) * 1000.0)))
+                self._last_plan_ms = plan_ms
                 if (health is not None and rid in agent_routing.ROUTE_META
                         and self.valid() and not self.job.cancelled.is_set()):
                     try:
@@ -543,6 +592,7 @@ class Runner:
                 if err.kind == "rate_limited" and cooldown_s > 0:
                     reason_text = f"{reason_text} · {cooldown_s}s"
                 self._failed_over = True
+                self._failover_count = getattr(self, "_failover_count", 0) + 1
                 self._apply_route(next_rid)
                 if next_rid in agent_routing.GEMINI_ROUTES and not self.share_image:
                     self.c.set_vision_notice("Gemini uses text and local OCR only. Change screen sharing in Controls for images.")
@@ -558,8 +608,11 @@ class Runner:
                 use_legacy_hook = task_model.next_turn is not _ORIG_NEXT_TURN
 
     def observe(self):
+        t0 = time.monotonic()
         with self.trace.track("observe"):
-            return self._observation()
+            view = self._observation()
+        self._last_observe_ms = max(0, int(round((time.monotonic() - t0) * 1000.0)))
+        return view
 
     def _observation(self):
         if self.activity == "check":
@@ -776,6 +829,7 @@ class Runner:
             if owner and (desk.BLOCKED.search(owner[2]) or desk.BLOCKED.search(owner[3])):
                 raise Unavailable("Protected password manager window. Cannot hover there.")
             self.stage("aiming", _activity_label(cmd, view, pt), activity="act")
+            self._emit_pointer(pt, "move")
             with win.glide_speed(self.glide_seconds):
                 return win.move_point(pt, self.valid)
         allow_lively = bool(
@@ -850,17 +904,34 @@ class Runner:
             is_dropdown_nav = True
         focused_hit = next((item for item in view.hits.values()
                             if focus and (item.identity, item.role) == focus), None)
+        mode = getattr(self, "approval_mode", "dangerous")
         dynamic_review = permissions.environment_review(cmd, view.target, focus, focused_hit)
-        if (answer["review"] or dynamic_review or
-                review_needed(cmd, self.goal, risk or hit, self.last_field, autonomous=self.autonomous)):
+        self._last_review_triggered = False
+        self._last_review_reason = ""
+        self._last_review_ms = 0
+        if mode == "none":
+            need_review = False
+        elif mode == "always":
+            need_review = True
+        else:
+            need_review = bool(
+                answer["review"]
+                or dynamic_review
+                or review_needed(cmd, self.goal, risk or hit, self.last_field, autonomous=self.autonomous)
+            )
+        if need_review:
             if answer.get("steps"):
                 raise _BatchStepAbort("A newly focused control needs a separate, reviewed action.")
             display_hit = risk or hit or focused_hit
             display_target = (command_desktop.Target(contact[0], contact[1], 0, contact[2])
                               if contact else view.target)
             detail = permissions.review_text(cmd, display_hit, display_target)
+            self._last_review_triggered = True
+            self._last_review_reason = detail[:160]
+            rev_t0 = time.monotonic()
             with self.trace.track("review"):
                 self.review(detail, hit or focused_hit)
+            self._last_review_ms = max(0, int(round((time.monotonic() - rev_t0) * 1000.0)))
             if keyboard and (not desk.same(self.c.desktop.foreground(), view.target)
                              or desk.focused(view.target) != focus):
                 raise Unavailable("The approved input destination is no longer active.")
@@ -871,7 +942,17 @@ class Runner:
                 fresh = self.target(view, cmd)
                 if fresh.identity != hit.identity or self._contact != before_owner:
                     raise win.StaleTarget("The approved target changed.")
-        if not self.valid() or (not allow_cross_window and cmd.verb not in ("open", "window") and view.target and not desk.same(self.c.desktop.foreground(), view.target)):
+        live_fg_now = self.c.desktop.foreground()
+        modal_ok = bool(
+            getattr(self, "full_desktop", False)
+            and cmd.verb in ("press", "type")
+            and _is_same_app_modal_dialog(live_fg_now, view.target)
+        )
+        if modal_ok:
+            view = replace(view, target=live_fg_now)
+            with self.c.lock:
+                self.job.target = live_fg_now
+        if not self.valid() or (not allow_cross_window and not modal_ok and cmd.verb not in ("open", "window") and view.target and not desk.same(live_fg_now, view.target)):
             raise Unavailable("Window changed. Task stopped.")
         if hit:
             self.stage("aiming", _activity_label(cmd, view, hit.center),
@@ -898,6 +979,7 @@ class Runner:
         if cmd.verb == "el_focus" and hit.role not in ("edit", "combobox", "document"):
             raise Unavailable("Choose an editable field to focus.")
         if cmd.verb == "el_type":
+            self._emit_pointer(hit.center, "click")
             with win.glide_speed(self.glide_seconds):
                 result = desk.fill(hit, cmd.args["text"], self.valid, self.arrived)
             self.last_field = desk.InputField.selected(hit)
@@ -961,8 +1043,11 @@ class Runner:
         if cmd.verb == "drag":
             if view.scope == "window" and not win.unchanged(hit):
                 raise win.StaleTarget("The drag target moved.")
+            self._emit_pointer(view.pixel(cmd.args["x1"], cmd.args["y1"]), "drag")
             with win.glide_speed(self.glide_seconds):
-                return desk.drag(view, cmd.args, self.valid, self.arrived)
+                res_drag = desk.drag(view, cmd.args, self.valid, self.arrived)
+            self._emit_pointer(view.pixel(cmd.args["x2"], cmd.args["y2"]), "drag")
+            return res_drag
         gesture = "click"
         if cmd.verb == "double" or cmd.args.get("count") == 2:
             gesture = "double click"
@@ -970,6 +1055,8 @@ class Runner:
             gesture = "right click"
         elif cmd.args.get("button", "left") != "left" or cmd.args.get("count", 1) > 2:
             raise Unavailable("Unsupported pointer gesture.")
+        p_kind = "double" if gesture == "double click" else "rightclick" if gesture == "right click" else "click"
+        self._emit_pointer(hit.center, p_kind)
         with win.glide_speed(self.glide_seconds):
             if allow_cross_window and cmd.verb in ("click", "double"):
                 def arrived(dest):
@@ -1121,6 +1208,7 @@ class Runner:
         if primary_verb != "move" and (primary_verb != "wait" or changed or structural):
             self.last_structural_change = bool(structural)
             self.last_visual_delta = delta if delta is not None else 0.
+            self.max_visual_delta = max(getattr(self, "max_visual_delta", 0.0), self.last_visual_delta)
         if structural and not changed:
             changed = True
         if primary_verb == "scroll" and (not changed or (delta is not None and delta < 0.0005 and not structural)):
@@ -1169,7 +1257,9 @@ class Runner:
                 wait(.12)
             elif verb == "press":
                 combo = tuple(previous.args.get("keys") or ())
-                if combo == ("control", "t"):
+                if combo == ("control", "s"):
+                    wait(.25)
+                elif combo == ("control", "t"):
                     wait(.15)
                 elif combo in (("control", "l"), ("option", "d")):
                     wait(.08)
@@ -1183,7 +1273,14 @@ class Runner:
                 expected = (view.target.hwnd, view.target.pid) if view.target else None
         live = self.c.desktop.foreground()
         if not live or (live.hwnd, live.pid) != expected:
-            raise _BatchStepAbort("Foreground window changed unexpectedly. Inspect the new screen.")
+            allow_save_as_modal = bool(
+                getattr(self, "full_desktop", False)
+                and verb == "press"
+                and tuple(previous.args.get("keys") or ()) == ("control", "s")
+                and _is_same_app_modal_dialog(live, view.target)
+            )
+            if not allow_save_as_modal:
+                raise _BatchStepAbort("Foreground window changed unexpectedly. Inspect the new screen.")
         if desk.BLOCKED.search(live.app):
             raise _BatchStepAbort("Protected window took focus.")
         if (verb in ("wait", "note", "type", "move") and view.target.focus
@@ -1195,19 +1292,20 @@ class Runner:
         """Validate physical destinations before the first input, including monitor gaps."""
         if len(commands) < 2:
             return
+        skip_review_checks = getattr(self, "approval_mode", "dangerous") == "none"
         for index, cmd in enumerate(commands):
             args = cmd.args
             if cmd.verb == "open" and index < len(commands)-1 and desk.link(args["text"]):
                 raise Unavailable("Inspect the browser after opening an address before sending more input.")
-            if permissions.environment_review(cmd, view.target):
+            if not skip_review_checks and permissions.environment_review(cmd, view.target):
                 raise Unavailable("This action requires a single reviewed step.")
-            if permissions.activation(cmd) and any(h.focused and permissions.sensitive_control(h)
+            if not skip_review_checks and permissions.activation(cmd) and any(h.focused and permissions.sensitive_control(h)
                                                    for h in view.hits.values()):
                 raise Unavailable("The focused control requires a single reviewed step.")
             if cmd.verb == "drag":
                 drop = view.pixel(args["x2"], args["y2"])
-                if _risk_at(view, drop) or (getattr(view, "window_bounds", None) is not None
-                                            and _live_risk_at(view, drop, win.window_at(drop))):
+                if not skip_review_checks and (_risk_at(view, drop) or (getattr(view, "window_bounds", None) is not None
+                                            and _live_risk_at(view, drop, win.window_at(drop)))):
                     raise Unavailable("The drop target requires a single reviewed step.")
                 point = view.pixel(args["x1"], args["y1"])
             elif cmd.verb in ("click", "double", "move") or (
@@ -1215,7 +1313,7 @@ class Runner:
                 point = view.pixel(args["x"], args["y"])
             else:
                 continue
-            if cmd.verb in ("click", "double", "drag") and (
+            if not skip_review_checks and cmd.verb in ("click", "double", "drag") and (
                     _risk_at(view, point) or (getattr(view, "window_bounds", None) is not None
                                               and _live_risk_at(view, point, win.window_at(point)))):
                 raise Unavailable("This control requires a single reviewed step.")
@@ -1341,6 +1439,23 @@ class Runner:
         if (foreground and self.mutations and self.last_structural_change
                 and task_evidence.simple_window_claim(view, evidence)):
             return "screen"
+        # Visual media / enlarged image / lightbox completion: accept when a real
+        # mutation produced a large (>=10%) pixel delta, no digits or negative
+        # qualifiers appear in the claim, and the goal/screen matches a media view.
+        peak_delta = max(self.last_visual_delta, getattr(self, "max_visual_delta", 0.0))
+        ev_tokens = set(re.findall(r"[^\W_]+", str(evidence or "").casefold()))
+        if (
+            self.mutations > 0
+            and peak_delta >= 0.10
+            and _VISUAL_MEDIA_CLAIM.search(evidence)
+            and not re.search(r"\d", evidence)
+            and not (ev_tokens & desk._RESULT_QUALIFIERS)
+            and (
+                len(view.prompt.get("controls") or ()) <= 8
+                or bool(_VISUAL_MEDIA_CLAIM.search(self.goal))
+            )
+        ):
+            return "visual"
         return ""
 
     def _complete(self, current, evidence):
@@ -1359,6 +1474,7 @@ class Runner:
                         self.any_changed = True
                     self.last_structural_change |= bool(structural)
                     self.last_visual_delta = max(self.last_visual_delta, delta or 0.)
+                    self.max_visual_delta = max(getattr(self, "max_visual_delta", 0.0), self.last_visual_delta)
                     reason = self._completion_evidence(after, evidence)
         if not reason:
             if self.last_visual_delta >= .015:
@@ -1440,6 +1556,8 @@ class Runner:
             job.intent = Intent("question" if self.ask_only else "guide" if self.guide else "desktop task")
             job.route += " · " + self.route
             self.c.task_detail = ""
+        if not self.ask_only and not self.guide and hasattr(self.c, "_maybe_start_bg_listener"):
+            self.c._maybe_start_bg_listener(job)
         current = self.observe()
         # Stage-B capability-aware vision promotion (strictly before any planning or mutation):
         # if Turn 1 landed on a UIA-sparse browser/Electron/media canvas while on a non-vision route,
@@ -1502,14 +1620,19 @@ class Runner:
             raw_lines = [answer["action"], *raw_steps]
             permissions.reject_sensitive_lines(raw_lines)
             try:
+                if self.approval_mode == "always" and len(raw_lines) > 1:
+                    raise Unavailable(
+                        "Approval mode is set to 'Every action' — send ONE single-line action per turn with steps: []."
+                    )
+                batch_review_fn = (lambda *a, **kw: False) if self.approval_mode == "none" else review_needed
                 batch_cmds = task_batch.validate_batch(
                     raw_lines,
                     current,
                     self.goal,
                     parse_action,
-                    review_needed,
+                    batch_review_fn,
                     autonomous=self.autonomous,
-                    answer_review=bool(answer.get("review")),
+                    answer_review=(False if self.approval_mode == "none" else bool(answer.get("review"))),
                     last_field=self.last_field,
                     key_resolver=desk.resolve_keys,
                     valid_text_fn=desk._valid_type_text,
@@ -1580,7 +1703,25 @@ class Runner:
                 self.recent[batch_sig] += 1
                 self.attempts[batch_sig] += 1
                 try:
+                    act_t0 = time.monotonic()
                     current = self._run_batch(current, batch_cmds, answer)
+                    act_ms = max(0, int(round((time.monotonic() - act_t0) * 1000.0)))
+                    last_h = self.history[-1] if self.history else {}
+                    self.run_log.record_turn(
+                        turn_index=turn + 1,
+                        route_id=self.route_id or self.provider,
+                        model=self.model,
+                        observe_ms=self._last_observe_ms,
+                        plan_ms=self._last_plan_ms,
+                        action_ms=act_ms,
+                        review_ms=self._last_review_ms,
+                        actions=[{"verb": c.verb, "raw": c.as_written} for c in batch_cmds],
+                        expect=answer.get("expect", ""),
+                        review_triggered=self._last_review_triggered,
+                        review_reason=self._last_review_reason,
+                        changed=bool(last_h.get("screen_changed", False)),
+                        outcome=str(last_h.get("observed") or ""),
+                    )
                 except win.StaleTarget:
                     with self.c.lock:
                         self.job.changing_window = False
@@ -1697,7 +1838,9 @@ class Runner:
             self.recent[signature] += 1
             self.attempts[signature] += 1
             try:
+                act_t0 = time.monotonic()
                 result = self.act(current, cmd, answer)
+                act_ms = max(0, int(round((time.monotonic() - act_t0) * 1000.0)))
             except win.StaleTarget:
                 with self.c.lock:
                     self.job.changing_window = False
@@ -1752,5 +1895,21 @@ class Runner:
             current = self._finalize_post_settle(
                 current, after, cmd.verb, cmd.as_written, answer["expect"], result,
                 verified=result.startswith("Verified · "), owner=self._contact[:2] if self._contact else None,
+            )
+            last_h = self.history[-1] if self.history else {}
+            self.run_log.record_turn(
+                turn_index=turn + 1,
+                route_id=self.route_id or self.provider,
+                model=self.model,
+                observe_ms=self._last_observe_ms,
+                plan_ms=self._last_plan_ms,
+                action_ms=act_ms,
+                review_ms=self._last_review_ms,
+                actions=[{"verb": cmd.verb, "raw": cmd.as_written}],
+                expect=answer.get("expect", ""),
+                review_triggered=self._last_review_triggered,
+                review_reason=self._last_review_reason,
+                changed=bool(last_h.get("screen_changed", False)),
+                outcome=str(last_h.get("observed") or result),
             )
         self.finish("Task stopped · Step limit reached")

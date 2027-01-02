@@ -256,3 +256,57 @@ def test_v0166_ensure_command_panel_auto_shows_dock_when_assistant_enabled(qt_ap
         qt_gui._command_panel = orig_panel
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         qt_app.processEvents()
+
+
+def test_v0167_pointer_arrow_tracks_every_event_seq_and_forwards_queued_prompts(qt_app):
+    from PySide6.QtCore import QMetaObject
+    from PySide6.QtQuick import QQuickItem
+
+    cleared = []
+    queued = ["Open Spotify and play jazz", "Check calendar"]
+    fixture = _base_fixture(
+        phase="checking", visible=True, runningTask=True, handsFree=True,
+        title="Task · Step 2", message="Clicking button",
+        pointerTarget=[320, 240], pointerKind="click", pointerEventSeq=1,
+    )
+    commands = SimpleNamespace(
+        snapshot=lambda: dict(fixture),
+        queue_state=lambda: {"queuedPrompts": list(queued)},
+        clear_queue=lambda: (cleared.append(True), queued.clear()),
+        approve=lambda _n: False, cancel=lambda: None,
+        listen=lambda: None, configure=lambda *_a: None,
+        key="f8", task_detail="", heard="",
+    )
+    panel = CommandPanel(commands)
+    try:
+        panel.refresh()
+        assert panel.pointer.isVisible()
+        ptr_root = panel.pointer.rootObject()
+        assert ptr_root.property("kind") == "click"
+        assert ptr_root.property("landed") is True
+        assert ptr_root.property("eventSeq") == 1
+        assert ptr_root.findChild(QQuickItem, "cursorArrowCanvas") is not None
+        assert panel.ripple.isActive()
+
+        # Second pointer event (e.g. rightclick in a batch) repositions & updates kind cleanly
+        fixture.update(pointerTarget=[410, 310], pointerKind="rightclick", pointerEventSeq=2)
+        panel.refresh()
+        assert panel.pointer.isVisible()
+        assert ptr_root.property("kind") == "rightclick"
+        assert ptr_root.property("eventSeq") == 2
+
+        # Dock shows live-listening-while-working strip + queued prompts chip & Clear button
+        dock_root = panel.dock.rootObject()
+        assert dock_root.findChild(QQuickItem, "dockListeningWhileWorkingRow").isVisible()
+        q_card = dock_root.findChild(QQuickItem, "dockQueuedPromptsCard")
+        q_text = dock_root.findChild(QQuickItem, "dockQueuedPromptsText")
+        q_clear = dock_root.findChild(QQuickItem, "dockClearQueueButton")
+        assert q_card is not None and q_card.isVisible()
+        assert "Open Spotify" in q_text.property("text")
+        assert QMetaObject.invokeMethod(q_clear, "click")
+        assert cleared == [True]
+        assert not q_card.isVisible()
+    finally:
+        panel.dispose()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        qt_app.processEvents()

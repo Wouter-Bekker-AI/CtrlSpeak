@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from PySide6.QtCore import QObject, Property, QThread, QTimer, Qt, Signal, Slot
 
-from utils import agent_routing, config_paths, credential_store
+from utils import agent_log, agent_routing, config_paths, credential_store
 from utils.command_intents import Unavailable
 from utils.route_health import status_display_label
 from utils.key_phrases import (
@@ -173,6 +173,8 @@ class AuroraBridge(QObject):
                            agentBarHotkey=str(config_paths.DEFAULT_SETTINGS["agent_bar_hotkey"]),
                            agentBarHotkeyChoices=[dict(item) for item in AGENT_BAR_HOTKEY_CHOICES],
                            assistantAutoEnable=True, assistantAutonomousTasks=True, assistantStartListening=True,
+                           assistantApprovalMode="dangerous", assistantGeminiScope="desktop",
+                           agentLogPath=str(agent_log.default_log_path()),
                            assistantVoiceFollowups=False, assistantSpeakReplies=False,
                            awaitingReply=False, pausedTask=False, replyKind="",
                            persistentCard=False, hasConversation=False,
@@ -200,6 +202,11 @@ class AuroraBridge(QObject):
                            keyPhrasesDiscardedCount=0,
                            keyPhrasesRecentEvents=[])
         self._pending_auto_enable = False
+        self._user_disabled_tasks = False
+        self._user_paused_listening = False
+        self._user_selected_text_scope = False
+        self._awaiting_route_for_tasks = False
+        self._boot_logged = False
         if not offline and hasattr(self.system, "commands") and hasattr(self.system.commands, "workflows"):
             self._workflows(self.system.commands.workflows.list)
             if self._state["commandsSupported"]:
@@ -335,6 +342,7 @@ class AuroraBridge(QObject):
             effectiveTaskProvider=self._effective_task_provider(force=True),
         )
         self._maybe_auto_enable_assistant()
+        self._maybe_auto_arm_tasks()
         self.poll()
 
     def _openai_tasks_ready(self, *, force=False):
@@ -355,6 +363,70 @@ class AuroraBridge(QObject):
                 return resolved
         return ""
 
+    def _log_startup_boot(self, commands) -> None:
+        if self._boot_logged:
+            return
+        self._boot_logged = True
+        try:
+            logger = getattr(self.system, "logger", None) or config_paths.get_logger()
+            route = commands.effective_agent_route(force=False) if hasattr(commands, "effective_agent_route") else ""
+            logger.info(
+                "Startup assistant boot: auto_enable=%s autonomous_pref=%s approval_mode=%s gemini_scope=%s route=%s tasks=%s live=%s",
+                bool(self._state.get("assistantAutoEnable")),
+                bool(self._state.get("assistantAutonomousTasks")),
+                str(self._state.get("assistantApprovalMode", "dangerous")),
+                str(self._state.get("assistantGeminiScope", "desktop")),
+                route or "none",
+                bool(commands.assistant.tasks),
+                bool(commands.assistant.live),
+            )
+        except Exception:
+            pass
+
+    def _apply_persisted_gemini_scope(self, commands) -> None:
+        desired = str(self._state.get("assistantGeminiScope", "desktop") or "desktop")
+        if desired == "all":
+            desired = "desktop"
+        if (commands.assistant.enabled and commands.assistant.tasks
+                and not self._user_selected_text_scope
+                and commands.assistant.gemini_scope == "text"
+                and desired in ("window", "desktop")):
+            commands.set_gemini_scope(desired)
+
+    def _maybe_auto_arm_tasks(self) -> None:
+        if (self._closed or self._offline or not self._state.get("commandsSupported")):
+            return
+        commands = getattr(self.system, "commands", None)
+        if commands is None or not bool(getattr(self.system, "client_enabled", False)):
+            return
+        if not (commands.enabled and commands.assistant.enabled) or commands.assistant.tasks:
+            return
+        if commands.busy() or commands.ask_only or commands.guide:
+            return
+        if not self._state.get("assistantAutonomousTasks", True) or self._user_disabled_tasks:
+            return
+        route = commands.effective_agent_route(force=False) if hasattr(commands, "effective_agent_route") else ""
+        if not route:
+            return
+        restoring = bool(self._state.get("heliumSaved") and self._state.get("googleBusy"))
+        if restoring and route == "antigravity_sub" and not commands.planner:
+            return
+        if not self._awaiting_route_for_tasks and route == "antigravity_sub" and self._state.get("heliumSaved"):
+            return
+        with commands.lock:
+            if commands.assistant.enabled and commands.actions and not commands.busy():
+                commands.assistant.tasks = True
+        if commands.assistant.tasks:
+            self._apply_persisted_gemini_scope(commands)
+            if (self._awaiting_route_for_tasks
+                    and self._state.get("assistantStartListening", True)
+                    and not self._user_paused_listening
+                    and not commands.busy()):
+                with commands.lock:
+                    commands.assistant.live = True
+            self._awaiting_route_for_tasks = False
+            self._log_startup_boot(commands)
+
     def _maybe_auto_enable_assistant(self):
         if (self._closed or self._offline or not self._pending_auto_enable
                 or not self._state.get("commandsSupported")):
@@ -367,18 +439,24 @@ class AuroraBridge(QObject):
         if not self._effective_task_provider(force=False):
             return
         self._pending_auto_enable = False
+        self._awaiting_route_for_tasks = bool(self._state.get("assistantAutonomousTasks", True) and not self._user_disabled_tasks)
         if not commands.assistant.enabled:
             self.setAssistant(True)
-        elif self._state.get("assistantAutonomousTasks", True) and not commands.assistant.tasks:
+        elif self._state.get("assistantAutonomousTasks", True) and not self._user_disabled_tasks and not commands.assistant.tasks:
             self.setDesktopTasks(True)
+        if commands.assistant.tasks:
+            self._apply_persisted_gemini_scope(commands)
+            self._awaiting_route_for_tasks = False
         if (commands.assistant.enabled
                 and self._state.get("assistantStartListening", True)
+                and not self._user_paused_listening
                 and not commands.busy()
                 and not commands.ask_only
                 and not commands.guide):
             with commands.lock:
                 commands.assistant.live = True
             self.poll()
+        self._log_startup_boot(commands)
 
     def _read_preferences(self):
         with config_paths.settings_lock:
@@ -396,9 +474,25 @@ class AuroraBridge(QObject):
         auto_enable = saved.get("assistant_auto_enable", True) is True
         autonomous_tasks = saved.get("assistant_autonomous_tasks", True) is True
         start_listening = saved.get("assistant_start_listening", True) is True
+        approval_mode = str(saved.get("assistant_approval_mode", "dangerous") or "dangerous").strip().lower()
+        if approval_mode not in config_paths.SUPPORTED_APPROVAL_MODES:
+            approval_mode = "dangerous"
+        gemini_scope = str(saved.get("assistant_gemini_scope", "desktop") or "desktop").strip().lower()
+        if gemini_scope == "all":
+            gemini_scope = "desktop"
+        if gemini_scope not in ("text", "window", "desktop"):
+            gemini_scope = "desktop"
+        self._user_disabled_tasks = not autonomous_tasks
+        self._user_paused_listening = not start_listening
+        self._user_selected_text_scope = (gemini_scope == "text")
         routing_cfg = agent_routing.normalize_agent_routing(saved.get("agent_routing"))
         if not self._offline and hasattr(self.system, "commands"):
             commands = self.system.commands
+            if hasattr(commands, "set_approval_mode"):
+                try:
+                    commands.set_approval_mode(approval_mode)
+                except ValueError:
+                    pass
             if hasattr(commands, "set_agent_routing") and not commands.busy():
                 try:
                     commands.set_agent_routing(routing_cfg, persist=False)
@@ -435,6 +529,9 @@ class AuroraBridge(QObject):
             assistantAutoEnable=auto_enable,
             assistantAutonomousTasks=autonomous_tasks,
             assistantStartListening=start_listening,
+            assistantApprovalMode=approval_mode,
+            assistantGeminiScope=gemini_scope,
+            agentLogPath=str(agent_log.default_log_path()),
             assistantVoiceFollowups=saved.get("assistant_voice_followups") is True,
             assistantSpeakReplies=saved.get("assistant_speak_replies") is True,
             **self._read_key_phrases_fields(saved),
@@ -616,6 +713,7 @@ class AuroraBridge(QObject):
         snapshot = self.system.transcription_ui_session.snapshot()
         if not self._offline and hasattr(self.system, "commands"):
             self._maybe_auto_enable_assistant()
+            self._maybe_auto_arm_tasks()
             if self._resume_planner and not self.system.commands.busy():
                 self._resume_helium()
             snap = self.system.commands.snapshot()
@@ -1521,6 +1619,7 @@ class AuroraBridge(QObject):
             return
         try:
             self._persist({"assistant_start_listening": enabled})
+            self._user_paused_listening = not enabled
             self._publish(assistantStartListening=enabled, commandError="")
             c = getattr(self.system, "commands", None)
             if c is not None and c.enabled and c.assistant.enabled and not c.busy():
@@ -1530,6 +1629,26 @@ class AuroraBridge(QObject):
                 elif not enabled:
                     c.pause_listening()
             self._status("Assistant listening preference saved.")
+        except ValueError as error:
+            self._publish(commandError=str(error))
+            self._status(str(error))
+        self.poll()
+
+    @Slot(str)
+    def setAssistantApprovalMode(self, mode):
+        if self._offline:
+            return
+        value = str(mode or "").strip().lower()
+        if value not in config_paths.SUPPORTED_APPROVAL_MODES:
+            self._publish(commandError="Choose No approval, Dangerous only, or Every action.")
+            return
+        try:
+            self._persist({"assistant_approval_mode": value})
+            c = getattr(self.system, "commands", None)
+            if c is not None and hasattr(c, "set_approval_mode"):
+                c.set_approval_mode(value)
+            self._publish(assistantApprovalMode=value, commandError="")
+            self._status("Action approval mode saved.")
         except ValueError as error:
             self._publish(commandError=str(error))
             self._status(str(error))
@@ -1578,11 +1697,14 @@ class AuroraBridge(QObject):
             with c.lock:
                 c.assistant.enabled = bool(enabled and c.enabled)
             if enabled and c.assistant.enabled:
-                if self._state.get("assistantAutonomousTasks", True):
+                if self._state.get("assistantAutonomousTasks", True) and not self._user_disabled_tasks:
                     self.setDesktopTasks(True)
+                    if not c.assistant.tasks and not (self._state.get("heliumSaved") and self._state.get("googleBusy")):
+                        self._awaiting_route_for_tasks = True
                 else:
                     self.poll()
             else:
+                self._awaiting_route_for_tasks = False
                 self.poll()
 
     @Slot(bool, result=bool)
@@ -1599,6 +1721,10 @@ class AuroraBridge(QObject):
         if not self._state["commandsSupported"]:
             return
         c = self.system.commands
+        if isinstance(enabled, bool):
+            self._user_disabled_tasks = not enabled
+            if not enabled:
+                self._awaiting_route_for_tasks = False
         with c.lock:
             if not enabled:
                 c.cancel()
@@ -1622,6 +1748,9 @@ class AuroraBridge(QObject):
                     )
             c.assistant.tasks = bool(enabled and c.assistant.enabled and c.actions
                                      and not c.busy() and provider_ok)
+        if c.assistant.tasks:
+            self._awaiting_route_for_tasks = False
+            self._apply_persisted_gemini_scope(c)
         if not self._offline and isinstance(enabled, bool):
             try:
                 self._persist({"assistant_autonomous_tasks": enabled})
@@ -1640,7 +1769,16 @@ class AuroraBridge(QObject):
     def setGeminiScope(self, scope):
         if not self._state["commandsSupported"]:
             return False
-        changed = self.system.commands.set_gemini_scope(scope)
+        norm = "desktop" if str(scope or "").strip().lower() == "all" else str(scope or "").strip().lower()
+        changed = self.system.commands.set_gemini_scope(norm)
+        if changed:
+            self._user_selected_text_scope = (norm == "text")
+            if not self._offline and norm in ("text", "window", "desktop"):
+                try:
+                    self._persist({"assistant_gemini_scope": norm})
+                    self._publish(assistantGeminiScope=norm)
+                except ValueError:
+                    pass
         self.poll()
         return changed
 

@@ -4,6 +4,14 @@ CtrlSpeak follows semantic versioning. Published binaries are immutable; a
 consumed release is corrected by a newer patch rather than by moving its tag or
 replacing its assets.
 
+## 0.16.7 — 2027-01-02
+
+- **Rename `Commands` → `Assistant` & Add 3-Option Action Approvals (`ui/aurora/Main.qml`, `ui/aurora/TrayPanel.qml`, `ui/aurora/CommandsPage.qml`, `utils/config_paths.py`, `utils/desktop_tasks.py`, `utils/qt_bridge.py`):** Renamed the visible sidebar tab and tray shortcut to **Assistant** (preserving internal routing); added persisted `assistant_approval_mode` (**No approval**, **Dangerous only**, **Every action**) so users can run straight through without approval popups, review only dangerous actions, or approve every step individually while keeping credential-leak guards and `Esc` stop intact.
+- **Bulletproof Startup Auto-Arm & Default `All screens` Gemini Scope (`utils/qt_bridge.py`, `utils/config_paths.py`, `utils/voice_commands.py`):** Auto-arms Autonomous tasks once async provider probing finishes even if Assistant enabled early (while honoring explicit user OFF toggles), logs a 1-line startup diagnostic to `ctrlspeak.log`, and persists `assistant_gemini_scope` defaulting to **All screens**.
+- **Listen While Working & Queue Next Spoken Request (`utils/voice_commands.py`, `utils/command_panel.py`, `ui/aurora/AssistantDock.qml`):** Runs a background queuing VAD listener while a task is running so users can speak their next task into a FIFO queue (shown as a sleek **Queued (N)** chip with 1-click **Clear** on the Agent Bar and auto-launched on completion) or say *"stop"* / *"cancel"* / *"pause"* to halt immediately, while keeping snapshots and diagnostics content-free and yielding cleanly to dictation.
+- **Always-Visible Aurora Glass Arrow Cursor, Lightbox/Save-As Fixes & Rotating Local Run Log (`ui/aurora/AssistantCursor.qml`, `utils/command_panel.py`, `utils/desktop_tasks.py`, `utils/agent_log.py`, `packaging/CtrlSpeak_v0.7.spec`):** Upgraded the visual pointer to a white-haloed Aurora Glass arrow with animated click ripples triggered on every move, click, drag, and UIA control press; added high-delta lightbox/enlarged-image completion checks and same-PID `#32770` Save As modal support; and added a scrubbed, 5 MB auto-rotating local JSONL agent run log (`%APPDATA%\CtrlSpeak\agent-runs.jsonl`).
+- [Update instructions and details](docs/release-notes/v0.16.7.md)
+
 ## 0.16.6 — 2027-01-02
 
 - **Eliminate Bogus Review Popups on Non-`.com` Public Sites (`utils/desktop_tasks.py`):** Expanded spoken public-site auto-approval in `review_needed()` beyond `.com` to clean public TLDs (`.org`, `.net`, `.io`, `.ai`, `.dev`, `.edu`, `.gov`, `.app`, `.co`, `.wiki`, common country TLDs) and harmless `www.`/`en.`/`m.` subdomains for both `open` and `type` URL actions while preserving all credential, IP/port, query/path, unrelated-domain, and consequential-action review gates.

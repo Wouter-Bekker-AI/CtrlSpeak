@@ -584,6 +584,7 @@ class CommandPanel:
         dock_root.dismissFocus.connect(self._dismiss_dock_input)
         dock_root.clearConversation.connect(self._clear_conversation)
         dock_root.clearAnnotations.connect(self._clear_annotations)
+        dock_root.clearQueue.connect(self._clear_queue)
         dock_root.copyReply.connect(self._copy_reply)
         dock_root.readReply.connect(self._read_reply)
         dock_root.guideAction.connect(self._guide_action)
@@ -618,6 +619,7 @@ class CommandPanel:
         self._dock_was_active = False
         self._prev_hwnd = 0
         self._last_toggle_seq = getattr(commands, "agent_bar_toggle_seq", 0)
+        self._last_pointer_seq = int(getattr(commands, "pointer_event_seq", 0) or 0)
 
     @staticmethod
     def _screen_key(screen):
@@ -878,6 +880,15 @@ class CommandPanel:
         self._annotations([])
         self.refresh()
 
+    def _clear_queue(self):
+        clearer = getattr(self.commands, "clear_queue", None)
+        if callable(clearer):
+            try:
+                clearer()
+            except Exception:
+                pass
+        self.refresh()
+
     def _ask_only(self, enabled):
         if self.commands.set_ask_only(enabled):
             if not enabled:
@@ -1035,6 +1046,33 @@ class CommandPanel:
         pos = QCursor.pos()
         self.pointer.setPosition(pos.x() - 48, pos.y() - 48)
 
+    def _show_pointer_at(self, target_px, kind, event_seq, reduced_motion):
+        """Show the click-through Aurora pointer arrow directly at physical `(px, py)` with click ripple."""
+        pos = None
+        if isinstance(target_px, (list, tuple)) and len(target_px) == 2:
+            try:
+                rect = display_bounds((float(target_px[0]), float(target_px[1]), 1, 1))
+                if rect.isValid():
+                    pos = rect.topLeft()
+            except Exception:
+                pos = None
+        if pos is None:
+            pos = QCursor.pos()
+        clean_kind = str(kind or "move").lower()
+        is_click = clean_kind in ("click", "double", "rightclick", "drag")
+        self.tracker.stop()
+        self.pointer.setPosition(pos.x() - 48, pos.y() - 48)
+        root = self.pointer.rootObject()
+        root.setProperty("reducedMotion", bool(reduced_motion))
+        root.setProperty("kind", clean_kind)
+        root.setProperty("landed", is_click)
+        root.setProperty("eventSeq", int(event_seq))
+        _exclude_from_capture(self.pointer)
+        self.pointer.show()
+        _ensure_click_through(self.pointer)
+        linger_ms = (260 if reduced_motion else 650) if is_click else (220 if reduced_motion else 480)
+        self.ripple.start(linger_ms)
+
     def _assistant(self, info):
         if not info.get("assistant"):
             self._set_dock_focusable(False, restore_prev=False)
@@ -1058,10 +1096,20 @@ class CommandPanel:
             self.dock.show()
             _exclude_from_capture(self.dock)
             self._reposition_dock()
-        if info["phase"] == "aiming" and info["visible"]:
+        ptr_seq = int(info.get("pointerEventSeq") or 0)
+        if ptr_seq > 0 and ptr_seq != self._last_pointer_seq:
+            self._last_pointer_seq = ptr_seq
+            self._show_pointer_at(
+                info.get("pointerTarget"),
+                info.get("pointerKind", "move"),
+                ptr_seq,
+                info.get("reducedMotion"),
+            )
+        elif info["phase"] == "aiming" and info["visible"]:
             self.ripple.stop()
             self._follow()
             self.pointer.rootObject().setProperty("reducedMotion", bool(info.get("reducedMotion")))
+            self.pointer.rootObject().setProperty("kind", str(info.get("pointerKind") or "move"))
             self.pointer.rootObject().setProperty("landed", False)
             _exclude_from_capture(self.pointer)
             self.pointer.show()
@@ -1073,11 +1121,12 @@ class CommandPanel:
                 # Reaching a point and verifying the result are different events.
                 # Show one location pulse, even if the next observation has begun.
                 self._follow()
+                self.pointer.rootObject().setProperty("kind", str(info.get("pointerKind") or "click"))
                 self.pointer.rootObject().setProperty("landed", True)
-                self.ripple.start(180 if info.get("reducedMotion") else 540)
+                self.ripple.start(220 if info.get("reducedMotion") else 620)
             else:
                 self.pointer.hide()
-        elif self.ripple.isActive() and (not info["visible"] or info["phase"] not in ("checking", "result")):
+        elif self.ripple.isActive() and not info["visible"] and ptr_seq == 0:
             self.ripple.stop()
             self.pointer.hide()
 
@@ -1188,10 +1237,26 @@ class CommandPanel:
             info["agentRoutingMode"] = str(info.get("agentRoutingMode") or "auto")
             info["fallbackNotice"] = str(info.get("fallbackNotice") or "")
             info["visionNotice"] = str(info.get("visionNotice") or "")
+            info["approvalMode"] = str(info.get("approvalMode") or "dangerous")
             raw_routes = info.get("agentRoutes")
             info["agentRoutes"] = list(raw_routes) if isinstance(raw_routes, (list, tuple)) else []
             raw_recent = info.get("recentRuns")
             info["recentRuns"] = list(raw_recent) if isinstance(raw_recent, (list, tuple)) else []
+            q_fn = getattr(self.commands, "queue_state", None)
+            q_state = q_fn() if callable(q_fn) else None
+            if isinstance(q_state, dict):
+                raw_q = q_state.get("queuedPrompts")
+                info["queuedPrompts"] = list(raw_q) if isinstance(raw_q, (list, tuple)) else []
+            else:
+                raw_q = info.get("queuedPrompts")
+                info["queuedPrompts"] = list(raw_q) if isinstance(raw_q, (list, tuple)) else []
+            info["queuedCount"] = max(int(info.get("queuedCount") or 0), len(info["queuedPrompts"]))
+            raw_pt = info.get("pointerTarget")
+            if raw_pt is None:
+                raw_pt = getattr(self.commands, "pointer_target", None)
+            info["pointerTarget"] = list(raw_pt) if isinstance(raw_pt, (list, tuple)) and len(raw_pt) == 2 else None
+            info["pointerKind"] = str(info.get("pointerKind") or getattr(self.commands, "pointer_kind", "") or "move")
+            info["pointerEventSeq"] = int(info.get("pointerEventSeq") or getattr(self.commands, "pointer_event_seq", 0) or 0)
             ph_fn = getattr(self.commands, "prompt_history_state", None)
             ph = ph_fn() if callable(ph_fn) else None
             if isinstance(ph, dict):
@@ -1272,7 +1337,7 @@ class CommandPanel:
         )
         x, y = _position_review_panel(area, w, h, rect, dock_rect)
         panel_info = dict(info)
-        for field in ("agentReply", "earlierReplies", "heard", "promptHistory", "lastPrompt"):
+        for field in ("agentReply", "earlierReplies", "heard", "promptHistory", "lastPrompt", "queuedPrompts"):
             panel_info.pop(field, None)
         self.panel.rootObject().setProperty("info", panel_info)
         self.panel.setGeometry(x, y, w, h)

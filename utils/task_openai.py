@@ -29,7 +29,7 @@ SUPPORTED_OPENAI_TASK_MODELS = (
     "gpt-5.4",
     "gpt-5.4-mini",
 )
-PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v12"
+PROMPT_CACHE_KEY = "ctrlspeak-desktop-agent-v13"
 _PACE_JPEG = {
     "quick": (74, 2),
     "balanced": (80, 2),
@@ -299,7 +299,9 @@ ADMINISTRATOR / ELEVATED WINDOWS (Windows UIPI):
   prevents CtrlSpeak from clicking or typing into. Never loop clicking them—highlight the control
   with `annotations` and ask the user via `say` or `reply` to interact with it manually.
 
-Return JSON with keys: action (one line), steps (0-5 safe follow-up lines, or `[]`),
+- Once the requested page, enlarged image, or file save is visibly complete, immediately emit
+  done — never keep clicking, zooming, or tinkering with an already-opened image.
+- Return JSON with keys: action (one line), steps (0-5 safe follow-up lines, or `[]`),
 expect (brief observable outcome), review (boolean), annotations (visual marks array, or `[]`).
 Never repeat the exact same failing action; if a step fails or does not change the screen,
 adjust your approach (e.g. focus first, use inspect to zoom in, use a shortcut, or click visually)."""

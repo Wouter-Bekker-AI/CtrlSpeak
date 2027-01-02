@@ -123,6 +123,7 @@ common_hiddenimports = [
     'pynput',
     'requests',
     'utils.audio_cues',
+    'utils.agent_log',
     'utils.agent_routing',
     'utils.route_health',
     'utils.task_codex',

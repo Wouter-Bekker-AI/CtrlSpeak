@@ -1483,3 +1483,74 @@ def test_v0166_manual_set_assistant_clears_pending_auto_enable_during_helium_res
     assert b.state["commands"]["helium"] is True
     assert b.state["commands"]["tasks"] is False
     assert b.state["commands"]["handsFree"] is False
+
+
+def test_v0167_delayed_probe_auto_arms_tasks_approval_mode_gemini_scope_and_log_path(bridge, monkeypatch):
+    from utils import credential_store as store
+    from utils.voice_commands import Commands
+
+    monkeypatch.setattr(store, "has_agent_api_key", lambda rid: False)
+    monkeypatch.setattr(store, "load_agent_api_key", lambda rid: None)
+    monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
+    monkeypatch.setattr(module.sys, "platform", "win32")
+
+    with config_paths.settings_lock:
+        config_paths.settings["assistant_auto_enable"] = True
+        config_paths.settings["assistant_autonomous_tasks"] = True
+        config_paths.settings["assistant_start_listening"] = True
+        config_paths.settings["assistant_approval_mode"] = "dangerous"
+        config_paths.settings["assistant_gemini_scope"] = "desktop"
+        config_paths.save_settings()
+
+    sysmod = bridge.system
+    sysmod.client_enabled = True
+    sysmod.settings = config_paths.settings
+    sysmod._transcription_state_lock = threading.RLock()
+    cmd = Commands(sysmod, SimpleNamespace(foreground=lambda: None))
+    # Simulate startup BEFORE async CLI probe has discovered Codex
+    cmd.codex_binary = ""
+    cmd._codex_signed_in = False
+    sysmod.commands = cmd
+
+    booted = module.AuroraBridge(system_module=sysmod, coordinator=Coordinator(), start_timer=False)
+    try:
+        assert booted.state["assistantApprovalMode"] == "dangerous"
+        assert booted.state["assistantGeminiScope"] == "desktop"
+        assert booted.state["agentLogPath"].endswith("agent-runs.jsonl")
+
+        # 1. Even if setAssistant(True) ran before probe finished (tasks=False initially),
+        #    _on_agent_probed() discovering Codex AUTOMATICALLY arms tasks=True + All screens!
+        booted.setAssistant(True)
+        assert cmd.assistant.enabled is True
+        assert cmd.assistant.tasks is False
+        cmd.codex_binary = "codex.exe"
+        cmd._codex_signed_in = True
+        booted._on_agent_probed()
+        assert cmd.assistant.tasks is True
+        assert cmd.assistant.gemini_scope == "desktop"
+        assert cmd.assistant.live is True
+
+        # 2. Explicit user disable of Autonomous tasks is strictly respected (never re-armed by poll/probe!)
+        booted.setDesktopTasks(False)
+        assert cmd.assistant.tasks is False
+        booted._on_agent_probed()
+        booted.poll()
+        assert cmd.assistant.tasks is False
+
+        # 3. 3-option approval mode & Gemini scope ("all" alias -> "desktop") persist cleanly
+        booted.setAssistantApprovalMode("none")
+        assert booted.state["assistantApprovalMode"] == "none"
+        assert cmd.approval_mode == "none"
+        assert config_paths.load_settings()["assistant_approval_mode"] == "none"
+
+        booted.setAssistantApprovalMode("always")
+        assert booted.state["assistantApprovalMode"] == "always"
+        assert cmd.approval_mode == "always"
+
+        assert booted.setGeminiScope("window") is True
+        assert booted.state["assistantGeminiScope"] == "window"
+        assert booted.setGeminiScope("all") is True
+        assert booted.state["assistantGeminiScope"] == "desktop"
+        assert cmd.assistant.gemini_scope == "desktop"
+    finally:
+        booted.close()

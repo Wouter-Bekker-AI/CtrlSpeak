@@ -59,7 +59,22 @@ ScrollView {
                                          ? s.taskModels
                                          : ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"])
     readonly property bool openaiReady: c.openaiTasksReady === undefined ? !!s.openaiTasksReady : !!c.openaiTasksReady
-    readonly property string geminiScope: String(c.geminiScope || (c.vision ? "window" : "text"))
+    readonly property string approvalMode: {
+        var raw = String(s.assistantApprovalMode || c.approvalMode || "dangerous").toLowerCase()
+        return (raw === "none" || raw === "always" || raw === "dangerous") ? raw : "dangerous"
+    }
+    readonly property string approvalModeDetail: approvalMode === "none"
+        ? "Run without asking. Credential guards and Esc stop stay active."
+        : approvalMode === "always"
+        ? "Ask before each desktop input step."
+        : "Ask only for risky, unrequested, or consequential actions."
+    readonly property string geminiScope: {
+        var raw = String(c.geminiScope || s.assistantGeminiScope || (c.vision === false ? "text" : "desktop")).toLowerCase()
+        if (raw === "all" || raw === "desktop") return "desktop"
+        if (raw === "window") return "window"
+        if (raw === "text") return "text"
+        return "desktop"
+    }
     readonly property bool geminiReady: !!(c.ai && c.ai.connected)
     readonly property bool geminiConfigured: geminiReady || (routing.routes || []).some(function(r) {
         return (r.id === "gemini_free" || r.id === "gemini_paid") && r.hasCredential
@@ -151,6 +166,34 @@ ScrollView {
         Accessible.checked: primary
         enabled: !page.c.busy || scope === "text" || (scope === "window" && page.geminiScope === "desktop")
         onClicked: page.backend.setGeminiScope(scope)
+    }
+
+    component ApprovalChoice: AbstractButton {
+        id: approvalChoice
+        required property string option
+        property bool selected: page.approvalMode === option
+        width: parent.width / 3
+        height: parent.height
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: text + " action approval"
+        Accessible.checked: selected
+        enabled: page.s.commandsSupported === true && !page.c.busy
+        onClicked: if (page.backend && typeof page.backend.setAssistantApprovalMode === "function") page.backend.setAssistantApprovalMode(option)
+        contentItem: Text {
+            text: approvalChoice.text
+            color: approvalChoice.selected ? "#174EA6" : approvalChoice.hovered ? Theme.accent : "#4B6189"
+            font.pixelSize: 12
+            font.weight: approvalChoice.selected ? Font.Bold : Font.Medium
+            verticalAlignment: Text.AlignVCenter
+            horizontalAlignment: Text.AlignHCenter
+        }
+        background: Rectangle {
+            radius: 9
+            color: approvalChoice.hovered && !approvalChoice.selected ? "#9EFFFFFF" : "transparent"
+            border.width: approvalChoice.visualFocus ? 2 : 0; border.color: "#184993"
+        }
     }
 
     component PaceChoice: AbstractButton {
@@ -603,6 +646,44 @@ ScrollView {
                         onClicked: if (typeof page.backend.setAssistantStartListening === "function") page.backend.setAssistantStartListening(checked)
                     }
                     Item { Layout.fillWidth: true }
+                }
+                RowLayout {
+                    objectName: "assistantApprovalModeRow"
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Label { text: "Approvals"; Layout.preferredWidth: 65; color: Theme.text; font.pixelSize: 12; font.weight: Font.DemiBold }
+                    Rectangle {
+                        Layout.preferredWidth: 336
+                        implicitHeight: 36
+                        radius: 12
+                        color: "#E4ECFE"
+                        border.color: "#CBD8FA"
+                        Rectangle {
+                            x: 3 + (page.approvalMode === "none" ? 0 : page.approvalMode === "always" ? 2 : 1) * ((parent.width - 6) / 3)
+                            y: 3
+                            width: (parent.width - 6) / 3
+                            height: parent.height - 6
+                            radius: 9
+                            color: "#FFFFFF"
+                            border.color: "#C4D6FB"
+                            Behavior on x { enabled: !Theme.reducedMotion; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                        }
+                        Row {
+                            anchors.fill: parent; anchors.margins: 3
+                            ApprovalChoice { objectName: "approvalModeNone"; option: "none"; text: "No approval" }
+                            ApprovalChoice { objectName: "approvalModeDangerous"; option: "dangerous"; text: "Dangerous only" }
+                            ApprovalChoice { objectName: "approvalModeAlways"; option: "always"; text: "Every action" }
+                        }
+                    }
+                    Label {
+                        objectName: "assistantApprovalModeDetail"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        wrapMode: Text.Wrap
+                        color: Theme.muted
+                        font.pixelSize: 12
+                        text: page.approvalModeDetail
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true

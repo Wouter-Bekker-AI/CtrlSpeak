@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from utils import agent_routing, command_planner, config_paths, credential_store, task_codex, task_gemini, task_openai
+from utils import agent_log, agent_routing, command_planner, config_paths, credential_store, task_codex, task_gemini, task_openai
 from utils.route_health import ProviderError, RouteHealthTracker, status_display_label
 from utils.screen_assistant import ScreenAssistant
 from utils.screen_privacy import scrub
@@ -35,6 +35,15 @@ MAX_REPLY_CHARS = 1200
 # A paused plan needs a reminder of attempted steps, never their payloads.
 _CONTEXT_ACTIONS = frozenset(("click", "double", "move", "drag", "scroll", "point", "open", "window",
                               "press", "type", "wait", "inspect", "note", "focus", "select"))
+_STOP_PHRASES = frozenset({
+    "stop", "cancel", "pause", "stop that", "cancel that", "pause that",
+    "abort", "never mind", "nevermind", "stop listening",
+})
+
+
+def _is_stop_phrase(text: str) -> bool:
+    clean = " ".join("".join(ch if ch.isalnum() or ch.isspace() else " " for ch in str(text or "").casefold()).split())
+    return clean in _STOP_PHRASES
 
 
 def _paused_actions(steps):
@@ -185,6 +194,14 @@ class Commands:
         self._prompt_history = deque(maxlen=20)
         self._last_user_prompt = ""
         self._resume_live_after_dictation = False
+        self.approval_mode = "dangerous"
+        self._queued_prompts = deque(maxlen=8)
+        self._bg_listen_stop = threading.Event()
+        self._bg_listen_thread = None
+        self._bg_listening = False
+        self.pointer_target = None
+        self.pointer_kind = ""
+        self.pointer_event_seq = 0
 
     def task_report(self):
         """Only serialized counters are eligible for the clipboard."""
@@ -260,6 +277,10 @@ class Commands:
             self.elevated_notice = ""
             if not self.enabled:
                 self._resume_live_after_dictation = False
+                self._stop_bg_listener()
+                self._queued_prompts.clear()
+                self.pointer_target = None
+                self.pointer_kind = ""
                 self.ask_only = False
                 self.ask_notice = ""
                 self.vision_notice = ""
@@ -1099,20 +1120,225 @@ class Commands:
             return self.assistant.gemini_scope == "desktop"
         return route_id in ("openai_sub", "openai_paid")
 
+    def set_approval_mode(self, mode: str) -> str:
+        value = str(mode or "").strip().lower()
+        if value not in config_paths.SUPPORTED_APPROVAL_MODES:
+            raise ValueError("Choose No approval, Dangerous only, or Every action.")
+        with self.lock:
+            self.approval_mode = value
+            return value
+
+    def emit_pointer_event(self, point, kind: str = "click") -> None:
+        """Publish target physical pixel coordinates so the visual arrow tracks every move/click."""
+        if point is None or len(point) < 2:
+            return
+        with self.lock:
+            self.pointer_target = [int(round(point[0])), int(round(point[1]))]
+            self.pointer_kind = str(kind or "click")
+            self.pointer_event_seq += 1
+
+    def enqueue_prompt(self, text: str) -> bool:
+        """Queue a spoken follow-up request while a task is running, or stop immediately on stop words."""
+        clean = scrub(" ".join(str(text or "").split()))[:600]
+        if not clean:
+            return False
+        if _is_stop_phrase(clean):
+            self.cancel()
+            return True
+        with self.lock:
+            if not self.enabled or not self.assistant.enabled:
+                return False
+            self._queued_prompts.append(clean)
+            return True
+
+    def queue_state(self) -> dict:
+        """Dock-only queued spoken prompts (stays outside snapshot() and diagnostics)."""
+        with self.lock:
+            return {"queuedPrompts": list(self._queued_prompts)}
+
+    def clear_queue(self) -> int:
+        with self.lock:
+            count = len(self._queued_prompts)
+            self._queued_prompts.clear()
+            return count
+
+    def remove_queued(self, index: int) -> bool:
+        with self.lock:
+            idx = int(index)
+            if idx < 0 or idx >= len(self._queued_prompts):
+                return False
+            items = list(self._queued_prompts)
+            del items[idx]
+            self._queued_prompts = deque(items, maxlen=8)
+            return True
+
+    def _stop_bg_listener(self) -> None:
+        self._bg_listen_stop.set()
+        self._bg_listening = False
+
+    def _maybe_start_bg_listener(self, job) -> bool:
+        """Start the background queuing listener when a task runs with continuous listening active."""
+        owner = getattr(self.host, "_dictation_controller", None)
+        if owner is None or not getattr(owner, "mouse_ready", False):
+            return False
+        return self._start_bg_listener(job)
+
+    def _start_bg_listener(self, job) -> bool:
+        with self.lock:
+            if (self._bg_listening or not self.continuous_listening_enabled()
+                    or not self.assistant.live or self.request is not job
+                    or not self.host.client_enabled or job.ask_only or job.guide):
+                return False
+            if not callable(getattr(self.host, "record_audio", None)) or not getattr(self.host, "RATE", None):
+                return False
+            self._bg_listen_stop.clear()
+            self._bg_listening = True
+            worker = threading.Thread(
+                target=self._listen_queued,
+                args=(job,),
+                daemon=True,
+                name="CtrlSpeakQueueListen",
+            )
+            self._bg_listen_thread = worker
+        try:
+            worker.start()
+            return True
+        except RuntimeError:
+            with self.lock:
+                self._bg_listening = False
+            return False
+
+    def _listen_queued(self, job) -> None:
+        """Capture spoken follow-up commands or stop phrases while a task is actively running."""
+        try:
+            from utils.freefall.vad import EnergyVAD, rms_dbfs
+            while True:
+                with self.lock:
+                    keep_going = (
+                        self.request is job
+                        and not job.cancelled.is_set()
+                        and not self._bg_listen_stop.is_set()
+                        and self.assistant.live
+                        and self.continuous_listening_enabled()
+                        and self.host.client_enabled
+                    )
+                if not keep_going:
+                    return
+                if self.speaker.active or self.speaker.guarded or self.host.is_transcription_busy():
+                    if self._bg_listen_stop.wait(0.1):
+                        return
+                    continue
+                stop_evt = threading.Event()
+                path = self.host.create_recording_file_path()
+                captured = {"done": False}
+                try:
+                    vad = EnergyVAD(rate=self.host.RATE, max_utterance_s=20)
+                    cal_target = max(1, int(self.host.RATE * 0.15))
+                    cal_samples = 0
+                    cal_dbs = []
+                    cal_chunks = []
+                    calibrated = False
+
+                    def listen_chunk(chunk):
+                        if self._bg_listen_stop.is_set() or job.cancelled.is_set() or self.request is not job:
+                            stop_evt.set()
+                            return None
+                        for event in vad.feed(chunk, emit_speech=False):
+                            if event.kind == "end":
+                                captured["done"] = True
+                                return event.pcm
+                        return None
+
+                    def endpoint(chunk):
+                        nonlocal cal_samples, calibrated
+                        if self._bg_listen_stop.is_set() or job.cancelled.is_set() or self.request is not job:
+                            stop_evt.set()
+                            return None
+                        db = rms_dbfs(chunk)
+                        if not calibrated:
+                            cal_dbs.append(db)
+                            cal_chunks.append(chunk)
+                            cal_samples += len(chunk) // 2
+                            if cal_samples < cal_target:
+                                return None
+                            calibrated = True
+                            floor = min(cal_dbs) if cal_dbs else -60.0
+                            spread = (max(cal_dbs) - floor) if cal_dbs else 0.0
+                            vad.noise_db = max(-65.0, min(-24.0 if spread <= 4.0 and floor <= -24.0 else -34.0, floor))
+                            if floor > -24.0 or spread >= vad.margin_db:
+                                for prior in cal_chunks:
+                                    pcm = listen_chunk(prior)
+                                    if pcm:
+                                        return pcm
+                            cal_chunks.clear()
+                            return None
+                        return listen_chunk(chunk)
+
+                    self.host._set_pyaudio_capture_pending(True)
+                    try:
+                        self.host.record_audio(path, stop_evt, endpoint=endpoint)
+                    finally:
+                        self.host._set_pyaudio_capture_pending(False)
+                    if (self._bg_listen_stop.is_set() or job.cancelled.is_set()
+                            or not captured["done"] or not Path(path).is_file() or Path(path).stat().st_size < 128):
+                        continue
+                    text, _route = recognize(path, self._bg_listen_stop, self.host)
+                    clean = str(text or "").strip()
+                    if clean:
+                        if _is_stop_phrase(clean):
+                            self.cancel()
+                            return
+                        self.enqueue_prompt(clean)
+                except Exception:
+                    if self._bg_listen_stop.wait(0.25):
+                        return
+                finally:
+                    self.host.cleanup_recording_file(path)
+        finally:
+            with self.lock:
+                self._bg_listening = False
+
+    def _launch_queued_prompt(self, text: str) -> None:
+        """Start the next queued spoken request cleanly after the prior task releases its lock."""
+        try:
+            prev_worker = self.worker
+            if prev_worker is not None and prev_worker is not threading.current_thread() and prev_worker.is_alive():
+                prev_worker.join(timeout=2.0)
+            with getattr(self.host, "_transcription_state_lock", nullcontext()):
+                if getattr(self.host, "is_transcription_busy", lambda: False)():
+                    return
+                with self.lock:
+                    if (not self.enabled or not self.assistant.enabled or self.busy()
+                            or not self.host.client_enabled or not text.strip()):
+                        return
+                    self.serial += 1
+                    self.elevated_notice = ""
+                    self.batch_step = self.batch_total = 0
+                    self.batch_label = ""
+                    job = self.request = Request(
+                        self.serial, self.clock(), self.desktop.foreground(),
+                        route="Voice · Queued", voice=True, guide=self.guide, ask_only=self.ask_only,
+                    )
+                    self.phase, self.title, self.message = "checking", "Running queued command", ""
+                    self._spawn(job, lambda request: self.propose(request, text))
+        except Exception:
+            pass
+
     def set_gemini_scope(self, scope: str) -> bool:
         """Allow revocation at any time, never expand a running request."""
         levels = ("text", "window", "desktop")
+        norm = "desktop" if str(scope or "").strip().lower() == "all" else str(scope or "").strip().lower()
         with self.lock:
-            if scope not in levels or (scope != "text" and not self.assistant.enabled):
+            if norm not in levels or (norm != "text" and not self.assistant.enabled):
                 return False
             current = self.assistant.gemini_scope
-            if current == scope:
+            if current == norm:
                 return True
             if self.busy():
-                if levels.index(scope) > levels.index(current):
+                if levels.index(norm) > levels.index(current):
                     return False
                 self.cancel(preserve_pause=False)
-            self.assistant.gemini_scope = scope
+            self.assistant.gemini_scope = norm
             self.discard_capture()
             self.vision_notice = ""
             return True
@@ -1346,6 +1572,7 @@ class Commands:
     def yield_listening_for_dictation(self) -> bool:
         """Yield the microphone cleanly for dictation without permanently killing continuous listening."""
         with self.lock:
+            self._stop_bg_listener()
             job = self.request
             if job and self.phase != "listening":
                 return False
@@ -1378,6 +1605,7 @@ class Commands:
         """Discard unsubmitted microphone audio. Keep a previous reply available for typing."""
         with self.lock:
             self._resume_live_after_dictation = False
+            self._stop_bg_listener()
             job = self.request
             if job and self.phase != "listening":
                 return False
@@ -1492,6 +1720,11 @@ class Commands:
                         voiceDetected=bool(job and job.speaking and self.phase == "listening"),
                         assistant=self.assistant.enabled, vision=self.assistant.vision, handsFree=self.assistant.live,
                         geminiScope=self.assistant.gemini_scope,
+                        approvalMode=self.approval_mode,
+                        queuedCount=len(self._queued_prompts),
+                        pointerTarget=list(self.pointer_target) if self.pointer_target else None,
+                        pointerKind=self.pointer_kind,
+                        pointerEventSeq=self.pointer_event_seq,
                         tasks=self.assistant.tasks, runningTask=running_task,
                         canSteer=bool(running_task and self.assistant.enabled and not self.guide
                                       and not self.ask_only and getattr(job.task, "autonomous", False)),
@@ -1510,9 +1743,12 @@ class Commands:
                         seconds=max(0, int(job.deadline - now + .99)) if job else 0)
 
     def _finish(self, job, message, *, outline=None):
+        next_queued = ""
+        run_log_payload = None
         with self.lock:
             if job is not self.request:
                 return
+            self._stop_bg_listener()
             self.discard_capture()
             self.request = None
             self.followup_until = 0.
@@ -1565,6 +1801,17 @@ class Commands:
                         recoveries=job.task.recoveries, refreshes=job.task.refreshes,
                     )
                 )
+                run_log = getattr(job.task, "run_log", None)
+                if run_log is not None:
+                    run_log_payload = (
+                        run_log,
+                        result_kind or ("error" if "stopped" in message.casefold() else "done"),
+                        self.task_detail,
+                        message if (job.cancelled.is_set() or result_kind in ("paused", "cancelled", "question", "unverified", "")) else "",
+                        duration,
+                        int(getattr(job.task, "_failover_count", 0)),
+                        len(self._queued_prompts),
+                    )
             if len(job.steps) > 1:
                 message = f"{job.sent}/{len(job.steps)} shortcuts sent · " + message
                 self.message = message
@@ -1580,10 +1827,35 @@ class Commands:
             # Keep spoken control labels out of the history and logs.
             if not job.intent or job.intent.label:
                 self.title = job.intent.action.capitalize() if job.intent else "Command"
+            if (not job.cancelled.is_set() and self._queued_prompts
+                    and self.enabled and self.assistant.enabled and self.host.client_enabled):
+                next_queued = self._queued_prompts.popleft()
+        if run_log_payload is not None:
+            builder, final_res, final_ev, pause_r, total_ms, failovers, q_cnt = run_log_payload
+            try:
+                builder.flush(
+                    final_result=final_res,
+                    final_evidence=final_ev,
+                    pause_reason=pause_r,
+                    total_ms=total_ms,
+                    failovers=failovers,
+                    queued_count=q_cnt,
+                    log_path=getattr(self, "agent_log_path", None),
+                )
+            except Exception:
+                pass
+        if next_queued:
+            threading.Thread(
+                target=self._launch_queued_prompt,
+                args=(next_queued,),
+                daemon=True,
+                name="CtrlSpeakQueueStart",
+            ).start()
 
     def cancel(self, message="Cancelled", *, preserve_pause=True):
         with self.lock:
             self._resume_live_after_dictation = False
+            self._stop_bg_listener()
             self.ask_notice = ""
             if self.ask_only:
                 preserve_pause = False

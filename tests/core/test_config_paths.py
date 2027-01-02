@@ -220,6 +220,8 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
     assert loaded["assistant_auto_enable"] is True
     assert loaded["assistant_autonomous_tasks"] is True
     assert loaded["assistant_start_listening"] is True
+    assert loaded["assistant_approval_mode"] == "dangerous"
+    assert loaded["assistant_gemini_scope"] == "desktop"
 
     # Valid values persist and reload cleanly
     with config_paths.settings_lock:
@@ -229,6 +231,8 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
         config_paths.settings["assistant_auto_enable"] = False
         config_paths.settings["assistant_autonomous_tasks"] = False
         config_paths.settings["assistant_start_listening"] = False
+        config_paths.settings["assistant_approval_mode"] = "none"
+        config_paths.settings["assistant_gemini_scope"] = "window"
     assert config_paths.save_settings() is True
 
     reloaded = config_paths.load_settings()
@@ -238,6 +242,8 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
     assert reloaded["assistant_auto_enable"] is False
     assert reloaded["assistant_autonomous_tasks"] is False
     assert reloaded["assistant_start_listening"] is False
+    assert reloaded["assistant_approval_mode"] == "none"
+    assert reloaded["assistant_gemini_scope"] == "window"
 
     # Invalid values fall back independently to safe defaults without corrupting valid keys
     settings_file.write_text(
@@ -251,6 +257,8 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
                 "assistant_auto_enable": "yes",
                 "assistant_autonomous_tasks": "no",
                 "assistant_start_listening": 1,
+                "assistant_approval_mode": "yolo",
+                "assistant_gemini_scope": "invalid",
             }
         ),
         encoding="utf-8",
@@ -263,6 +271,8 @@ def test_desktop_agent_settings_defaults_round_trip_and_strict_validation(tmp_pa
     assert salvaged["assistant_auto_enable"] is True
     assert salvaged["assistant_autonomous_tasks"] is True
     assert salvaged["assistant_start_listening"] is True
+    assert salvaged["assistant_approval_mode"] == "dangerous"
+    assert salvaged["assistant_gemini_scope"] == "desktop"
 
 
 def test_key_phrases_settings_defaults_round_trip_and_strict_validation(tmp_path, monkeypatch):

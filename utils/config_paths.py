@@ -41,6 +41,8 @@ SUPPORTED_TASK_PACES = ("quick", "balanced", "precise")
 SUPPORTED_TASK_PROVIDERS = ("", "openai", "gemini", "helium")
 SUPPORTED_TASK_MODELS = ("gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra")
 SUPPORTED_AGENT_BAR_HOTKEYS = ("", "ctrl+space", "alt+space", "f8", "f9", "f10")
+SUPPORTED_APPROVAL_MODES = ("none", "dangerous", "always")
+SUPPORTED_GEMINI_SCOPES = ("text", "window", "desktop", "all")
 
 DEFAULT_SETTINGS: Dict[str, object] = {
     "settings_schema_version": SETTINGS_SCHEMA_VERSION,
@@ -82,6 +84,8 @@ DEFAULT_SETTINGS: Dict[str, object] = {
     "assistant_auto_enable": True,
     "assistant_autonomous_tasks": True,
     "assistant_start_listening": True,
+    "assistant_approval_mode": "dangerous",
+    "assistant_gemini_scope": "desktop",
     "assistant_voice_followups": False,
     "assistant_speak_replies": False,
     "key_phrases_enabled": True,
@@ -164,6 +168,8 @@ _SETTING_VALIDATORS: Dict[str, Callable[[object], bool]] = {
     "assistant_auto_enable": lambda value: isinstance(value, bool),
     "assistant_autonomous_tasks": lambda value: isinstance(value, bool),
     "assistant_start_listening": lambda value: isinstance(value, bool),
+    "assistant_approval_mode": lambda value: value in SUPPORTED_APPROVAL_MODES,
+    "assistant_gemini_scope": lambda value: value in SUPPORTED_GEMINI_SCOPES,
     "assistant_voice_followups": lambda value: isinstance(value, bool),
     "assistant_speak_replies": lambda value: isinstance(value, bool),
     "key_phrases_enabled": lambda value: isinstance(value, bool),

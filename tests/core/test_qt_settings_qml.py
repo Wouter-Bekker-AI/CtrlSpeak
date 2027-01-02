@@ -524,6 +524,10 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         def setAssistantStartListening(self, enabled):
             calls.append(("start_listening", enabled))
 
+        @Slot(str)
+        def setAssistantApprovalMode(self, mode):
+            calls.append(("approval_mode", mode))
+
     bridge = RoutingSpyBridge(offline=True, start_timer=False)
     sample_routing = {
         "mode": "auto",
@@ -609,6 +613,8 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         clientEnabled=True,
         assistantAutoEnable=True,
         assistantStartListening=True,
+        assistantApprovalMode="dangerous",
+        assistantGeminiScope="all",
         agentRouting=sample_routing,
         commands={
             "enabled": True,
@@ -709,6 +715,9 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
         QTest.qWait(100)
 
         commands_view = window.findChild(QQuickItem, "commandsView")
+        # v0.16.7: Sidebar tab displays "Assistant" while preserving internal page ID "Commands".
+        nav_cmd = visual_child(window.contentItem(), "navTab-Commands")
+        assert nav_cmd is not None and nav_cmd.property("text") == "Assistant"
         assert visual_child(window.contentItem(), "agentTab2").property("text") == "AI Providers"
         assert window.findChild(QQuickItem, "commandsFallbackBadge").isVisible()
         # Regression check: empty activeRoute with "No engine ready" label must never produce "No engine ready is ready".
@@ -722,19 +731,27 @@ def test_agent_routing_panel_renders_5_routes_controls_paid_opt_in_budget_cooldo
                                   "agentRouteId": "antigravity_sub", "agentRouteLabel": "Antigravity Sub"})
         QTest.qWait(30)
 
-        # Controls tab shows 5-route AI Providers summary, startup listening switch & Configure link.
+        # Controls tab shows 5-route AI Providers summary, startup listening switch, 3-option approval selector, & All screens default.
         start_listen_sw = visual_child(window.contentItem(), "assistantStartListeningCheck")
         assert start_listen_sw is not None and start_listen_sw.isVisible()
         assert start_listen_sw.property("checked") is True
         assert QMetaObject.invokeMethod(start_listen_sw, "click")
         QTest.qWait(20)
         assert ("start_listening", False) in calls
+        assert visual_child(window.contentItem(), "assistantApprovalModeRow").isVisible()
+        assert commands_view.property("geminiScope") == "desktop"
+        for obj_name, mode_val in (("approvalModeNone", "none"), ("approvalModeAlways", "always"), ("approvalModeDangerous", "dangerous")):
+            btn = visual_child(window.contentItem(), obj_name)
+            assert btn is not None and btn.isVisible()
+            assert QMetaObject.invokeMethod(btn, "click")
+            QTest.qWait(15)
+            assert ("approval_mode", mode_val) in calls
         assert visual_child(window.contentItem(), "agentRoutingOverviewRow").isVisible()
         assert visual_child(window.contentItem(), "commandsActiveRoutingPill").isVisible()
         cfg_btn = visual_child(window.contentItem(), "configureAiProvidersButton")
         assert cfg_btn is not None and cfg_btn.isVisible()
 
-        assert visual_child(window.contentItem(), "geminiText").property("primary")
+        assert visual_child(window.contentItem(), "geminiDesktop").property("primary")
         for option, scope in (("geminiWindow", "window"), ("geminiDesktop", "desktop"), ("geminiText", "text")):
             button = visual_child(window.contentItem(), option)
             assert button.isVisible() and QMetaObject.invokeMethod(button, "click")

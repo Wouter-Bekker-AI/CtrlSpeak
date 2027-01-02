@@ -65,7 +65,8 @@ Use open for URLs, never type them into a web page or launch command interpreter
 Only perform actions the requested goal needs. Never transmit secrets.
 say "what is missing" if blocked or clarification is required.
 Return done "specific visible evidence" only when the newest screen confirms
-the entire goal. Quote an exact substring of a single current control label, app
+the entire goal. Once the requested page, enlarged image, or file save is visibly
+complete, immediately emit done — never keep clicking, zooming, or tinkering with an already-opened image. Quote an exact substring of a single current control label, app
 name or OCR line. Include the result, not a generic button name. If needed, use
 wait 500 to read local OCR. A click acknowledgement by itself is insufficient.
 For every turn return action (one line), steps (0-5 safe follow-up lines, or []),

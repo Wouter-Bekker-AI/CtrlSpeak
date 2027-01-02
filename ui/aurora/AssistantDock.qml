@@ -24,6 +24,7 @@ Item {
     signal dismissFocus()
     signal clearConversation()
     signal clearAnnotations()
+    signal clearQueue()
     signal copyReply(string text)
     signal readReply()
     signal guideAction(string action)
@@ -141,6 +142,10 @@ Item {
     readonly property bool hasAnnotations: !!(info.annotations && info.annotations.length > 0)
     readonly property int pinnedAnnotationCount: Number(info.pinnedAnnotationCount || 0)
     readonly property bool hasPinnedAnnotations: !!info.hasPinnedAnnotations || pinnedAnnotationCount > 0
+    readonly property var queuedPrompts: (info.queuedPrompts && info.queuedPrompts.length) ? info.queuedPrompts : []
+    readonly property int queuedCount: Math.max(Number(info.queuedCount || 0), queuedPrompts.length)
+    readonly property bool hasQueuedPrompts: queuedCount > 0
+    readonly property bool liveWhileWorking: working && runningTask && !hearing && !!info.handsFree
     readonly property int batchStep: Number(info.batchStep || 0)
     readonly property int batchTotal: Number(info.batchTotal || 0)
     readonly property string batchLabel: String(info.batchLabel || "").trim()
@@ -676,6 +681,26 @@ Item {
                                   : dock.info.heard ? "“" + dock.info.heard + "”"
                                   : (dock.hearing ? ((dock.info.message || "Esc pauses") + " · Click Type to type instead") : "")
                         }
+                        RowLayout {
+                            objectName: "dockListeningWhileWorkingRow"
+                            visible: dock.liveWhileWorking
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Rectangle {
+                                width: 7; height: 7; radius: 3.5
+                                color: "#14B8A6"
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                color: "#0D6E64"
+                                elide: Text.ElideRight
+                                text: "Listening · say next task to queue"
+                            }
+                        }
                     }
 
                     Rectangle {
@@ -1184,6 +1209,89 @@ Item {
                         font.pixelSize: 11
                         color: Theme.warning
                         text: "Configure routes in Commands → AI Providers"
+                    }
+                }
+            }
+
+            Rectangle {
+                id: queuedPromptsCard
+                objectName: "dockQueuedPromptsCard"
+                visible: dock.hasQueuedPrompts
+                Layout.fillWidth: true
+                implicitHeight: Math.ceil(queuedPromptsRow.implicitHeight) + 12
+                radius: 12
+                color: "#ECFBF7"
+                border.width: 1.2
+                border.color: "#9DE0CE"
+
+                RowLayout {
+                    id: queuedPromptsRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    Rectangle {
+                        implicitHeight: 19
+                        implicitWidth: queuedBadgeTxt.implicitWidth + 12
+                        radius: 9.5
+                        color: "#CCF3E8"
+                        border.width: 1
+                        border.color: "#8AD6C2"
+                        Text {
+                            id: queuedBadgeTxt
+                            anchors.centerIn: parent
+                            text: "QUEUED (" + dock.queuedCount + ")"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 9
+                            font.bold: true
+                            font.letterSpacing: 0.5
+                            color: "#0B6652"
+                        }
+                    }
+
+                    Label {
+                        objectName: "dockQueuedPromptsText"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: "#0F463B"
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        text: dock.queuedPrompts.length > 0
+                              ? ("“" + String(dock.queuedPrompts[0]) + "”")
+                              : (dock.queuedCount === 1 ? "1 spoken request queued" : (dock.queuedCount + " spoken requests queued"))
+                    }
+
+                    Button {
+                        id: clearQueueBtn
+                        objectName: "dockClearQueueButton"
+                        implicitHeight: 22
+                        implicitWidth: clearQueueTxt.implicitWidth + 14
+                        hoverEnabled: true
+                        text: "Clear"
+                        Accessible.name: "Clear queued voice requests"
+                        background: Rectangle {
+                            radius: 11
+                            color: clearQueueBtn.hovered ? "#D2F4EA" : "#FFFFFF"
+                            border.width: 1
+                            border.color: "#96DBC8"
+                        }
+                        contentItem: Text {
+                            id: clearQueueTxt
+                            text: clearQueueBtn.text
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: "#0D5A49"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: dock.clearQueue()
                     }
                 }
             }

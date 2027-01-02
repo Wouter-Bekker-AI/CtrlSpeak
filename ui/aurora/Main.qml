@@ -12,6 +12,7 @@ ApplicationWindow {
     readonly property var s: backend ? backend.state : ({})
     readonly property string phaseLabel: s.sessionMuted ? "MUTED" : s.sessionActive ? "ACTIVE" : s.pendingCount > 0 ? "TEXT WAITING" : ({recording:"LISTENING", processing:"PROCESSING", error:"ATTENTION", cancelled:"CANCELLED"})[s.phase] || s.readinessLabel || "READY"
     readonly property var pageNames: ["Capture", "Guide", "Commands", "Key Phrases", "Transcription", "Routing", "Corrections", "Updates", "System"]
+    function pageLabel(name) { return name === "Commands" ? "Assistant" : name }
     width: 1280
     height: 810
     minimumWidth: 900
@@ -90,12 +91,13 @@ ApplicationWindow {
                     Button {
                         id: nav
                         required property string modelData
+                        objectName: "navTab-" + modelData
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.min(44, (window.height - 175)/9)
                         hoverEnabled: true
                         focusPolicy: Qt.StrongFocus
-                        text: modelData
-                        Accessible.name: modelData
+                        text: window.pageLabel(modelData)
+                        Accessible.name: window.pageLabel(modelData)
                         Accessible.role: Accessible.PageTab
                         Accessible.selected: window.currentPage === modelData
                         onClicked: window.currentPage = modelData
@@ -110,7 +112,7 @@ ApplicationWindow {
                         contentItem: RowLayout {
                             spacing: 12
                             Image { source: "../../assets/aurora/" + nav.modelData.toLowerCase().replace(/\s+/g, "") + ".svg"; Layout.preferredWidth: 22; Layout.preferredHeight: 22; Layout.leftMargin: 10 }
-                            Label { text: nav.modelData; color: Theme.text; font.pixelSize: 13; font.weight: window.currentPage === nav.modelData ? Font.DemiBold : Font.Normal; Layout.fillWidth: true }
+                            Label { text: window.pageLabel(nav.modelData); color: Theme.text; font.pixelSize: 13; font.weight: window.currentPage === nav.modelData ? Font.DemiBold : Font.Normal; Layout.fillWidth: true }
                         }
                     }
                 }

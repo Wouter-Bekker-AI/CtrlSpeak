@@ -1566,7 +1566,7 @@ def test_single_turn_visual_annotations_with_reply_done_freefall_draw_and_schema
     assert "steps" in task_openai.RESPONSE_SCHEMA["required"]
     assert task_openai.RESPONSE_SCHEMA["additionalProperties"] is False
     assert task_openai.ANNOTATION_ITEM_SCHEMA["additionalProperties"] is False
-    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v12"
+    assert task_openai.PROMPT_CACHE_KEY == "ctrlspeak-desktop-agent-v13"
     assert {"circle", "step", "erase"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["properties"]["kind"]["enum"])
     assert {"stepNumber", "spotlight", "pin"} <= set(task_openai.ANNOTATION_ITEM_SCHEMA["required"])
 
@@ -3880,3 +3880,78 @@ def test_v0166_public_tlds_wikipedia_no_review_and_ctrl_t_url_batch_settle(monke
     assert not wiki_view.corroborates('"Wikipedia The Free Encyclopedia" is archived in the Wikipedia tab.')
     assert not wiki_view.corroborates('"Wikipedia The Free Encyclopedia" shows 999 in the Wikipedia tab.')
     assert not screen(1, "EU-West").corroborates('"EU-West" is selected')
+
+
+def test_v0167_approval_modes_pointer_events_visual_lightbox_save_as_modal_and_run_log(monkeypatch, tmp_path):
+    from utils import task_openai
+    from utils.freefall.commands import Command
+
+    # 1. Prompt instructions forbid tinkering with already-opened images
+    assert "tinkering with an already-opened image" in task_openai.OPENAI_INSTRUCTIONS
+    assert "tinkering with an already-opened image" in task_model.INSTRUCTIONS
+
+    # 2. approval_mode == "none" skips review popups AND writes structured agent-runs.jsonl + emits pointer events
+    v1 = _desktop_view(1, color="white", label="Delete")
+    v2 = _desktop_view(2, color="black", label="Enlarged photo viewer")
+    log_path = tmp_path / "agent-runs.jsonl"
+    live = _openai_rig(monkeypatch, tmp_path, screens=[v1, v2], replies=[
+        dict(answer("click 200 200"), review=True),
+        answer('done "Enlarged image viewer is open"'),
+    ])
+    live.cmd.set_approval_mode("none")
+    live.cmd.agent_log_path = log_path
+    pointer_events = []
+    orig_emit = live.cmd.emit_pointer_event
+
+    def track_emit(pt, kind="click"):
+        pointer_events.append((tuple(pt), kind))
+        orig_emit(pt, kind)
+
+    monkeypatch.setattr(live.cmd, "emit_pointer_event", track_emit)
+    monkeypatch.setattr(v1, "check_pixels", lambda *a, **kw: None)
+    monkeypatch.setattr(tasks.screen_vision, "capture", lambda box: Image.new("RGB", (32, 32), "white"))
+    monkeypatch.setattr(tasks.Runner, "review", lambda *a, **kw: pytest.fail("none mode must never prompt review"))
+    monkeypatch.setattr(win, "click_point", lambda pt, valid, arrived, gesture="click": arrived(pt) or "Click sent")
+    monkeypatch.setattr(win, "window_at", lambda pt: (v1.target.hwnd, v1.target.pid, "Chrome", "Wikipedia"))
+    live.run("Click to enlarge the photo")
+    assert "reports completion" in live.cmd.message
+    assert len(pointer_events) >= 1 and pointer_events[0][1] == "click"
+    assert live.cmd.snapshot()["pointerEventSeq"] >= 1
+    assert live.cmd.snapshot()["pointerKind"] == "click"
+    assert live.cmd.snapshot()["approvalMode"] == "none"
+    # Persistent JSONL run log flushed with turn telemetry & zero secrets
+    assert log_path.is_file()
+    logged = json.loads(log_path.read_text(encoding="utf-8").strip())
+    assert logged["approval_mode"] == "none" and logged["final_result"] == "done"
+    assert len(logged["turns"]) == 1 and logged["turns"][0]["actions"][0]["verb"] == "click"
+
+    # 3. approval_mode == "always" requires review on every ordinary action and rejects multi-step batches
+    reviews_seen = []
+    live_always = _openai_rig(monkeypatch, tmp_path, screens=[v1, v2], replies=[
+        {"action": "click 200 200", "steps": ["press enter"], "expect": "Batch", "review": False, "annotations": []},
+        answer("click 200 200"),
+        answer('done "Enlarged image viewer is open"'),
+    ])
+    live_always.cmd.set_approval_mode("always")
+    live_always.cmd.agent_log_path = tmp_path / "always-runs.jsonl"
+    monkeypatch.setattr(tasks.Runner, "review", lambda self, detail, hit: reviews_seen.append(detail))
+    live_always.run("Enlarge the photo")
+    assert len(reviews_seen) == 1
+    assert "Every action" in live_always.contexts[1]["previous_steps"][0]["observed"]
+
+    # 4. Save As (#32770) same-PID modal dialog after press ctrl+s NEVER aborts batch or act()!
+    chrome_main = desktop.Target(500, 999, 10, "Chrome")
+    save_as_dlg = desktop.Target(501, 999, 20, "Chrome")
+    monkeypatch.setattr("utils.windows_input.get_class_name", lambda h: "#32770" if h == save_as_dlg.hwnd else "Chrome_WidgetWin_1")
+    waits = []
+    runner = object.__new__(tasks.Runner)
+    runner.full_desktop = True
+    runner.autonomous = True
+    runner.approval_mode = "dangerous"
+    runner.c = SimpleNamespace(desktop=SimpleNamespace(foreground=lambda: save_as_dlg))
+    runner.job = SimpleNamespace(cancelled=SimpleNamespace(wait=lambda d: waits.append(d) or False))
+    runner.valid = lambda: True
+    runner._contact = None
+    view_main = SimpleNamespace(target=chrome_main, scope="desktop")
+    live_fg = runner._batch_foreground(view_main, Command("press", {"keys": ["control", "s"]}, "press ctrl+s"))
+    assert live_fg == save_as_dlg and waits == [0.25]
