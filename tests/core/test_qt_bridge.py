@@ -1382,6 +1382,8 @@ def test_v0166_startup_auto_arms_tasks_and_listening_without_helium_race_or_stal
 
     monkeypatch.setattr(store, "has_agent_api_key", lambda rid: False)
     monkeypatch.setattr(store, "load_agent_api_key", lambda rid: None)
+    monkeypatch.setattr(store, "load_decision", lambda: None)
+    monkeypatch.setattr(store, "load_openai_api_key", lambda: None)
     monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
     monkeypatch.setattr(module.sys, "platform", "win32")
 
@@ -1491,6 +1493,8 @@ def test_v0167_delayed_probe_auto_arms_tasks_approval_mode_gemini_scope_and_log_
 
     monkeypatch.setattr(store, "has_agent_api_key", lambda rid: False)
     monkeypatch.setattr(store, "load_agent_api_key", lambda rid: None)
+    monkeypatch.setattr(store, "load_decision", lambda: None)
+    monkeypatch.setattr(store, "load_openai_api_key", lambda: None)
     monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
     monkeypatch.setattr(module.sys, "platform", "win32")
 
@@ -1519,7 +1523,8 @@ def test_v0167_delayed_probe_auto_arms_tasks_approval_mode_gemini_scope_and_log_
         assert booted.state["agentLogPath"].endswith("agent-runs.jsonl")
 
         # 1. Even if setAssistant(True) ran before probe finished (tasks=False initially),
-        #    _on_agent_probed() discovering Codex AUTOMATICALLY arms tasks=True + All screens!
+        #    _on_agent_probed() discovering Codex AUTOMATICALLY arms tasks=True + live=True,
+        #    while keeping Gemini vision OFF until a Gemini route/key is actually configured.
         booted.setAssistant(True)
         assert cmd.assistant.enabled is True
         assert cmd.assistant.tasks is False
@@ -1527,8 +1532,16 @@ def test_v0167_delayed_probe_auto_arms_tasks_approval_mode_gemini_scope_and_log_
         cmd._codex_signed_in = True
         booted._on_agent_probed()
         assert cmd.assistant.tasks is True
-        assert cmd.assistant.gemini_scope == "desktop"
+        assert cmd.assistant.gemini_scope == "text"
+        assert cmd.assistant.vision is False
         assert cmd.assistant.live is True
+
+        # 1b. Once a Gemini key is configured, persisted "desktop" ("All screens") auto-applies!
+        monkeypatch.setattr(store, "save_agent_api_key", lambda rid, k: None)
+        monkeypatch.setattr(store, "has_agent_api_key", lambda rid: rid == "gemini_free")
+        assert booted.saveAgentRouteKey("gemini_free", "AIza-test-key") is True
+        assert cmd.assistant.gemini_scope == "desktop"
+        assert cmd.assistant.vision is True
 
         # 2. Explicit user disable of Autonomous tasks is strictly respected (never re-armed by poll/probe!)
         booted.setDesktopTasks(False)
@@ -1552,5 +1565,44 @@ def test_v0167_delayed_probe_auto_arms_tasks_approval_mode_gemini_scope_and_log_
         assert booted.setGeminiScope("all") is True
         assert booted.state["assistantGeminiScope"] == "desktop"
         assert cmd.assistant.gemini_scope == "desktop"
+    finally:
+        booted.close()
+
+
+def test_v0167_no_gemini_keys_keeps_vision_off_on_start_assistant(bridge, monkeypatch):
+    """Regression for verify_google_windows.py step=='forgotten': no Gemini keys -> vision stays False."""
+    from utils import credential_store as store
+    from utils.voice_commands import Commands
+
+    monkeypatch.setattr(store, "has_agent_api_key", lambda rid: False)
+    monkeypatch.setattr(store, "load_agent_api_key", lambda rid: None)
+    monkeypatch.setattr(store, "load_decision", lambda: None)
+    monkeypatch.setattr(store, "load_openai_api_key", lambda: None)
+    monkeypatch.setattr(module, "get_session_openai_api_key", lambda: None)
+    monkeypatch.setattr(module.sys, "platform", "win32")
+
+    with config_paths.settings_lock:
+        config_paths.settings["assistant_autonomous_tasks"] = True
+        config_paths.settings["assistant_gemini_scope"] = "desktop"
+        config_paths.save_settings()
+
+    sysmod = bridge.system
+    sysmod.client_enabled = True
+    sysmod.settings = config_paths.settings
+    sysmod._transcription_state_lock = threading.RLock()
+    cmd = Commands(sysmod, SimpleNamespace(foreground=lambda: None))
+    # Simulate Antigravity CLI signed in on disk while zero Gemini keys exist (forgotten step)
+    cmd._agy_binary = "C:/Fake/agy.exe"
+    cmd._agy_signed_in = True
+    cmd.codex_binary = ""
+    cmd._codex_signed_in = False
+    sysmod.commands = cmd
+
+    booted = module.AuroraBridge(system_module=sysmod, coordinator=Coordinator(), start_timer=False)
+    try:
+        booted.setAssistant(True)
+        assert booted.state["commands"]["assistant"] is True
+        assert booted.state["commands"]["vision"] is False
+        assert booted.state["commands"]["geminiScope"] == "text"
     finally:
         booted.close()

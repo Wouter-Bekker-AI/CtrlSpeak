@@ -383,6 +383,17 @@ class AuroraBridge(QObject):
         except Exception:
             pass
 
+    def _has_gemini_route(self, commands) -> bool:
+        if getattr(getattr(commands, "decision", None), "enabled", False):
+            return True
+        if hasattr(commands, "effective_agent_route"):
+            if commands.effective_agent_route(force=False) in agent_routing.GEMINI_ROUTES:
+                return True
+        if hasattr(commands, "_has_agent_key"):
+            if commands._has_agent_key("gemini_free") or commands._has_agent_key("gemini_paid"):
+                return True
+        return False
+
     def _apply_persisted_gemini_scope(self, commands) -> None:
         desired = str(self._state.get("assistantGeminiScope", "desktop") or "desktop")
         if desired == "all":
@@ -390,7 +401,8 @@ class AuroraBridge(QObject):
         if (commands.assistant.enabled and commands.assistant.tasks
                 and not self._user_selected_text_scope
                 and commands.assistant.gemini_scope == "text"
-                and desired in ("window", "desktop")):
+                and desired in ("window", "desktop")
+                and self._has_gemini_route(commands)):
             commands.set_gemini_scope(desired)
 
     def _maybe_auto_arm_tasks(self) -> None:
@@ -1115,6 +1127,8 @@ class AuroraBridge(QObject):
                     commands.invalidate_route_key_cache(rid)
                 if hasattr(commands, "route_health"):
                     commands.route_health.reset_cooldown(rid)
+                if rid in agent_routing.GEMINI_ROUTES:
+                    self._apply_persisted_gemini_scope(commands)
             self._publish(
                 agentRouting=self._agent_routing_state(force_keys=True),
                 openaiTasksReady=self._openai_tasks_ready(force=True),
@@ -1193,6 +1207,8 @@ class AuroraBridge(QObject):
                     commands.invalidate_route_key_cache(rid)
                 if hasattr(commands, "route_health"):
                     commands.route_health.reset_cooldown(rid)
+                if rid in agent_routing.GEMINI_ROUTES:
+                    self._apply_persisted_gemini_scope(commands)
             self._publish(agentRouting=self._agent_routing_state(force_keys=True), commandError="")
             self.poll()
             return True
